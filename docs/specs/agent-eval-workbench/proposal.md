@@ -44,7 +44,12 @@
 
 ## 3. 目标
 
-- [ ] **G-1 框架无关标准轨迹协议与双接入模式**：落地对齐 OpenTelemetry GenAI Semantic Conventions 的 `Trajectory IR`（支持与 OTel Span JSONL 双向无损转换），同时支持 Active Runner（内置 Reference Agent、Python Callable、LangGraph/OpenAI Agents 适配器、`stdio/HTTP` 跨语言子进程协议适配器）与 Passive Trace Ingestion（OTel JSONL / Messages JSONL 离线评测归因）。
+- [ ] **G-1 框架无关标准轨迹协议、双核 Harness 控制面与双接入模式**：落地对齐 OpenTelemetry GenAI Semantic Conventions 的 `Trajectory IR`（支持与 OTel Span JSONL 双向无损转换，附加 `harness_spec_sha256`、`prefix_cache_hit_rate` 与全状态检查点索引）；采用**双核架构**——内置可插拔白盒 **`AgentHarness` 控制面**（统一管理 `ContextManager`、`MemoryManager`、`ToolPlane`、`HarnessRuntime` 与声明式 `HarnessSpec` 以支持严格控制变量的 Harness 工程消融），同时提供外部黑盒 Active 适配器（Python Callable、LangGraph / OpenAI Agents、`stdio/HTTP` 跨语言子进程协议）与 Passive Trace Ingestion（OTel JSONL / Messages JSONL 离线评测归因）。
+- [ ] **G-1.5 可插拔 Agent Harness 四大基础设施治理**：
+  - **上下文工程与 KV Cache 治理**：内置 `raw_append` / `sliding_window` / `实体锚定摘要压缩 + 工具大输出落盘（artifact:// 句柄）` 三种可切换策略，强制静态前缀不变式保 `cached_input_tokens` 命中率；
+  - **三层记忆与防跨 Trial 污染门控**：提供 L1 工作黑板（抗压缩）、L2 只读策略库（全量/按需检索可消融）、L3 程序性反思记忆，并由 `clean_room`（默认，严禁同题多试跨 Trial 写回以守死 `pass^k` 独立性）与 `continual_ablation`（严格 `train -> held-out eval` 切分）双重隔离模式门控；
+  - **五段式工具治理中间件**：按 `Schema 预校验 -> 风险分级与权限门禁 (read/write/destructive) -> 写操作幂等守卫 -> Before/AfterToolCall 混沌钩子 -> SecretRedactor 脱敏与大输出落盘` 治理全部工具，支持静态/动态（`search_tools`）发现并预留可选 MCP 桥接适配器；
+  - **Runtime 引擎与全状态时间旅行检查点**：统一 `RuntimeHooks` 事件总线、多维熔断器（`max_steps` / `max_wall_time_s` / `max_agent_cost_usd` / `loop_stall_breaker`）、内存/受限子进程双沙箱（预留 Docker 接口）及打包 `(EnvDB + Context + WorkingMemory + Artifacts + FaultCursor)` 的不可变 `StepCheckpoint`。
 - [ ] **G-2 双公开基准无缝对接（拒绝玩具假数据）**：完整对接 `sierra-research/tau2-bench`（`retail`、`airline`、`telecom` 三域）与 ICML 失败归因公开真值集 `Who&When`（`Kevin355/Who_and_When` / `ag2ai/Agents_Failure_Attribution`）及含诱饵假阳性轨迹的 `tau2-bench` 人工核验校准子集；提供幂等下载准备脚本与免外网 CI 合法微缩公开 fixture。
 - [ ] **G-3 双层可复现沙箱、Hook 式混沌注入、Simulator 隔离与单步反事实重放**：实现参考 `strands-agents/evals` 生命周期钩子（`BeforeToolCall` / `AfterToolCall`）与确定性种子故障注入（超时、503、脏返回、429 限流，跟踪故障自愈率与诚实报错）的内存状态机沙箱，以及内容寻址不可变 `.eval.json` / SQLite Cassette；锁定 User Simulator `temperature=0` 并将 `simulator_cost` 与 `agent_cost` 物理分账、剥离 `simulator_or_env_fault`；每步保存状态快照并支持 `agenteval replay --from-step <k>` 因果重放验证。
 - [ ] **G-4 Milestone Subgoal DAG 进度部分分与效率解耦（向下兼容 `langchain-ai/agentevals`）**：用里程碑有向无环图表达偏序前置业务依赖，数学上泛化并兼容 `langchain-ai/agentevals` 的 `strict / unordered / subset / superset` 四种轨迹匹配模式及 `tool_args_match_mode`，兼容无依赖工具换序/并行与报错自愈重试，解耦输出连续 `progress_score` $\in [0, 1]$ 与 `efficiency_score` $\in (0, 1]$，触发 `guardrail_violation` 时直接一票归零。
@@ -56,14 +61,15 @@
 ## 4. 非目标
 
 - **不做**托管式多租户 SaaS 云平台、账号鉴权计费系统或分布式消息队列集群（定位为单机/CI 原生、可嵌入任何工程仓库的开源 Python DevTool 与静态报告生成器）。
-- **不做**通用的 Agent 编排运行框架（内置 Reference Agent 仅用于基准评测与对照，不试图替代 LangGraph、OpenAI Agents SDK 或自研生产 Agent 框架）。
+- **不做**重型有状态分布式工作流编排器（内置 `AgentHarness` 聚焦单机/CI 可复现的 Context/Memory/Tool/Runtime 策略治理与受控消融实验，不替代 LangGraph/Temporal 等分布式业务编排引擎，且通过适配器平等评测外部框架）。
 - **不做**针对被测模型的梯度微调（RLHF / SFT 训练器）；反事实重放专注于推理期 Prompt / Hint / 工具契约级因果诊断。
 - **不改变**同级目录其他任何项目（如 `/home/work/shop/ai-product-auditor`）的文件或环境配置；仅在 Phase 4 只读加载其网关连接参数且严禁落盘任何密钥。
 
 ## 5. 范围与影响面
 
 - **代码模块**：
-  - `src/agent_eval_workbench/`：核心协议 IR、沙箱与故障注入、数据集加载器、Agent 适配器、Milestone DAG 评分器、三层裁决与校准器、统计与 FinOps 引擎、双阶段归因器、反事实重放引擎、FastAPI 本地校准查看器后端、CLI 与 `pytest` 插件、内嵌静态前端模板。
+  - `src/agent_eval_workbench/harness/`：可插拔白盒 `AgentHarness` 控制面（`HarnessSpec` 声明式配置、`ContextManager`、`MemoryManager`、`ToolRegistry` 五段式中间件与 MCP 桥接、`HarnessRuntime` 事件钩子总线/熔断器/全状态 `StepCheckpoint`）；
+  - `src/agent_eval_workbench/`：核心协议 IR、沙箱与故障注入、数据集加载器、外部黑盒 Agent 适配器、Milestone DAG 评分器、三层裁决与校准器、统计与 FinOps 引擎、双阶段归因器、反事实重放引擎、FastAPI 本地校准查看器后端、CLI 与 `pytest` 插件、内嵌静态前端模板。
   - `ui/`：独立 Vue 3 + TypeScript + Vite 单文件报告与校准查看器前端工程（构建产物内嵌至 `src/agent_eval_workbench/_web_assets/`）。
   - `scripts/`：幂等公开数据集下载与校验脚本、真实评测批跑与 Playwright 截图辅助脚本。
 - **API / 协议**：
@@ -73,6 +79,7 @@
   - `agenteval view` 本地 REST API（`GET /api/runs`、`GET /api/runs/{id}`、`POST /api/annotations`）。
 - **数据库 / 配置**：
   - 不可变评测包 `.eval.json` 及可选 SQLite Bundle 存储 Schema；
+  - 声明式 Harness 策略配置清单 `configs/harnesses/*.yaml`（如 `baseline_sliding.yaml` vs `full_entity_compact.yaml`）；
   - 外置版本化模型价格表 `configs/pricing.v1.yaml`；
   - 人工校准真值标注账本 JSONL（`annotations.jsonl`）。
 - **测试 / 文档 / 部署**：
@@ -88,8 +95,9 @@
   - 任何终端输出、结构化日志、`.eval.json` 评测包、SQLite 归档、HTML 报告、测试 fixture 与 Git 历史中严禁出现真实 `OPENAI_API_KEY` 或 `Bearer` 凭证；所有序列化出口强制经过 `SecretRedactor` 扫描脱敏，CI 单测包含正则密钥扫描断言。
 - **聚合网关兼容性约束**：
   - 请求 OpenAI 兼容聚合网关（如 `/home/work/shop/ai-product-auditor/.env` 所配网关）时，HTTP 客户端**默认省略 `reasoning_effort` 字段**（除非模型配置显式声明支持），防止 `google/gemini-3.8-flash`、`deepseek/deepseek-v4-flash` 等模型返回 `HTTP 400`。
-- **会计与归因隔离不变量**：
-  - `simulator_cost`、`judge_cost` 与 `agent_cost` 必须在账本结构上物理分离，`Amortized Cost-per-Solved-Task` 仅以被测 Agent 消耗（或明确标注含/不含重试的 `agent_cost`）计入分子，严禁混入 User Simulator Token；
+- **会计、记忆污染与归因隔离不变量**：
+  - `simulator_cost`、`judge_cost` 与 `agent_cost` 必须在账本结构上物理分离，`Amortized Cost-per-Solved-Task` 仅以被测 Agent 消耗计入分子，严禁混入 User Simulator Token；
+  - 默认 `clean_room` 评测模式下，每次 Trial 独立重置 L1 Working Memory 且严禁向 L3 Procedural Memory 写回，彻底杜绝跨 Trial 记忆泄露破坏 `pass^k` 的独立同分布前提；
   - 网关重试耗尽后的 `429/5xx/连接超时` 必须标记为 `infra_error`，从 `pass@k` / `pass^k` 能力分母中剔除并单独报告 `infra_error_rate`；
   - User Simulator 锁定 `temperature=0`，因模拟器违背任务指令导致的失败归入 `simulator_or_env_fault`。
 - **前端设计与无障碍约束（`impeccable` + `product.md`）**：
@@ -116,9 +124,9 @@
 - [ ] **SC-1（协议与双接入）**：Given 任意 Active Agent（Reference / Callable / LangGraph / `stdio` 或 `HTTP` 子进程）或外部 OTel GenAI Span JSONL 轨迹，When 运行 `agenteval run` 或离线导入并执行 OTel 双向转换，Then 产出的 `.eval.json` 100% 通过 `TrajectoryIR` JSON Schema 校验，且 `IR -> OTel JSONL -> IR` 往返关键字段（步骤角色、工具参数/输出、`input/output/cached_input/reasoning` 四类 Token、快照摘要、错误分类）零丢失。
   - 验收命令：`pytest tests/test_trajectory_ir.py tests/test_adapters.py -q`
   - 预期证据：全部往返契约与跨进程 `stdio/HTTP` 适配器单测 100% 通过。
-- [ ] **SC-2（双层沙箱、Simulator 隔离与反事实重放）**：Given `tau2-bench`（`retail`/`airline`/`telecom`）任务与确定性故障种子，When 执行在线沙箱运行、Cassette 离线重评及 `agenteval replay <bundle> --from-step <k> --inject-hint ...`，Then 相同种子下故障注入 100% 确定性复现，`simulator_cost` 与 `agent_cost` 严格分账零混入，且对致错步注入正确干预后环境终态从失败翻绿并输出因果对比摘要。
-  - 验收命令：`pytest tests/test_sandbox_and_replay.py -q`
-  - 预期证据：状态快照恢复、确定性故障复现、分账不变量与反事实翻绿测试全部通过。
+- [ ] **SC-2（双核 Harness 治理、双层沙箱与全状态反事实重放）**：Given `tau2-bench`（`retail`/`airline`/`telecom`）任务、声明式 `HarnessSpec` 配置（`baseline_sliding` vs `full_entity_compact`）与确定性故障种子，When 执行在线沙箱运行、Cassette 离线重评及 `agenteval replay <bundle> --from-step <k> [--inject-hint ... | --patch-memory ... | --override-context-policy ...]`，Then 静态前缀在多轮交互中字节级稳定、`clean_room` 模式下零跨 Trial 记忆泄露、五段式工具中间件精确拦截越权/畸形调用并落盘大输出、相同种子下故障注入 100% 确定性复现、`simulator_cost` 与 `agent_cost` 严格分账零混入，且对致错步注入单步干预（Prompt 或 L1 记忆/上下文策略）后环境终态从失败翻绿并输出因果对比摘要。
+  - 验收命令：`pytest tests/test_harness_control_plane.py tests/test_sandbox_and_replay.py -q`
+  - 预期证据：Context 前缀稳定与落盘单测、Memory `clean_room` 隔离单测、五段式工具中间件单测、Runtime 熔断与全状态快照反事实翻绿测试全部通过。
 - [ ] **SC-3（Milestone DAG 兼容 `agentevals` 与三层校准裁判）**：Given 包含合法换序调用、自愈重试、越权操作（`guardrail_violation`）、`agentevals` 四种匹配模式基准样例，以及“口头声称办妥但未写库”诱饵轨迹的校准集，When 执行 Milestone DAG 评分与 `agenteval calibrate`，Then 换序合法轨迹得满分、`strict/unordered/subset/superset` 退化等价断言 100% 吻合、越权轨迹 `progress_score == 0.0`、Layer 1 `get_data_hash` + 终态 Diff 100% 拦截未写库假阳性，混合裁判（Hybrid Judge）实测 Precision 显著高于单一 Raw Judge（目标 $\ge 90\%$），并正确输出 Rogan-Gladen 去偏通过率与 Bootstrap 95% CI。
   - 验收命令：`pytest tests/test_milestone_dag.py tests/test_judge_calibration.py -q`
   - 预期证据：单测与 Phase 4 真实校准混淆矩阵报告证明假阳性拦截与去偏公式无误。

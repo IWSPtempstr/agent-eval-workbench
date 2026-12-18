@@ -158,24 +158,52 @@
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
-### T-007 — 实现四大 Active Agent 适配器与单步反事实重放引擎（Counterfactual Replay）
+### T-007 — 实现可插拔白盒 `AgentHarness` 控制面（Context / Memory / Tools / Runtime / `HarnessSpec`）
 
 - 状态：`pending`
-- 目标：实现内置 `ReferenceToolAgent`、Python Callable 适配器、LangGraph / OpenAI Agents 风格适配器、跨语言 `stdio / HTTP` 子进程协议适配器，以及支持从任意步骤 $k$ 恢复快照切入重跑的 `CounterfactualReplayEngine`。
+- 目标：实现声明式版本化 `HarnessSpec` YAML 清单、`ContextManager`（`raw_append` / `sliding_window` / `entity_anchored_compaction` + `ArtifactStore` 大输出落盘 + `PrefixStabilityGuard` KV Cache 前缀守卫）、`MemoryManager`（L1 工作黑板 / L2 只读策略库 / L3 程序性记忆 + `clean_room` 防跨 Trial 污染门控）、`ToolRegistry` 五段式中间件（Schema 校验 / 风险权限门禁 / 写幂等守卫 / Chaos 钩子 / 脱敏落盘 + 动态发现 + MCP 适配接口），以及 `HarnessRuntime`（`RuntimeHooks` 事件总线 / 多维熔断 / 全状态 `StepCheckpoint`）。
 - 前置依赖：`T-005`, `T-006`
+- 涉及文件：
+  - `configs/harnesses/baseline_sliding.yaml`
+  - `configs/harnesses/full_entity_compact.yaml`
+  - `src/agent_eval_workbench/harness/spec.py`
+  - `src/agent_eval_workbench/harness/context.py`
+  - `src/agent_eval_workbench/harness/memory.py`
+  - `src/agent_eval_workbench/harness/tools.py`
+  - `src/agent_eval_workbench/harness/runtime.py`
+  - `tests/test_harness_control_plane.py`
+- 实现步骤：
+  1. 实现 `HarnessSpec` YAML 加载与内容寻址 `harness_spec_sha256`，编写基线与增强两套标准清单；
+  2. 实现 `ContextManager` 三策略、`PrefixStabilityGuard` 静态前缀冻结校验与 `ArtifactStore` + `read_artifact` 元工具；
+  3. 实现三层 `MemoryManager` 与 `clean_room` 只读/重置硬门控（跨 Trial 写入抛 `MemoryContaminationError`）；
+  4. 实现五段式 `ToolMiddlewarePipeline`、动态工具发现 `search_tools` 与可选 `MCPToolAdapter` 接口；
+  5. 实现 `HarnessRuntime` 生命周期事件总线、四维熔断器及打包 `(EnvDB + Context + WorkingMemory + Artifacts + FaultCursor)` 的不可变 `StepCheckpoint`。
+- 验收命令/步骤：
+  ```bash
+  /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_harness_control_plane.py -q
+  ```
+- 预期证据：多轮交互中静态前缀 SHA-256 零漂移、超长工具输出自动落盘可回读、`clean_room` 彻底阻断跨 Trial 记忆写入、五段式工具中间件精确拦截越权/畸形/重复写操作、多维熔断器与全状态检查点恢复 100% 通过。
+- 实际证据：待执行
+- 阻塞/风险：`none`
+
+### T-007B — 实现四大 Active Agent 适配器与全状态单步反事实重放引擎（Counterfactual Replay）
+
+- 状态：`pending`
+- 目标：实现由 `HarnessRuntime` 驱动的 `ReferenceHarnessAgent`、Python Callable 适配器、LangGraph / OpenAI Agents 风格适配器、跨语言 `stdio / HTTP` 子进程协议适配器（受限子进程沙箱剥离环境变量密钥），以及支持从任意步骤 $k-1$ 恢复全状态 `StepCheckpoint` 切入重跑的 `CounterfactualReplayEngine`。
+- 前置依赖：`T-007`
 - 涉及文件：
   - `src/agent_eval_workbench/adapters/{base,reference,callable_adapter,langgraph_adapter,subprocess_adapter}.py`
   - `src/agent_eval_workbench/replay/engine.py`
   - `tests/test_adapters.py`
   - `tests/test_sandbox_and_replay.py`
 - 实现步骤：
-  1. 实现四类 Active 适配器（含真实启动外部 `stdio` NDJSON 子进程与本地 `HTTP` Agent 服务的集成测试）；
-  2. 实现 `CounterfactualReplayEngine`：加载原轨迹 `step_k - 1` 环境快照与消息前缀，支持 `--override-system-prompt` 或 `--inject-hint` 重跑后续多轮并对比终态翻转（Failed $\to$ Solved）。
+  1. 实现四类 Active 适配器（含真实启动外部 `stdio` NDJSON 子进程与本地 `HTTP` Agent 服务的集成测试，且子进程环境零密钥泄露）；
+  2. 实现 `CounterfactualReplayEngine`：恢复原轨迹 `step_k - 1` 的全状态 `StepCheckpoint`（DB + Context + L1 Memory + Artifacts），支持 `--override-system-prompt`、`--inject-hint`、`--patch-memory` 与 `--override-context-policy` 重跑后续多轮并对比终态翻转（Failed $\to$ Solved）。
 - 验收命令/步骤：
   ```bash
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_adapters.py tests/test_sandbox_and_replay.py -q
   ```
-- 预期证据：四种适配器全部跑通沙箱状态交互，单步干预重放能够精确复原前置数据库状态并验证失败翻绿。
+- 预期证据：四种适配器全部跑通沙箱状态交互，Prompt 级与 Harness 级（记忆修补/上下文压缩切换）单步反事实重放均可精确复原前置状态并验证失败翻绿。
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
@@ -187,7 +215,7 @@
 
 - 状态：`pending`
 - 目标：实现基于拓扑前置依赖的 `MilestoneDAGEvaluator`，内置 `MilestoneDAG.from_reference_trajectory()` 兼容并泛化 `langchain-ai/agentevals` 的 `strict / unordered / subset / superset` 与 `ToolArgsMatchMode`，兼容无依赖工具并行/换序调用与故障自愈重试，解耦输出 `progress_score` $\in [0, 1]$ 与 `efficiency_score` $\in (0, 1]$，并对 `guardrail_violation` 强制一票归零。
-- 前置依赖：`T-007`
+- 前置依赖：`T-007B`
 - 涉及文件：
   - `src/agent_eval_workbench/evaluation/milestone_dag.py`
   - `tests/test_milestone_dag.py`
@@ -340,10 +368,10 @@
 
 ## Phase 4 — 真实多模型网关实验、交互报告与高清截图、深度评测报告与开源级文档交付
 
-### T-015 — 连接真实聚合网关执行多模型 `tau2-bench`（$N=5$）与 `Who&When` / 校准集实测
+### T-015 — 连接真实聚合网关执行多模型 `tau2-bench`（$N=5$）、同模型 Harness 消融与 `Who&When` / 校准集实测
 
 - 状态：`pending`
-- 目标：在不泄露任何 API Key 且默认省略 `reasoning_effort` 的前提下，连接 `/home/work/shop/ai-product-auditor/.env` 聚合网关，选取 2~3 个不同档位真实模型在 `tau2-bench`（`retail`, `airline`, `telecom`）上跑 $N=5$ 轮无缓存评测 + 单步反事实重放因果验证，并在 `Who&When` 公开真值集与校准集上实跑出 Judge 校准前后精确率跃升及 `Step@1` / `Step@3` 归因准确率。
+- 目标：在不泄露任何 API Key 且默认省略 `reasoning_effort` 的前提下，连接 `/home/work/shop/ai-product-auditor/.env` 聚合网关，完成四组真实定量实证：① 2~3 个不同档位真实模型在 `tau2-bench`（`retail`, `airline`, `telecom`）上 $N=5$ 轮无缓存对比（`model-compare`）；② 锁死同一模型对比 `baseline_sliding.yaml` vs `full_entity_compact.yaml` 的 **`harness-ablation` 消融实验**（定量呈现 `pass^k`、`Cost-per-Success`、`prefix_cache_hit_rate` 与 `MAST 1.4` 失误率变化）；③ 校准集上 Raw Judge vs Hybrid Judge 精确率跃升与 Rogan-Gladen 去偏区间；④ ICML `Who&When` 双子集 `Who` / `Step@1` / `Step@3` 归因自评 + `tau2-bench` 失败样本全状态单步反事实翻绿验证。
 - 前置依赖：`T-014`
 - 涉及文件：
   - `scripts/prepare_datasets.py`
@@ -351,8 +379,8 @@
   - `examples/benchmarks/`（经 `SecretRedactor` 严格校验脱敏的公开评测汇总产物）
 - 实现步骤：
   1. 执行 `scripts/prepare_datasets.py` 准备 `tau2-bench` 与 `Who&When` 公开数据集；
-  2. 探测网关在线模型（绝不打印密钥），运行 2~3 个不同档位模型在 `tau2-bench` 三域 $N=5$ 轮评测；
-  3. 在校准集实测 Raw Judge vs Hybrid Judge Precision / $\widehat{TPR}$ / $\widehat{FPR}$ 与 Rogan-Gladen 去偏区间，在 `Who&When` 实测 `Step@1` / `Step@3`，并对典型失败轨迹执行 `agenteval replay --from-step k` 因果翻绿验证；
+  2. 探测网关在线模型（绝不打印密钥），运行 2~3 个不同档位模型在 `tau2-bench` 三域 $N=5$ 轮评测 + 同模型 `Baseline Harness vs Full Harness` 消融实验；
+  3. 在校准集实测 Raw Judge vs Hybrid Judge Precision / $\widehat{TPR}$ / $\widehat{FPR}$ 与 Rogan-Gladen 去偏区间，在 `Who&When` 双子集实测 `Who` / `Step@1` / `Step@3`，并对典型失败轨迹执行 `agenteval replay --from-step k`（含 Prompt 与 Memory/Context 干预）因果翻绿验证；
   4. 执行全产物密钥零泄露扫描。
 - 验收命令/步骤：
   ```bash
@@ -394,6 +422,6 @@
 - 已完成：3（`T-001`, `T-002`, `T-003` — Phase 0 全部完成）
 - 进行中：0
 - 阻塞：0
-- 待执行：13（`T-004` ~ `T-016`，归属 Phase 1 ~ Phase 4）
-- 下一步：等待用户审查批准 Phase 0 规范与骨架，获批后推进 Phase 1（`T-004` ~ `T-007`）。
+- 待执行：14（`T-004` ~ `T-007`, `T-007B`, `T-008` ~ `T-016`，归属 Phase 1 ~ Phase 4）
+- 下一步：等待用户审查批准更新后的双核 Harness + 评测工作台规范，获批后推进 Phase 1（`T-004` ~ `T-007B`）。
 - 最后更新：2026-12-18

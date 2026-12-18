@@ -11,6 +11,16 @@ This repository follows Spec-Driven Development (SDD). Authoritative specificati
 - `docs/specs/agent-eval-workbench/tasks.md` — Phased atomic engineering backlog (`T-001` through `T-016`).
 - `docs/specs/agent-eval-workbench/acceptance.md` — Deterministic vs. empirical verification ledger.
 
+## Dual-Core Harness & Evaluation Architecture
+
+`agent-eval-workbench` pairs a **Pluggable White-Box `AgentHarness` Control Plane** (for controlled Harness engineering ablations) with **Black-Box External Adapters** (`Callable`, `LangGraph`, `OpenAI Agents`, cross-language `stdio/HTTP` subprocesses, and passive `OTel` / `Messages` JSONL traces):
+
+- **Declarative `HarnessSpec` (`configs/harnesses/*.yaml`)**: Content-addressed via `harness_spec_sha256` and stamped into every `TrajectoryIR`, enabling `harness-ablation` (same model, different Context/Memory/Tool/Runtime policies) alongside `model-compare` and `adapter-compare`.
+- **Context Engineering & KV Cache Governance**: Swappable `raw_append`, `sliding_window`, and `entity_anchored_compaction` strategies + automatic large tool-output offloading (`artifact://` handles with `read_artifact`), enforcing byte-stable static prefixes to maximize `cached_input_tokens` (`prefix_cache_hit_rate`).
+- **3-Tier Memory & Contamination Isolation**: L1 `WorkingMemory` entity/subgoal blackboard, L2 read-only `SemanticPolicyStore`, and L3 `ProceduralMemory` playbooks strictly gated by `MemoryIsolationMode` (`clean_room` default blocks cross-trial writes to keep `pass^k` i.i.d.; `continual_ablation` enforces strict `train -> eval` splits).
+- **5-Stage Tool Governance Plane**: Deterministic `Schema Validation -> Risk/Permission Gate -> Mutating Idempotency Guard -> Before/AfterToolCall Chaos Hooks -> SecretRedactor & Offloader`, supporting eager/deferred (`search_tools`) discovery and optional MCP server bridging.
+- **Runtime Hooks, Circuit Breakers & Full-State Time-Travel Checkpoints**: Unified `RuntimeHooks` event bus, hard circuit breakers (`max_steps`, `max_wall_time_s`, `max_agent_cost_usd`, `loop_stall_breaker`), and full per-step `StepCheckpoint` (`EnvDB + Context + WorkingMemory + Artifacts + FaultCursor`) powering surgical counterfactual replay (`--patch-memory`, `--override-context-policy`, `--inject-hint`).
+
 ## Open-Source Lineage & Methodological Foundations
 
 `agent-eval-workbench` unifies and extends proven patterns from seven open-source benchmarks and evaluation frameworks:
