@@ -1,0 +1,70 @@
+# Secrets & Environment Variables (STRICT SECURITY REDLINE)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret
+*credentials*.json
+auth.json
+
+# Raw Evaluation Runs, Cassettes & Dataset Caches
+runs/
+.agenteval/
+.agenteval_cache/
+data/cache/
+data/raw/
+data/downloads/
+*.sqlite
+*.sqlite3
+*.db
+
+# Python Packaging & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Testing, Linting & Type Checking
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Frontend Build Workspace (source in ui/ is tracked; node_modules & temp builds ignored)
+ui/node_modules/
+ui/dist/
+ui/.vite/
+*.tsbuildinfo
+
+# Playwright & Browser Artifacts (except explicitly tracked docs/assets/)
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

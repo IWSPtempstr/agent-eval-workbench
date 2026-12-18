@@ -1,0 +1,81 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-eval-workbench"
+version = "0.1.0"
+description = "Framework-Agnostic Agent Eval & Attribution Workbench with calibrated adjudication, Milestone DAG scoring, and counterfactual replay."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+  { name = "Agent Eval Workbench Contributors" }
+]
+keywords = [
+  "agent-evaluation",
+  "failure-attribution",
+  "llm-as-a-judge",
+  "rogan-gladen",
+  "opentelemetry",
+  "counterfactual-replay",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = [
+  "pydantic>=2.7",
+  "httpx>=0.27",
+  "typer>=0.12",
+  "rich>=13.7",
+  "pyyaml>=6.0",
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  "aiosqlite>=0.20",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-asyncio>=0.23",
+  "pytest-cov>=5.0",
+  "ruff>=0.6",
+]
+
+[project.scripts]
+agenteval = "agent_eval_workbench.cli:main"
+
+[project.entry-points.pytest11]
+agent_eval = "agent_eval_workbench.pytest_plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agent_eval_workbench = ["py.typed", "_web_assets/*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "--strict-markers"
+markers = [
+  "agent_eval: deterministic or live agent evaluation regression gate",
+]
