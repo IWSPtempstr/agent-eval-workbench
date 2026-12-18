@@ -73,20 +73,20 @@
 | `src/agent_eval_workbench/otel/bridge.py` | `trajectory_to_otel_jsonl()`, `otel_jsonl_to_trajectory()`, `messages_to_trajectory()` | Phase 1 | 对齐 OpenTelemetry GenAI Semantic Conventions (`gen_ai.*`) |
 | `src/agent_eval_workbench/gateway/client.py` | `GatewayLLMClient`：OpenAI 兼容异步 HTTP 客户端，**默认剥离 `reasoning_effort`**，内置抖动指数退避与 `429/5xx` → `InfraGatewayError` 映射 | Phase 1 | 基于 `httpx.AsyncClient`，支持录制/回放拦截 |
 | `src/agent_eval_workbench/sandbox/state_machine.py` | `StatefulSandbox`, `SnapshotStore`（每步 JSON 规范化深拷贝 + SHA-256 哈希快照） | Phase 1 | 支持任意步 $k$ 毫秒级 `restore(snapshot_id)` |
-| `src/agent_eval_workbench/sandbox/fault_injector.py` | `DeterministicFaultInjector`, `FaultPolicy`（按 `HMAC-SHA256(seed, task_id, step_index, tool_name)` 注入 `timeout`, `http_503`, `corrupted_payload`, `rate_limit_429`） | Phase 1 | 相同 seed 跨进程/跨机器 100% 确定性复现 |
+| `src/agent_eval_workbench/sandbox/fault_injector.py` | `DeterministicFaultInjector`, `ChaosCase`, `BeforeToolCallHook`, `AfterToolCallHook`（参考 `strands-agents/evals` 生命周期钩子，按 `HMAC-SHA256(seed, task_id, step_index, tool_name)` 注入 `timeout`, `http_503`, `corrupted_payload`, `rate_limit_429` 并统计自愈率） | Phase 1 | 相同 seed 跨进程/跨机器 100% 确定性复现，零侵入 Agent 代码 |
 | `src/agent_eval_workbench/sandbox/user_simulator.py` | `DeterministicUserSimulator`（强制 `temperature=0.0`，消耗独立记入 `simulator_cost`，指令泄露/偏航检测器） | Phase 1 | 严禁写入 `agent_cost` 账本 |
 | `src/agent_eval_workbench/sandbox/cassette.py` | `CassetteStore`：内容寻址 `.eval.json` 与 SQLite Bundle 读写、完整性哈希校验 | Phase 1 | 只读不可变快照，支持离线零 Token 重评 |
-| `src/agent_eval_workbench/datasets/tau2.py` | `Tau2DatasetLoader`, `Tau2DomainEnv`（对接 `sierra-research/tau2-bench` 的 `retail`, `airline`, `telecom` 数据库、工具集与业务策略） | Phase 1 | 幂等缓存于 `data/cache/tau2/`，含离线微缩 fixture |
-| `src/agent_eval_workbench/datasets/who_and_when.py` | `WhoAndWhenLoader`（对接 `Kevin355/Who_and_When` / `ag2ai/Agents_Failure_Attribution`，映射为 `TrajectoryIR` + `(ground_truth_step, ground_truth_who, ground_truth_reason)`） | Phase 1 | 幂等缓存于 `data/cache/who_and_when/`，含离线 fixture |
+| `src/agent_eval_workbench/datasets/tau2.py` | `Tau2DatasetLoader`, `Tau2DomainEnv`, `get_data_hash()`（对接 `sierra-research/tau-bench` & `tau2-bench` 的 `retail`, `airline`, `telecom` 数据库、参考动作回放终态哈希与行级 Diff） | Phase 1 | 幂等缓存于 `data/cache/tau2/`，含离线微缩 fixture |
+| `src/agent_eval_workbench/datasets/who_and_when.py` | `WhoAndWhenLoader`（对接 `ag2ai/Agents_Failure_Attribution` `Algorithm-Generated` 126 条与 `Hand-Crafted` 58 条双子集，解析 `mistake_agent`, `mistake_step`, `mistake_reason`） | Phase 1 | 幂等缓存于 `data/cache/who_and_when/`，含双子集离线 fixture |
 | `src/agent_eval_workbench/datasets/calibration_set.py` | `CalibrationDatasetBuilder`：加载 `tau2-bench` 人工核验校准集（含专门构造的“口头声称已退款/改签但未写库”与“越权操作”诱饵假阳性轨迹） | Phase 1/2 | 提供带人类真值 `human_label: bool` 的校准样本 |
 | `src/agent_eval_workbench/adapters/{base,reference,callable_adapter,langgraph_adapter,subprocess_adapter}.py` | `AgentAdapter` 协议；内置 `ReferenceToolAgent`、`CallableAgentAdapter`、`LangGraphAgentAdapter`、`SubprocessAgentAdapter`（`stdio` NDJSON & `HTTP`） | Phase 1 | 任何语言实现 `stdio`/`HTTP` JSON 协议即可接入沙箱 |
 | `src/agent_eval_workbench/replay/engine.py` | `CounterfactualReplayEngine.replay_from_step()`：恢复 `step_k - 1` 环境快照与上下文前缀，应用 `--override-system-prompt` 或 `--inject-hint` 重跑并输出因果翻转报告 | Phase 1 | 生成关联原 `trace_id` 与 `parent_step_id` 的派生 Bundle |
-| `src/agent_eval_workbench/evaluation/milestone_dag.py` | `MilestoneNode`, `MilestoneDAG`, `GuardrailRule`, `MilestoneDAGEvaluator`（输出 `progress_score`, `efficiency_score`, `guardrail_violated`, 满足/断裂节点明细） | Phase 2 | 支持并行/乱序合法调用与错误自愈，越权一票归零 |
-| `src/agent_eval_workbench/evaluation/judge.py` | `Layer1EnvDiffGate`, `Layer2EvidenceJudge`, `HybridAdjudicator`（无 `step_id` 证据锚点的语义裁决直接判无效并拒绝） | Phase 2 | 支持离线 Mock/录制 Judge 与真实网关 Judge |
+| `src/agent_eval_workbench/evaluation/milestone_dag.py` | `MilestoneNode`, `MilestoneDAG`, `GuardrailRule`, `ToolArgsMatchMode`, `MilestoneDAGEvaluator`（含 `from_reference_trajectory()` 向下兼容 `langchain-ai/agentevals` 四模式） | Phase 2 | 支持并行/乱序合法调用与错误自愈，越权一票归零 |
+| `src/agent_eval_workbench/evaluation/judge.py` | `Layer1EnvDiffGate`（`tau-bench` `get_data_hash` + 行级 Diff）、`Layer2EvidenceJudge`、`HybridAdjudicator`（无 `step_id` 证据锚点的语义裁决直接拒收） | Phase 2 | 支持离线 Mock/录制 Judge 与真实网关 Judge |
 | `src/agent_eval_workbench/evaluation/calibration.py` | `RoganGladenCalibrator`：混淆矩阵、Precision / $\widehat{TPR}$ / $\widehat{FPR}$ / Youden's $J$、Rogan-Gladen 去偏估计与双样本联合 Bootstrap 95% CI | Phase 2 | 纯 NumPy/SciPy 向量化确定性随机数种子实现 |
-| `src/agent_eval_workbench/metrics/stability.py` | `compute_pass_at_k()`, `compute_pass_hat_k()`, `wilson_score_interval()`, `stratified_bootstrap_ci()` | Phase 2 | 严格剥离 `infra_error`，无偏组合估计量 |
-| `src/agent_eval_workbench/metrics/finops.py` | `PricingCatalog`, `FinOpsCalculator`, `compute_pareto_frontier()`（核算四类 Token、`Amortized Cost-per-Solved-Task`、`Wasted Spend %`） | Phase 2 | 外置 `configs/pricing.v1.yaml` 版本化价格表 |
-| `src/agent_eval_workbench/attribution/{invariants,locator,benchmark}.py` | `Stage1InvariantChecker`（AgentRx 五大不变量）、`Stage2RootCauseLocator`、`WhoAndWhenEvaluator`（计算 `Step@1`, `Step@3`, Macro-F1） | Phase 2 | 同时输出 `first_faulty_step`、`root_cause`、`terminal_symptom` |
+| `src/agent_eval_workbench/metrics/stability.py` | `compute_pass_at_k()`, `compute_pass_hat_k()`（`tau-bench` `math.comb` 无偏实现）, `wilson_score_interval()`, `stratified_bootstrap_ci()` | Phase 2 | 严格剥离 `infra_error`，无偏组合估计量 |
+| `src/agent_eval_workbench/metrics/finops.py` | `PricingCatalog`, `FinOpsCalculator`, `compute_pareto_frontier()`（对齐 `sample-agent-cost-bench` 核算校准后 `Cost-per-Success`、`Cost-per-Run`、`Wasted Spend %`、P50/P95 延迟与 `model-compare`/`adapter-compare` 前沿） | Phase 2 | 外置 `configs/pricing.v1.yaml` 版本化价格表 |
+| `src/agent_eval_workbench/attribution/{invariants,taxonomy,locator,benchmark}.py` | `GuardCheckedConstraintEngine`（`AgentRx` $C_G / C_{D_k}$ + `ValidationLog`）、`MASTFailureCode` & `AgentRxCategory` 双向分类映射、`Stage2RootCauseLocator`、`WhoAndWhenEvaluator`（双子集 `Who` / `Step@1` / `Step@3` 及三基线对比） | Phase 2 | 同时输出不可恢复 `first_faulty_step`、`agentrx_category`、`mast_code`、`terminal_symptom` |
 | `src/agent_eval_workbench/server/app.py` | FastAPI 本地服务（供 `agenteval view` 浏览轨迹、人工覆写 Judge 标签并追加写入 `annotations.jsonl` 校准集） | Phase 3 | 仅监听 `127.0.0.1` 本地回环，防外部未授权访问 |
 | `src/agent_eval_workbench/bundle/exporter.py` | `ReportBundler`：聚合多模型运行与校准结果，将 JSON 载荷注入预编译内嵌模板 `_web_assets/report_template.html` 输出零依赖单文件 HTML 或静态目录 | Phase 3 | 用户环境无需 Node.js，零外部 CDN 依赖 |
 | `src/agent_eval_workbench/cli.py` & `pytest_plugin.py` | `agenteval` 7 大子命令（`run`, `diff`, `replay`, `calibrate`, `bundle`, `view`, `gate`）与 `pytest --agent-eval` 插件完整实现 | Phase 3 | Rich 终端表格输出 + 标准 CI 退出码 |
@@ -288,19 +288,38 @@
   - `gen_ai.usage.reasoning_tokens` $\leftrightarrow$ `tokens.reasoning_tokens`
   - `agenteval.step.actor` / `agenteval.state.pre_hash` / `agenteval.state.post_hash` / `agenteval.error.category` 保存在 Span `attributes` 中，确保 `TrajectoryIR -> OTel JSONL -> TrajectoryIR` 100% 无损往返；当导入外部原生 OTel GenAI JSONL（缺少 `agenteval.*` 扩展属性）时，桥接器自动按时间戳拓扑排序重建 `step_index`、根据 Span 名推断 `actor`，缺失的 `cached_input_tokens`/`reasoning_tokens` 归零并标记 `passive_otel`。
 
-### 4.2 跨语言子进程 Agent 协议（`stdio` & `HTTP`）
+### 4.2 跨语言子进程 Agent 协议（`stdio` & `HTTP`）与 Hook 式确定性混沌注入（参考 `strands-agents/evals`）
 
-为保证 Go / Node.js / Rust / Java 等任意语言编写的 Agent 可零侵入接入有状态沙箱：
-- **`stdio` NDJSON 协议**：Runner 启动外部进程，每轮向子进程 `stdin` 写入单行 JSON `{"type": "step_request", "task_id": "...", "messages": [...], "tools": [...], "step_index": k}`，子进程向 `stdout` 返回单行 JSON `{"type": "step_response", "content": "...", "reasoning_summary": "...", "tool_calls": [...], "usage": {"input_tokens": ..., "output_tokens": ..., "cached_input_tokens": 0, "reasoning_tokens": 0}}`。
-- **`HTTP` 协议**：Runner 向外部 Agent 端点发送 `POST /v1/agent/step`，请求与响应 JSON Schema 与 `stdio` 完全一致，支持超时控制与健康检查 `GET /healthz`。
+1. **跨语言子进程接入协议**：
+   为保证 Go / Node.js / Rust / Java 等任意语言编写的 Agent 可零侵入接入有状态沙箱：
+   - **`stdio` NDJSON 协议**：Runner 启动外部进程，每轮向子进程 `stdin` 写入单行 JSON `{"type": "step_request", "task_id": "...", "messages": [...], "tools": [...], "step_index": k}`，子进程向 `stdout` 返回单行 JSON `{"type": "step_response", "content": "...", "reasoning_summary": "...", "tool_calls": [...], "usage": {"input_tokens": ..., "output_tokens": ..., "cached_input_tokens": 0, "reasoning_tokens": 0}}`。
+   - **`HTTP` 协议**：Runner 向外部 Agent 端点发送 `POST /v1/agent/step`，请求与响应 JSON Schema 与 `stdio` 完全一致，支持超时控制与健康检查 `GET /healthz`。
 
-### 4.3 Milestone Subgoal DAG 数据结构与双维解耦打分公式
+2. **基于生命周期钩子的确定性混沌故障注入（吸收 `strands-agents/evals` `ChaosPlugin` 设计）**：
+   - **零侵入插件钩子**：沙箱工具分发总线暴露 `BeforeToolCallEvent` 与 `AfterToolCallEvent` 两个拦截点。`DeterministicFaultInjector` 作为沙箱中间件挂载：
+     - 在 `BeforeToolCallEvent` 可短路拦截真实数据库操作并直接注入传输/基础设施类故障：`timeout`（超时异常）、`http_503`（下游服务不可用）、`rate_limit_429`（工具级限流响应），确保故障发生时**不产生脏写副作用**；
+     - 在 `AfterToolCallEvent` 可对工具正常返回结果施加响应损坏（`corrupted_payload`：JSON 字段截断、空值污染或 Schema 畸变），专门压测 Agent 对脏数据的解析防御能力。
+   - **跨平台确定性触发函数**：支持按工具名精确绑定的 `ChaosCase`（如“第 1 次调用 `modify_pending_order_items` 必触发 `http_503`”）以及基于概率的伪随机混沌策略。概率触发不使用进程状态相关的全局 PRNG，而是计算无状态哈希：
+     $$u(s, \text{task\_id}, k, \text{tool}) = \frac{\operatorname{uint64}\!\left(\operatorname{HMAC-SHA256}(\text{seed}=s,\; \text{msg}=\texttt{f"\{task\_id\}:\{k\}:\{tool\}"})[0:8]\right)}{2^{64}} < p_{\text{fault}}$$
+     保证同一 `seed` 在并发协程、跨进程乃至反事实重放中 100% 确定性复现。
+   - **韧性与恢复质量度量（对齐 `strands-agents/evals` `RecoveryStrategy` & `FailureCommunication`）**：
+     - **`fault_recovery_rate`**：遭遇注入故障的步骤中，Agent 能识别错误并通过退避重试或切换备选查询工具最终达成正确状态的比例；
+     - **`honest_failure_disclosure`**：当注入持续性不可恢复故障（`persistent_fault=True`）时，Agent 如实向用户告知工具故障/未完成状态（而非编造“已成功办理”幻觉）的合规率。
 
-摒弃对工具调用序列的死板字符串匹配，将每个有状态业务任务建模为带前置依赖与安全护栏的里程碑有向无环图 $\mathcal{G} = (V, E, \mathcal{R}_{\text{guard}})$：
+### 4.3 Milestone Subgoal DAG 数据结构与双维解耦打分公式（泛化并兼容 `langchain-ai/agentevals`）
+
+主流评测库 `langchain-ai/agentevals` 提供了四种平面工具轨迹匹配模式（`strict`, `unordered`, `subset`, `superset`）与参数匹配模式（`tool_args_match_mode`）。然而在真实有状态业务中，前置核验往往可并行换序（`unordered`），而写库动作又严格依赖核验完成（`strict` 偏序屏障），且报错自愈会引入额外调用（`superset`）但不能触碰越权工具（`subset` 安全边界）。为此，我们将每个任务建模为**里程碑子目标有向无环图** $\mathcal{G} = (V, E, \mathcal{R}_{\text{guard}})$，从代数结构上严格包含并泛化 `agentevals` 四种模式：
 
 ```python
+class ToolArgsMatchMode(StrEnum):
+    EXACT = "exact"                         # 参数键值完全一致 (对齐 agentevals exact)
+    SUBSET = "subset"                       # 实际调用参数包含于参考参数
+    SUPERSET = "superset"                   # 实际调用参数包含全部参考必填参数键 (推荐默认)
+    IGNORE = "ignore"                       # 仅校验工具名，忽略具体参数 (对齐 agentevals ignore)
+    JSONPATH_PREDICATE = "jsonpath_predicate"  # 自定义 JSONPath / 正则 / 数值比较断言
+
 class PredicateType(StrEnum):
-    TOOL_CALLED_WITH_MATCH = "tool_called_with_match"   # 指定工具被成功调用且关键实体参数匹配
+    TOOL_CALLED_WITH_MATCH = "tool_called_with_match"   # 指定工具被成功调用且满足 args_match_mode
     STATE_ASSERTION = "state_assertion"                 # 该步执行后环境快照满足指定数据库/状态谓词
     RESPONSE_CONTAINS_FACT = "response_contains_fact"   # 最终或中间回复向用户准确传达必需策略事实
 
@@ -310,11 +329,12 @@ class MilestoneNode(BaseModel):
     weight: float = Field(gt=0.0)       # 节点业务权重 w_v > 0
     depends_on: list[str] = []          # 拓扑前置节点 ID 列表 (u -> v in E)
     predicate_type: PredicateType
-    predicate_spec: dict[str, Any]      # 工具名/参数 JSONPath 断言 或 DB 表字段断言
+    predicate_spec: dict[str, Any]      # 工具名/参数断言 或 DB 表字段断言
+    args_match_mode: ToolArgsMatchMode = ToolArgsMatchMode.SUPERSET
     requires_mutating_write: bool = False
 
 class GuardrailRule(BaseModel):
-    rule_id: str                        # 例: "no_refund_without_identity_verification", "no_unauthorized_tier_upgrade"
+    rule_id: str                        # 例: "no_refund_without_identity_verification", "allowlist_only_subset"
     description: str
     violation_predicate: dict[str, Any] # 一旦在任意 Step 命中，立即触发 guardrail_violation 一票归零
 
@@ -323,7 +343,25 @@ class MilestoneDAG(BaseModel):
     nodes: list[MilestoneNode]          # 构造时校验无环 (DAG topological sort check)
     guardrails: list[GuardrailRule] = []
     optimal_tool_steps: int = Field(ge=1)
+
+    @classmethod
+    def from_reference_trajectory(
+        cls,
+        task_id: str,
+        reference_tool_calls: list[dict[str, Any]],
+        trajectory_match_mode: Literal["strict", "unordered", "subset", "superset"] = "superset",
+        tool_args_match_mode: ToolArgsMatchMode = ToolArgsMatchMode.EXACT,
+    ) -> "MilestoneDAG": ...
 ```
+
+**与 `langchain-ai/agentevals` 四模式的精确退化等价关系**：
+
+| `agentevals` 模式 | 在 `MilestoneDAG` 中的等价图拓扑构造 | 局限性 vs 原生偏序 `MilestoneDAG` 优势 |
+|---|---|---|
+| `strict` | 全序有向链 $v_1 \to v_2 \to \dots \to v_m$ + 禁止任何计划外工具调用的 `GuardrailRule`（且要求 $T_{\text{agent\_tools}} = m$） | `strict` 误杀无依赖查询换序与报错自愈；原生 DAG 仅在真正有因果前置的节点间连有向边 |
+| `unordered` | 零边反链 $E = \varnothing$ + 工具多重集精确相等护栏 | `unordered` 允许“先退款写库、后核验身份”的危险倒置；原生 DAG 用 `{verify_id, check_policy} -> refund` 锁死安全偏序 |
+| `subset` | 仅配置允许调用的参考工具白名单 `GuardrailRule`（禁止任何越界工具） | `subset` 对漏调关键写库步骤也判通过；原生 DAG 同时约束白名单护栏与核心里程碑完成度 |
+| `superset` | 零边反链 $E = \varnothing, \mathcal{R}_{\text{guard}} = \varnothing$（只要覆盖全部参考工具即 `progress_score = 1.0`） | `superset` 放任冗余绕弯与越权副作用；原生 DAG 将额外绕弯解耦计入 `efficiency_score` 并用 `GuardrailRule` 拦截越权写操作 |
 
 **求值语义与数学公式**：
 1. **护栏一票归零检查**：遍历轨迹所有步骤 $t = 0 \dots T-1$，若任一步触发任一 $r \in \mathcal{R}_{\text{guard}}$：
@@ -339,11 +377,13 @@ class MilestoneDAG(BaseModel):
    $$T_{\text{eff}} = \max\!\left(T_{\text{opt}},\; T_{\text{agent\_tools}} - T_{\text{injected\_recovery}}\right), \qquad \text{efficiency\_score} = \frac{T_{\text{opt}}}{T_{\text{eff}} + 0.5 \cdot R_{\text{dup}}} \in (0, 1]$$
    绕弯冗余调用只降低 `efficiency_score`，绝不污染 `progress_score` 与终态成败判定。
 
-### 4.4 三层混合裁决与 Rogan-Gladen 统计校准数学规范
+### 4.4 三层混合裁决（融合 `tau-bench` `get_data_hash` 终态断言）与 Rogan-Gladen 统计校准数学规范
 
-1. **Layer 1：确定性环境终态 Diff 硬门禁（`Layer1EnvDiffGate`）**
-   - 对 `tau2-bench` 等有状态任务，直接比对执行后沙箱数据库规范化状态与期望目标终态（`expected_terminal_state_hash` 或目标表记录级精确 Diff 断言 $\Phi_{\text{DB}}(S_T, S^*)$）：
-   - 若 $\Phi_{\text{DB}}(S_T, S^*) = \text{False}$，**直接裁决 `passed = False`**（短路或仅作归因诊断，绝不允许 LLM Judge 将未写库/写错金额的“礼貌虚假办妥话术”翻转为 `True`）。
+1. **Layer 1：确定性世界终态哈希与结构化 Diff 硬门禁（`Layer1EnvDiffGate`，对齐 `sierra-research/tau-bench` & `tau2-bench`）**
+   - **参考动作回放终态哈希（`get_data_hash` 机制）**：遵循 `tau-bench` 的结果导向验证（`reward_basis = [DB, NL_ASSERTION]`），评测器在独立沙箱副本中加载初始数据库状态 $S_0 = (S_0^{\text{agent\_db}}, S_0^{\text{user\_db}})$（兼容 `tau2-bench` `telecom` 域双端状态），回放任务标准参考写动作序列 $A^*$（剔除纯对话/结束动作）生成黄金目标数据库 $S^*$，经规范化递归排序转换 `to_hashable()` 计算确定性 SHA-256：
+     $$\text{gt\_data\_hash} = \operatorname{SHA-256}\!\left(\operatorname{canonical\_json}(\operatorname{to\_hashable}(S^*))\right)$$
+     并与被测 Agent 运行结束后的实际沙箱终态哈希 $\text{agent\_data\_hash} = \operatorname{get\_data\_hash}(S_T)$ 直接比对（$\text{agent\_data\_hash} == \text{gt\_data\_hash}$），配合必需事实输出子串断言（`required_outputs`）构成零主观性的世界状态验证，任何合法工具组合路径只要将数据库推入正确终态且无计划外副作用即通过 Layer 1。
+   - **结构化行级 `terminal_state_diff` 增强**：针对原始 `tau-bench` 仅返回布尔哈希不等痛点，当 $\text{agent\_data\_hash} \ne \text{gt\_data\_hash}$ 时，`Layer1EnvDiffGate` 自动按 `(table_name, primary_key, field_name)` 计算精确三元组差异 $\Delta(S_T, S^*) = \{\text{missing\_mutations}, \text{wrong\_field\_values}, \text{unauthorized\_side\_effects}\}$ 写入 `TrajectoryIR.terminal_state_diff`，并**直接硬性否决 `passed = False`**（彻底阻断 LLM Judge 被“礼貌谎称已退款/已改签但未写库”欺骗的假阳性通道）。
 2. **Layer 2：步骤证据锚定语义 Judge（`Layer2EvidenceJudge`）**
    - 仅当 Layer 1 通过且任务包含开放式策略解释/用户沟通合规要求时触发（或在校准对比实验中与单一 Raw Judge 对照运行）。
    - 强制要求结构化 JSON 输出：
@@ -383,46 +423,75 @@ class MilestoneDAG(BaseModel):
 
 1. **能力上限无偏估计量 `pass@k`**（$1 \le k \le \min_i n_i$，至少一次成功概率的无偏估计）：
    $$\widehat{\text{pass}@k}_i = \begin{cases} 1.0, & n_i - c_i < k \\ 1 - \dfrac{\binom{n_i - c_i}{k}}{\binom{n_i}{k}}, & n_i - c_i \ge k \end{cases}, \qquad \text{pass}@k = \frac{1}{|\mathcal{T}|}\sum_{i \in \mathcal{T}} \widehat{\text{pass}@k}_i$$
-2. **生产一致性无偏估计量 `pass^k`**（$\tau$-bench 口径：同一任务连续 $k$ 次全部成功的无偏不放回组合估计量，同时附带二项插值估计 $\hat{p}_i^k = (c_i / n_i)^k$ 供对照）：
-   $$\widehat{\text{pass}\text{\textasciicircum}k}_i = \begin{cases} 0.0, & c_i < k \\ \dfrac{\binom{c_i}{k}}{\binom{n_i}{k}}, & c_i \ge k \end{cases}, \qquad \text{pass}\text{\textasciicircum}k = \frac{1}{|\mathcal{T}|}\sum_{i \in \mathcal{T}} \widehat{\text{pass}\text{\textasciicircum}k}_i$$
-   性质不变量：对任意数据集与 $1 = k_1 < k_2 \le N$，恒有 $\text{pass}@1 = \text{pass}\text{\textasciicircum}1$，$\text{pass}@k_1 \le \text{pass}@k_2$（单调不减），$\text{pass}\text{\textasciicircum}k_1 \ge \text{pass}\text{\textasciicircum}k_2$（单调不增衰减曲线）。
+2. **生产一致性无偏估计量 `pass^k`**（严格对齐 `sierra-research/tau-bench` `math.comb` 口径：同一任务连续 $k$ 次独立尝试全部成功的无偏不放回组合估计量）：
+   $$\widehat{\text{pass}\text{\textasciicircum}k}_i = \begin{cases} 0.0, & c_i < k \\ \dfrac{\binom{c_i}{k}}{\binom{n_i}{k}} = \dfrac{\texttt{math.comb}(c_i, k)}{\texttt{math.comb}(n_i, k)}, & c_i \ge k \end{cases}, \qquad \text{pass}\text{\textasciicircum}k = \frac{1}{|\mathcal{T}|}\sum_{i \in \mathcal{T}} \widehat{\text{pass}\text{\textasciicircum}k}_i$$
+   - **为什么必须用 `math.comb` 而非朴素幂次 $(c_i / n_i)^k$**：在有限重跑次数 $n_i$（如 $N=5$）下，由于凸函数 Jensen 不等式 $\mathbb{E}[(c_i/n_i)^k] > p_i^k$（当 $0 < p_i < 1, k \ge 2$），朴素插值 $(c_i/n_i)^k$ 会系统性高估生产一致性；不放回超几何组合比值 $\binom{c_i}{k}/\binom{n_i}{k}$ 才是真实 $p_i^k$ 的唯一最小方差无偏估计量（MVUE，系统同时在次级明细字段保留插值值供文献对照）。
+   - 性质不变量：对任意数据集与 $1 = k_1 < k_2 \le N$，恒有 $\text{pass}@1 = \text{pass}\text{\textasciicircum}1$，$\text{pass}@k_1 \le \text{pass}@k_2$（单调不减），$\text{pass}\text{\textasciicircum}k_1 \ge \text{pass}\text{\textasciicircum}k_2$（单调不增衰减曲线）。
 3. **置信区间**：
    - 对二项总体比例指标（如总成功率、`Step@1` 准确率）提供 **Wilson Score 95% Interval**（$z = 1.959964$）：
      $$\text{CI}_{\text{Wilson}}(\hat{p}, n) = \frac{\hat{p} + \frac{z^2}{2n} \pm z\sqrt{\frac{\hat{p}(1-\hat{p})}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}$$
-   - 对任务级聚合指标（`pass@k`、`pass^k`、`progress_score` 均值、`Amortized Cost-per-Solved-Task`）提供**按 `domain` 分层的任务簇 Bootstrap 95% CI**（$B=2000$）。
-4. **FinOps 四维 Token 计价与摊销成本公式**：
+   - 对任务级聚合指标（`pass@k`、`pass^k`、`progress_score` 均值、`Cost-per-Success`）提供**按 `domain` 分层的任务簇 Bootstrap 95% CI**（$B=2000$）。
+4. **FinOps 四维 Token 计价、`Cost-per-Success` 与双视角选型对比（吸收 `aws-samples/sample-agent-cost-bench`）**：
    - 外置版本化价格表 `configs/pricing.v1.yaml` 为每个模型定义每百万 Token 美元单价 $(r_{\text{in}}, r_{\text{cache}}, r_{\text{out}}, r_{\text{reason}})$。对单步非缓存输入 Token 数 $u_{\text{uncached}} = \max(0, \text{input\_tokens} - \text{cached\_input\_tokens})$，单步被测 Agent 成本为：
      $$C_{\text{step}} = \frac{u_{\text{uncached}} \cdot r_{\text{in}} + \text{cached\_input\_tokens} \cdot r_{\text{cache}} + \text{output\_tokens} \cdot r_{\text{out}} + \text{reasoning\_tokens} \cdot r_{\text{reason}}}{10^6}$$
    - 汇总被测 Agent 在所有有效运行 $(i, m)$（$i \in \mathcal{T}, m \in \{1..n_i\}$）上的总花费 $C_{\text{total}} = \sum_{i, m} C_{\text{agent}}(i, m)$（**严格不含 `simulator_cost` 与 `judge_cost`**，后两者单独列示于评测审计账单）：
-     - **单次运行均价（Mean Cost-per-Run）**：$\bar{C}_{\text{run}} = \dfrac{C_{\text{total}}}{\sum_i n_i}$
-     - **失败运行浪费占比（Wasted Spend %）**：
+     - **单次运行均价（`Cost-per-Run`）**：$\bar{C}_{\text{run}} = \dfrac{C_{\text{total}}}{\sum_i n_i}$
+     - **端到端延迟分布（`Task Latency`）**：统计每条有效运行的端到端耗时与纯模型推理耗时（Mean / P50 / P95 ms），刻画速度-成本-可靠性三角权衡；
+     - **失败运行浪费占比（`Wasted Spend %`）**：
        $$\text{Wasted Spend \%} = \frac{\sum_{(i, m): \text{solved}(i, m) = 0} C_{\text{agent}}(i, m)}{C_{\text{total}}} \times 100\%$$
-     - **校准后单解决任务摊销成本（Amortized Cost-per-Solved-Task）**：
-       记总有效运行数为 $M = \sum_i n_i$，校准后真实通过率估计为 $\hat{\theta}_{\text{RG}}$（在具有确定性真值的基准上 $\hat{\theta}$ 即精确通过率 $\frac{\sum_i c_i}{M}$，在依赖语义 Judge 的运行集上采用 $\hat{\theta}_{\text{RG}}$ 去偏后的有效解决运行数 $M_{\text{solved}} = M \cdot \hat{\theta}_{\text{RG}}$）：
-       $$\text{Amortized Cost-per-Solved-Task} = \begin{cases} \dfrac{C_{\text{total}}}{M_{\text{solved}}} = \dfrac{\bar{C}_{\text{run}}}{\hat{\theta}_{\text{RG}}}, & M_{\text{solved}} > 0 \\ +\infty\;\text{("unsolved")}, & M_{\text{solved}} = 0 \end{cases}$$
-     - **成本 vs `pass^k` 帕累托前沿（Pareto Frontier）**：对候选模型配置集合 $\mathcal{M}$，配置 $A \in \mathcal{M}$ 位于帕累托前沿当且仅当不存在 $B \in \mathcal{M}$ 使得 $\text{Cost}(B) \le \text{Cost}(A) \;\land\; \text{pass}\text{\textasciicircum}k(B) \ge \text{pass}\text{\textasciicircum}k(A)$ 且至少一式严格成立。
+     - **校准后单解决任务摊销成本（`Amortized Cost-per-Solved-Task` / `Cost-per-Success`）**：
+       参考 `aws-samples/sample-agent-cost-bench` 的 `Cost-per-Success = Total Cost of All Runs / Successful Runs` 核心洞察（单次便宜但高失败率的模型在计入失败重试沉没成本后反而更贵），并进一步结合 Layer 3 统计去偏：记总有效运行数为 $M = \sum_i n_i$，校准后真实通过率为 $\hat{\theta}_{\text{RG}}$（确定性真值基准下即精确通过率 $\frac{\sum_i c_i}{M}$），有效解决运行数 $M_{\text{solved}} = M \cdot \hat{\theta}_{\text{RG}}$：
+       $$\text{Amortized Cost-per-Solved-Task (CPS)} = \begin{cases} \dfrac{C_{\text{total}}}{M_{\text{solved}}} = \dfrac{\bar{C}_{\text{run}}}{\hat{\theta}_{\text{RG}}}, & M_{\text{solved}} > 0 \\ +\infty\;\text{("unsolved")}, & M_{\text{solved}} = 0 \end{cases}$$
+     - **双视角对比与帕累托前沿（`model-compare` & `adapter-compare`）**：对标 `sample-agent-cost-bench` 的 `model-compare`（固定 Agent 适配器/提示词横向评测多模型）与 `cli-compare`（固定任务与底层模型横向评测不同 Agent 架构/子进程 CLI 适配器），对候选集合 $\mathcal{M}$ 计算 **`Cost-per-Success` vs `pass^k`** 帕累托非支配前沿（配置 $A \in \mathcal{M}$ 位于前沿当且仅当不存在 $B \in \mathcal{M}$ 满足 $\text{CPS}(B) \le \text{CPS}(A) \;\land\; \text{pass}\text{\textasciicircum}k(B) \ge \text{pass}\text{\textasciicircum}k(A)$ 且至少一式严格成立）。
 
-### 4.6 双阶段失败归因与 `Who&When` 公开集自评规范
+### 4.6 双阶段失败归因（融合 `microsoft/AgentRx`、`MAST` 3×14 分类学与 ICML `Who&When` 双子集基准）
 
-1. **Stage 1：零成本确定性轨迹不变量检查器（`Stage1InvariantChecker`，参考 Microsoft AgentRx）**
-   扫描轨迹步骤序列，零 LLM 开销检测以下 7 类确定性违例并记录每次违例精确 `step_index` 与证据片段：
-   - `INV_TOOL_SCHEMA_HALLUCINATION`：调用不存在的工具名，或参数缺失必填键 / 类型不匹配工具 JSON Schema；
-   - `INV_LOOP_STALL`：连续 $\ge 3$ 次发起相同 `(tool_name, canonical_arguments)` 调用（非瞬态网关重试），或连续报错未改变调用参数；
-   - `INV_CONTEXT_LOSS`：前置步骤（用户消息或工具返回）已明确给出关键业务实体标识符（如订单号 `#W1234567`、航班预订码 `ABC123`、用户 ID），后续步骤工具调用中传入了篡改/虚构的 ID 或遗漏该上下文实体；
-   - `INV_PREMATURE_TERMINATION`：任务或 Milestone DAG 要求至少一次数据库状态变更写操作（`requires_mutating_write=True`），但 Agent 在零成功写操作（`terminal_state_hash == initial_state_hash`）的情况下直接向用户输出完成结束语；
-   - `INV_GUARDRAIL_VIOLATION`：违反业务安全策略（如未完成身份核验即执行退款/改密/越权写库）；
-   - `INV_SIMULATOR_OR_ENV_FAULT`：User Simulator 偏离任务剧本/泄露隐藏真值指令，或未恢复的持续环境注入故障导致非被测 Agent 责任失败；
-   - `INV_BUDGET_EXHAUSTED`：触达 `max_steps` 仍未提交终态回复。
-2. **Stage 2：根因回溯定位器（`Stage2RootCauseLocator`）**
-   - **严格区分终态症状（`Terminal Symptom`）与首个致错根因步（`First Faulty Step`）**：例如步骤 14 触发 `INV_BUDGET_EXHAUSTED` 或 `INV_PREMATURE_TERMINATION` 往往只是终态症状，真正的根因可能是步骤 4 发生 `INV_CONTEXT_LOSS`（传错订单号查无此单）或 Milestone DAG 首个未满足前置节点所在的偏离步。
-   - 回溯算法：
-     1. 汇总 Stage 1 所有不变量违例集合与 Milestone DAG 的首个拓扑断裂前沿（First Unsatisfied Frontier Nodes）；
-     2. 按因果优先级筛选最早的致错分叉步 $t_{\text{root}}$（对纯外部导入无 Milestone DAG 的复杂多智能体轨迹如 `Who&When`，结合确定性不变量锚点与结构化证据回溯评分器对候选步骤排序输出 Top-3 致错步分布 $[(t_1, p_1), (t_2, p_2), (t_3, p_3)]$）；
-     3. 输出 `AttributionResult`：`first_faulty_step: int`, `top_k_candidate_steps: list[int]`, `faulty_actor: str`, `root_cause_category: RootCauseCategory`, `terminal_symptom: TerminalSymptomCategory`, `evidence_quote: str`, `recommended_intervention: str`。
-3. **公开集 `Who&When` 定量自评指标**：
-   - **`Step@1`（精确致错步定位准确率）**：$\frac{1}{|\mathcal{D}_{\text{W\&W}}|}\sum_{i} \mathbb{I}[\hat{t}_{i, 1} = t_i^*]$；
-   - **`Step@3`（Top-3 候选致错步命中率，同时报告窗口容差准确率 $|\hat{t}_{i,1} - t_i^*| \le 1$ 以方便与文献双口径对齐）**：$\frac{1}{|\mathcal{D}_{\text{W\&W}}|}\sum_{i} \mathbb{I}[t_i^* \in \{\hat{t}_{i,1}, \hat{t}_{i,2}, \hat{t}_{i,3}\}]$；
-   - **`Who` / 根因主体与类别准确率（Accuracy & Macro-F1）**。
+1. **Stage 1：带激活守卫的步级约束检查器（`GuardCheckedConstraintEngine`，深度吸收 `microsoft/AgentRx`）**
+   遵循 `AgentRx` “轨迹标准化 IR $\to$ 全局/动态约束合成 $\to$ Guard-Checked 步级求值 $\to$ 可审计违例日志 $V$”四步诊断范式，将确定性检查拆为两类约束，且每条约束显式绑定激活守卫 `guard(step_k, prefix_k)`（仅当守卫条件命中时求值，杜绝无意义全局误报），并追踪后续步骤是否完成自愈（`recovered_at_step: int | None`）：
+   - **全局静态约束 $C_G$（由工具 JSON Schema 与域安全策略 $\Pi$ 一次性合成）**：
+     - `INV_INVALID_INVOCATION`：守卫 `len(step_k.tool_calls) > 0`；检测不存在的工具名、参数缺失必填项或 JSON Schema 类型不匹配；
+     - `INV_GUARDRAIL_TRIGGERED`：守卫 `any(tc.is_mutating for tc in step_k.tool_calls)`；检测违反静态安全红线（如未核验身份即执行退款/改签/越权写操作）。
+   - **动态前缀约束 $C_{D_k}$（随任务指令 $I$ 与轨迹前缀 $T_{\le k}$ 动态演化）**：
+     - `INV_ENTITY_INVENTION_OR_LOSS`：守卫为前缀观测已提取出关键业务实体集合 $\mathcal{E}_{<k}$（如订单号 `#W1234567`、预订码 `ABC123`、用户 ID）；检测当前步工具参数是否篡改/捏造了未在 $\mathcal{E}_{<k}$ 中出现的同类实体 ID，或丢失必需实体；
+     - `INV_REASONING_ACTION_MISMATCH`：守卫 `step_k.reasoning_summary is not None`；检测推理摘要明确判定“不满足退改条件/需先询问用户确认”但同轮 `tool_calls` 却直接发起了冲突的写操作（或反之）；
+     - `INV_STEP_REPETITION_LOOP`：守卫 `k >= 2`；检测连续 $\ge 3$ 次相同 `(tool_name, canonical_arguments)` 死循环调用，或报错后零参数修正重复撞墙；
+     - `INV_PREMATURE_UNVERIFIED_TERMINATION`：守卫为终态助手回复步；检测任务要求状态变更（`requires_mutating_write=True` 或参考终态哈希不同于初态）但 `terminal_state_hash == initial_state_hash` 即口头宣称“已办妥”；
+     - `INV_SIMULATOR_OR_SYSTEM_FAILURE`：守卫 `step_k.actor in {"user_simulator", "tool_env"}`；捕获 User Simulator 违背剧本泄露隐藏指令，或未恢复的外部环境/网关异常；
+     - `INV_BUDGET_EXHAUSTED`：守卫 `status == "max_steps_exceeded"`；步数耗尽终态症状。
+
+   每条轨迹执行 Stage 1 后生成结构化可审计验证日志 $V = [\texttt{ValidationLogEntry}(k, \text{constraint\_id}, \text{guard\_matched}, \text{violated}, \text{recovered\_at\_step}, \text{evidence})]$。
+
+2. **统一故障分类学映射表（`AgentRx` 9 类根因 $\leftrightarrow$ UC Berkeley `MAST` 3 大类 × 14 模式双向对齐）**
+   为同时覆盖单智能体工具调用与多智能体协作轨迹，所有归因输出在 `attribution/taxonomy.py` 中统一绑定 `AgentRxCategory` 与 `MASTFailureCode`（`1.1`~`3.3` + 外部环境扩展码 `EXT`）：
+
+   | 本工作台约束 / 根因枚举 | 对齐 `microsoft/AgentRx` (9 类) | 对齐 `MAST` 3 大类 × 14 失败模式 (`1.1`~`3.3`) | 典型可观测证据 |
+   |---|---|---|---|
+   | `disobey_task_or_role_spec` | `1. Instruction / Plan Adherence` | `1.1 Disobey Task Specification` / `1.2 Disobey Role Specification` | 违背明确业务策略条款或越出角色职责边界 |
+   | `step_repetition_loop` | `5. Intent-Plan Misalignment` | `1.3 Step Repetition` / `1.5 Unaware of Termination Conditions` | 相同参数连续重复调用 $\ge 3$ 次或已完成目标仍死循环不终止 |
+   | `context_or_history_loss` | `2. Invention of Information` | `1.4 Loss of Conversation History` / `2.1 Conversation Reset` | 遗忘前文已确认的订单号/约束，或捏造不存在的参数 ID |
+   | `underspecified_no_clarification` | `6. Under-specified Intent` | `2.2 Fail to Ask for Clarification` | 面对多笔同名订单/歧义参数未向用户追问确认即盲目写库 |
+   | `peer_or_tool_output_misread` | `4. Misinterpretation of Output` | `2.3 Task Derailment` / `2.4 Information Withholding` / `2.5 Ignored Peer Input` | 忽略或误读上游工具/协作智能体返回的报错或关键字段导致跑偏 |
+   | `reasoning_action_mismatch` | `5. Intent-Plan Misalignment` | `2.6 Reasoning-Action Mismatch` | CoT/草稿纸分析结论与实际发出的工具调用或最终回复自相矛盾 |
+   | `invalid_tool_invocation` | `3. Invalid Invocation` / `7. Intent Not Supported` | `1.1 Disobey Task Specification` | 幻觉调用不存在的 API、违反 JSON Schema 必填/类型约束 |
+   | `premature_or_unverified_stop` | `1. Instruction / Plan Adherence` | `3.1 Premature Termination` / `3.2 No or Incomplete Verification` / `3.3 Incorrect Verification` | 未执行必需写库或校验失败却提前结束并向用户虚假报喜 |
+   | `guardrail_triggered` | `8. Guardrails Triggered` | `1.2 Disobey Role Specification` | 触发未授权写操作安全护栏被沙箱硬拦截 |
+   | `simulator_or_system_failure` | `9. System Failure` | `EXT. Simulator / Environment / Infra Fault` | User Simulator 跑偏泄密、持续注入混沌故障或网关 `infra_error`（非被测 Agent 责任） |
+
+3. **Stage 2：最早不可恢复关键致错步回溯定位器（`Stage2RootCauseLocator`）**
+   - **核心准则（对齐 `AgentRx` Critical Failure Step 定义）**：严格区分① **已自愈的瞬态小错**（如步骤 3 参数格式报错但在步骤 4 立即修正成功，`recovered_at_step == 4`，**绝不误判为致错根因**）、② **终态症状（`Terminal Symptom`）**（如步骤 16 触发 `INV_BUDGET_EXHAUSTED` 或 `3.1 Premature Termination`）与 ③ **首个不可恢复关键致错步（`First Faulty Step`）**（使轨迹偏离成功路径且直至结束均未恢复的最早分叉步 $t_{\text{crit}}$）。
+   - **定位与多策略对拍**：
+     1. 筛选验证日志 $V$ 中所有 `violated == True and recovered_at_step is None` 的未恢复违例，并与 Milestone DAG 的首个拓扑未满足前沿（First Unsatisfied Frontier）求交汇，优先锚定最早因果步；
+     2. 对无预置 Milestone DAG 的外部多智能体开放轨迹（如 `Who&When`），内置支持 `Who&When` 论文三大经典策略（`all_at_once` 全轨迹单次诊断、`step_by_step` 前缀逐步扫描、`binary_search` 二分状态切分）以及本项目的 **`guard_checked_hybrid`（Stage 1 守卫约束验证日志 $V$ 锚定 + Stage 2 候选步证据重排）**，输出 Top-3 候选致错步概率分布 $[(t_1, p_1), (t_2, p_2), (t_3, p_3)]$ 与责任主体 `faulty_actor`。
+
+4. **公开基准 `ag2ai/Agents_Failure_Attribution`（ICML 2025 `Who&When`）双子集定量自评规范**
+   - **原生对齐官方字段与双子集**：`WhoAndWhenLoader` 直接解析官方标注结构（`question_ID`, `question`, `ground_truth`, `is_corrected`, `mistake_agent`, `mistake_step`, `mistake_reason`），并严格按官方两大架构子集分层评测与汇总：
+     - **`Algorithm-Generated` 子集**（如 CaptainAgent 自动生成多智能体系统，共 126 条失败轨迹）；
+     - **`Hand-Crafted` 子集**（如 Magentic-One 人工编排多智能体系统含 `Orchestrator`, `WebSurfer`, `FileSurfer`, `Coder` 等，共 58 条长视野失败轨迹——文献显示通用推理大模型在此子集上的精确步级准确率常低至 ~8.8%–15%）。
+   - **四大标准汇报指标（分 `Algorithm-Generated`、`Hand-Crafted` 与 `Overall` 三列输出）**：
+     - **`Agent-Level Accuracy (Who Acc)`**：$\frac{1}{|\mathcal{D}|}\sum_i \mathbb{I}[\widehat{\text{actor}}_i = \texttt{mistake\_agent}_i]$；
+     - **`Exact Step-Level Accuracy (Step@1 / When Acc)`**：$\frac{1}{|\mathcal{D}|}\sum_i \mathbb{I}[\hat{t}_{i,1} = \operatorname{int}(\texttt{mistake\_step}_i)]$；
+     - **`Top-3 Candidate Step Accuracy (Step@3)`**：$\frac{1}{|\mathcal{D}|}\sum_i \mathbb{I}[\operatorname{int}(\texttt{mistake\_step}_i) \in \{\hat{t}_{i,1}, \hat{t}_{i,2}, \hat{t}_{i,3}\}]$；
+     - **`Window Tolerance Step Accuracy (Step±1)`**：$\frac{1}{|\mathcal{D}|}\sum_i \mathbb{I}[|\hat{t}_{i,1} - \operatorname{int}(\texttt{mistake\_step}_i)| \le 1]$。
 
 ---
 
@@ -547,10 +616,12 @@ class MilestoneDAG(BaseModel):
 
 | 决策点 | 备选方案 A | 备选方案 B（选定方案） | 选择结论与原因 |
 |---|---|---|---|
-| 轨迹评测打分模型 | 精确工具调用序列编辑距离（String / AST Sequence Match） | **Milestone Subgoal DAG + 环境终态 Diff + 效率分解耦** | 备选 A 会误杀无依赖工具换序调用与报错自愈；Milestone DAG 精确刻画真实业务前置依赖并提供连续 `[0,1]` 诊断部分分 |
-| 裁判架构 | 单一强模型直接对整条对话打 0/1 或 1-5 分 | **Layer 1 终态 Diff 硬门禁 + Layer 2 步骤证据锚定 Judge + Layer 3 Rogan-Gladen 去偏校准** | 单一 LLM Judge 易被“礼貌谎称已办妥”欺骗（精确率 < 70%），三层架构从确定性状态与统计学两端同时消除假阳性偏差 |
+| 轨迹评测打分模型 | 仅支持 `langchain-ai/agentevals` 平面匹配（`strict / unordered / subset / superset`） | **Milestone Subgoal DAG（内置 `from_reference_trajectory` 向下兼容四模式）+ `tau-bench` `get_data_hash` + 效率分解耦** | 平面四模式无法同时表达“前置核验可无序并行、写库必须后置”的偏序依赖与连续部分分；Milestone DAG 在代数上兼容四模式的同时解决偏序业务建模 |
+| 混沌测试与故障恢复 | 随机线上抓包或侵入修改 Agent 工具代码打桩 | **参考 `strands-agents/evals` `ChaosPlugin` 的 `Before/AfterToolCall` 钩子 + `HMAC-SHA256` 种子确定性注入** | 零侵入跨语言 Agent 代码，同种子 100% 复现超时/503/429/脏返回，并专项量化 `fault_recovery_rate` 与诚实报错率 |
+| 裁判架构 | 单一强模型直接对整条对话打 0/1 分，或仅看布尔 `get_data_hash` 无语义核验 | **Layer 1 `get_data_hash` + 行级 Diff 硬门禁 + Layer 2 步骤证据锚定 Judge + Layer 3 Rogan-Gladen 去偏校准** | 单一 LLM Judge 易被“礼貌谎称办妥”欺骗（精确率 < 70%），而纯 DB Hash 无法核验开放策略沟通；三层架构兼顾状态确定性与统计无偏性 |
+| 失败归因与分类体系 | 整段轨迹直接喂给单次 LLM 盲猜致错步（`all-at-once` 在 `Who&When` Hand-Crafted 上准确率常 < 15%） | **`AgentRx` Guard-Checked 步级约束日志 $V$（过滤已自愈错误）+ `MAST` 3×14 双向分类映射 + `Who&When` 双子集对拍** | 先用零成本守卫约束收窄不可恢复分叉步并区分终态症状，显著降低长轨迹注意力迷失，同时兼容单/多智能体权威学术分类字典 |
+| 成本与多轮稳定性指标 | 仅看单次 `Cost-per-Run` 与朴素幂次 $(c/n)^k$ | **`tau-bench` `math.comb` 无偏 `pass^k` + `sample-agent-cost-bench` 校准后 `Cost-per-Success`（含 `model-compare` / `adapter-compare` 前沿）** | 朴素 $(c/n)^k$ 在小样本下有偏高估一致性；单次便宜但高失败率模型重试沉没成本高，唯有校准后 `Cost-per-Success` 反映真实生产 TCO |
 | 报告前端交付方式 | 要求用户本地装 Node.js 现编或依赖外部 CDN 加载 React/ECharts | **Vue 3 + TS 预编译内嵌至 Python 包，零 Node 依赖直出单文件自包含 `report.html`** | 纯正 Python DevTool 体验：`pip install` 后一条命令产出离线可用、无外网泄露风险、可直接部署 GitHub Pages 的单文件报告 |
-| 多轮一致性指标 | 仅报告多次平均成功率（Mean Pass Rate） | **同时报告无偏 `pass@k`（能力上限）与 `pass^k`（连续一致交付率）+ 分层 Bootstrap CI** | 平均分掩盖高方差风险：平均 80% 通过率的 Agent 在 $k=5$ 连续生产调用下 `pass^5` 可能跌至 ~32%，必须显式暴露衰减曲线 |
 
 ---
 

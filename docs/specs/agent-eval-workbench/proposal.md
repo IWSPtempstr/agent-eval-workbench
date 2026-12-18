@@ -11,6 +11,20 @@
 
 本项目从零构建开源级、生产级 Python 基础设施 **`agent-eval-workbench`**（CLI：`agenteval`），以框架无关轨迹中间表示（Canonical Trajectory IR）、双公开基准（`sierra-research/tau2-bench` + ICML `Who&When`）、双层确定性沙箱、Milestone DAG 部分分、三层混合裁决 + Rogan-Gladen 统计去偏校准、双阶段失败归因 + 单步反事实重放、以及零 Node 运行时依赖的单文件交互式报告引擎，给出上述四个问题的可复现定量答案。
 
+### 1.1 开源生态定位与七大参考仓库吸收演进
+
+本工作台系统性吸收并打通了当前工业界与学术界 7 个代表性开源仓库的核心方法论，填补它们各自单点工具之间的断层：
+
+| 参考开源仓库 | 核心借鉴机制 | 本项目吸收与演进增强点 |
+|---|---|---|
+| [`sierra-research/tau-bench`](https://github.com/sierra-research/tau-bench)（及 `tau2-bench`） | 基于 `math.comb(c, k) / math.comb(n, k)` 的无偏 `pass^k` 一致性指标；通过回放参考动作计算数据库 `get_data_hash()` 的世界终态验证（`reward_basis = [DB]`） | 完整复刻 `get_data_hash` SHA-256 终态比对作为三层裁决的 **Layer 1 硬门禁**，进一步输出表/行/字段级结构化 `terminal_state_diff`、剥离 `simulator_cost` 账本，并支持任意中间步 `k` 快照恢复与反事实重放 |
+| [`langchain-ai/agentevals`](https://github.com/langchain-ai/agentevals) | `create_trajectory_match_evaluator` 的四种确定性轨迹匹配模式（`strict`, `unordered`, `subset`, `superset`）与 `tool_args_match_mode` | 用 **Milestone Subgoal DAG** 在数学上严格泛化四种平面模式（链式图退化为 `strict`、反链无边图退化为 `unordered`/`superset`、工具白名单护栏退化为 `subset`），同时支持真实业务的**偏序前置依赖**与 `[0, 1]` 连续部分分，并提供一键转换工厂兼容原有配置 |
+| [`strands-agents/evals`](https://github.com/strands-agents/evals) | 基于 `BeforeToolCall` / `AfterToolCall` 生命周期插件钩子的确定性混沌故障注入（`ChaosPlugin`：超时、网络异常、响应损坏）与恢复能力评估（`RecoveryStrategy` / `FailureCommunication`） | 将 Hook 式确定性混沌注入下沉至沙箱工具总线（由 `HMAC-SHA256` 种子驱动跨语言 100% 复现），在轨迹效率分中豁免合理的首次故障自愈重试，并专项度量故障恢复率（`fault_recovery_rate`）与诚实失败告知率 |
+| [`microsoft/AgentRx`](https://github.com/microsoft/AgentRx) | 轨迹标准化 IR $\to$ 全局/动态前缀约束合成（$C_G, C_{D_k}$）$\to$ 带激活守卫（Guard-Checked）的步级约束校验日志 $V$ $\to$ 定位最早不可恢复关键致错步（Critical Failure Step）与 9 类归因体系 | Stage 1 采用零成本 Guard-Checked 步级不变量引擎产出可审计 `ValidationLog`（区分已自愈小错与不可恢复根因步），Stage 2 结合 Milestone DAG 断裂前沿精确定位 `First Faulty Step` |
+| [`multi-agent-systems-failure-taxonomy/MAST`](https://github.com/multi-agent-systems-failure-taxonomy/MAST) | UC Berkeley 提出的 **3 大类 × 14 种细粒度失败模式**（`1.1 Disobey Task Specification` 至 `3.3 Incorrect Verification`）实证分类学 | 建立 **AgentRx 9 类根因 $\leftrightarrow$ MAST 14 种模式代码（`1.1`~`3.3`）双向标准映射表**，使单智能体工具调用与多智能体协作轨迹共用统一可跨库对标的故障字典 |
+| [`ag2ai/Agents_Failure_Attribution`](https://github.com/ag2ai/Agents_Failure_Attribution) | ICML 2025 `Who&When` 基准：含 `Algorithm-Generated`（126 条）与 `Hand-Crafted`（58 条）双子集的精确致错主体 `mistake_agent`（`Who`）、关键致错步 `mistake_step`（`When`）与 `mistake_reason` 真值及 `all-at-once` / `step-by-step` / `binary-search` 基线 | 原生加载双子集真值格式，分别汇报 `Algorithm-Generated` 与 `Hand-Crafted` 上的 `Agent-Level Accuracy (Who)`、`Step@1`、`Step@3` 与 `Step±1` 准确率，并与经典基线同台定量对拍 |
+| [`aws-samples/sample-agent-cost-bench`](https://github.com/aws-samples/sample-agent-cost-bench) | 以 **`Cost-per-Success`**（总运行成本 / 成功任务数）替代误导性的单次运行均价，结合端到端延迟（Latency）支持 `model-compare` 与 `cli-compare` 双视角选型 | 升级为**经 Rogan-Gladen 统计去偏校准后的 `Cost-per-Success`（`Amortized Cost-per-Solved-Task`）**，细化四类 Token 版本化计价、物理剔除 Simulator/Judge 成本，输出 `Wasted Spend %`、P50/P95 延迟与 `model-compare` / `adapter-compare` 帕累托前沿 |
+
 ## 2. 场景与用户
 
 - **角色**：
@@ -32,11 +46,11 @@
 
 - [ ] **G-1 框架无关标准轨迹协议与双接入模式**：落地对齐 OpenTelemetry GenAI Semantic Conventions 的 `Trajectory IR`（支持与 OTel Span JSONL 双向无损转换），同时支持 Active Runner（内置 Reference Agent、Python Callable、LangGraph/OpenAI Agents 适配器、`stdio/HTTP` 跨语言子进程协议适配器）与 Passive Trace Ingestion（OTel JSONL / Messages JSONL 离线评测归因）。
 - [ ] **G-2 双公开基准无缝对接（拒绝玩具假数据）**：完整对接 `sierra-research/tau2-bench`（`retail`、`airline`、`telecom` 三域）与 ICML 失败归因公开真值集 `Who&When`（`Kevin355/Who_and_When` / `ag2ai/Agents_Failure_Attribution`）及含诱饵假阳性轨迹的 `tau2-bench` 人工核验校准子集；提供幂等下载准备脚本与免外网 CI 合法微缩公开 fixture。
-- [ ] **G-3 双层可复现沙箱、Simulator 隔离与单步反事实重放**：实现带确定性种子故障注入（超时、503、脏返回、429 限流）的内存状态机沙箱与内容寻址不可变 `.eval.json` / SQLite Cassette；锁定 User Simulator `temperature=0` 并将 `simulator_cost` 与 `agent_cost` 物理分账、剥离 `simulator_or_env_fault`；每步保存状态快照并支持 `agenteval replay --from-step <k>` 因果重放验证。
-- [ ] **G-4 Milestone Subgoal DAG 进度部分分与效率解耦**：用里程碑有向无环图表达前置业务依赖，兼容无依赖工具换序/并行与报错自愈重试，解耦输出连续 `progress_score` $\in [0, 1]$ 与 `efficiency_score` $\in (0, 1]$，触发 `guardrail_violation` 时直接一票归零。
-- [ ] **G-5 三层混合裁决与 Rogan-Gladen 统计校准**：组合 Layer 1 环境终态 Diff 硬门禁、Layer 2 强制 `step_id` 证据锚定语义 Judge、Layer 3 Rogan-Gladen 总体通过率去偏估计器与分层 Bootstrap 95% CI，在校准集上定量证明混合校准相比单一 Raw Judge 的精确率跃升与假阳性消除。
-- [ ] **G-6 多轮稳定性（`pass@k` / `pass^k`）与生产级 FinOps 核算**：支持显式绕过缓存的同题 $N$ 次重复评测，严格隔离网关 `429/5xx` 为 `infra_error`；以无偏估计量计算 `pass@k` 与 `pass^k`（$k=1..N$ 衰减曲线）配 Wilson Score + 分层 Bootstrap 95% CI；基于外置版本化四类 Token 价格表计算 `Amortized Cost-per-Solved-Task`、`Wasted Spend %` 与成本 vs `pass^k` 帕累托前沿。
-- [ ] **G-7 双阶段失败归因与 `Who&When` 定量自证**：Stage 1 零成本轨迹不变量检查器（捕获 Schema 幻觉、`loop_stall`、`premature_termination`、`context_loss`、步数耗尽等）+ Stage 2 结合 DAG 断裂点的根因回溯定位器，区分输出 `First Faulty Step`、根因类别与终态症状；在 `Who&When` 上实测 `Step@1` / `Step@3` 定位准确率与分类准确率。
+- [ ] **G-3 双层可复现沙箱、Hook 式混沌注入、Simulator 隔离与单步反事实重放**：实现参考 `strands-agents/evals` 生命周期钩子（`BeforeToolCall` / `AfterToolCall`）与确定性种子故障注入（超时、503、脏返回、429 限流，跟踪故障自愈率与诚实报错）的内存状态机沙箱，以及内容寻址不可变 `.eval.json` / SQLite Cassette；锁定 User Simulator `temperature=0` 并将 `simulator_cost` 与 `agent_cost` 物理分账、剥离 `simulator_or_env_fault`；每步保存状态快照并支持 `agenteval replay --from-step <k>` 因果重放验证。
+- [ ] **G-4 Milestone Subgoal DAG 进度部分分与效率解耦（向下兼容 `langchain-ai/agentevals`）**：用里程碑有向无环图表达偏序前置业务依赖，数学上泛化并兼容 `langchain-ai/agentevals` 的 `strict / unordered / subset / superset` 四种轨迹匹配模式及 `tool_args_match_mode`，兼容无依赖工具换序/并行与报错自愈重试，解耦输出连续 `progress_score` $\in [0, 1]$ 与 `efficiency_score` $\in (0, 1]$，触发 `guardrail_violation` 时直接一票归零。
+- [ ] **G-5 三层混合裁决（含 `tau-bench` `get_data_hash` 终态断言）与 Rogan-Gladen 统计校准**：组合 Layer 1 环境终态哈希（回放参考写操作比对 `gt_data_hash` + 表行级结构化 Diff 硬门禁）、Layer 2 强制 `step_id` 证据锚定语义 Judge、Layer 3 Rogan-Gladen 总体通过率去偏估计器与分层 Bootstrap 95% CI，在校准集上定量证明混合校准相比单一 Raw Judge 的精确率跃升与假阳性消除。
+- [ ] **G-6 多轮稳定性（`tau-bench` `pass^k` / `pass@k`）与 `sample-agent-cost-bench` 级 FinOps 核算**：支持显式绕过缓存的同题 $N$ 次重复评测，严格隔离网关 `429/5xx` 为 `infra_error`；以 `math.comb` 无偏组合估计量计算 `pass@k` 与 `pass^k`（$k=1..N$ 衰减曲线）配 Wilson Score + 分层 Bootstrap 95% CI；基于外置版本化四类 Token 价格表计算校准后 **`Cost-per-Success`（`Amortized Cost-per-Solved-Task`）**、`Cost-per-Run`、`Wasted Spend %`、P50/P95 延迟，支持 `model-compare` 与 `adapter-compare` 双模式帕累托前沿。
+- [ ] **G-7 融合 `AgentRx` 守卫约束与 `MAST` 3×14 分类学的双阶段归因及 `Who&When` 双子集自证**：Stage 1 采用 `microsoft/AgentRx` 风格带激活守卫（Guard-Checked）的步级约束检查器产出可审计违例日志 $V$，Stage 2 结合 Milestone DAG 断裂点回溯定位最早不可恢复关键致错步（`First Faulty Step`，过滤已自愈的瞬态小错），统一输出对齐 `AgentRx`（9 类）与 `MAST`（`1.1`~`3.3` 共 14 类）的根因编码及终态症状；在 ICML `Who&When` 的 `Algorithm-Generated`（126 条）与 `Hand-Crafted`（58 条）双子集上实测 `Who` 主体准确率与 `Step@1` / `Step@3` 步级定位准确率。
 - [ ] **G-8 四位一体 Python DevTool 交付与高密度交互报告**：交付标准 `pyproject.toml` 包（Python SDK + `pytest --agent-eval` 插件 + `agenteval` 7 大 CLI 子命令）、预编译内嵌的 Vue 3 + TypeScript 零 Node 依赖单文件交互报告引擎（遵循 `impeccable` 高密度开发者工具规范，含四大核心视图，直挂 GitHub Pages）、本地校准打标服务 `agenteval view`，以及全绿 GitHub Actions CI 工作流与完整真实评测报告。
 
 ## 4. 非目标
@@ -105,15 +119,15 @@
 - [ ] **SC-2（双层沙箱、Simulator 隔离与反事实重放）**：Given `tau2-bench`（`retail`/`airline`/`telecom`）任务与确定性故障种子，When 执行在线沙箱运行、Cassette 离线重评及 `agenteval replay <bundle> --from-step <k> --inject-hint ...`，Then 相同种子下故障注入 100% 确定性复现，`simulator_cost` 与 `agent_cost` 严格分账零混入，且对致错步注入正确干预后环境终态从失败翻绿并输出因果对比摘要。
   - 验收命令：`pytest tests/test_sandbox_and_replay.py -q`
   - 预期证据：状态快照恢复、确定性故障复现、分账不变量与反事实翻绿测试全部通过。
-- [ ] **SC-3（Milestone DAG 与三层校准裁判）**：Given 包含合法换序调用、自愈重试、越权操作（`guardrail_violation`）以及“口头声称办妥但未写库”诱饵轨迹的校准集，When 执行 Milestone DAG 评分与 `agenteval calibrate`，Then 换序合法轨迹得满分、越权轨迹 `progress_score == 0.0`、Layer 1 终态 Diff 100% 拦截未写库假阳性，混合裁判（Hybrid Judge）实测 Precision 显著高于单一 Raw Judge（目标 $\ge 90\%$），并正确输出 Rogan-Gladen 去偏通过率与 Bootstrap 95% CI。
+- [ ] **SC-3（Milestone DAG 兼容 `agentevals` 与三层校准裁判）**：Given 包含合法换序调用、自愈重试、越权操作（`guardrail_violation`）、`agentevals` 四种匹配模式基准样例，以及“口头声称办妥但未写库”诱饵轨迹的校准集，When 执行 Milestone DAG 评分与 `agenteval calibrate`，Then 换序合法轨迹得满分、`strict/unordered/subset/superset` 退化等价断言 100% 吻合、越权轨迹 `progress_score == 0.0`、Layer 1 `get_data_hash` + 终态 Diff 100% 拦截未写库假阳性，混合裁判（Hybrid Judge）实测 Precision 显著高于单一 Raw Judge（目标 $\ge 90\%$），并正确输出 Rogan-Gladen 去偏通过率与 Bootstrap 95% CI。
   - 验收命令：`pytest tests/test_milestone_dag.py tests/test_judge_calibration.py -q`
   - 预期证据：单测与 Phase 4 真实校准混淆矩阵报告证明假阳性拦截与去偏公式无误。
-- [ ] **SC-4（`pass@k` / `pass^k` 稳定性与 FinOps 账本）**：Given 同题 $N=5$ 次无缓存重复运行结果（含模拟网关 `429/503` 重试失败样本），When 计算稳定性与成本指标，Then `infra_error` 样本不计入能力失败分母，无偏 `pass@k` 单调不减、`pass^k` 单调不增，Wilson Score 与 Bootstrap 95% CI 闭合准确，且准确产出 `Amortized Cost-per-Solved-Task`、`Wasted Spend %` 与帕累托前沿节点。
+- [ ] **SC-4（`tau-bench` `pass^k` / `pass@k` 稳定性与 `Cost-per-Success` FinOps 账本）**：Given 同题 $N=5$ 次无缓存重复运行结果（含模拟网关 `429/503` 重试失败样本），When 计算稳定性与成本指标，Then `infra_error` 样本不计入能力失败分母，`math.comb` 无偏 `pass@k` 单调不减、`pass^k` 单调不增，Wilson Score 与 Bootstrap 95% CI 闭合准确，且准确产出 `Cost-per-Success`（`Amortized Cost-per-Solved-Task`）、`Cost-per-Run`、`Wasted Spend %`、P50/P95 延迟与 `model-compare` / `adapter-compare` 帕累托前沿节点。
   - 验收命令：`pytest tests/test_metrics_and_finops.py -q`
   - 预期证据：解析解对拍测试与边界条件测试 100% 通过。
-- [ ] **SC-5（双阶段失败归因与 `Who&When` 自评）**：Given ICML `Who&When` 公开失败归因真值集与 `tau2-bench` 失败轨迹，When 运行双阶段归因器，Then 确定性捕获五大轨迹不变量违例，输出区分 `First Faulty Step`、根因类别与终态症状的结构化诊断，并在 `Who&When` 上跑出真实可复查的 `Step@1`、`Step@3` 与类别分类准确率基线对比。
+- [ ] **SC-5（`AgentRx` + `MAST` 双阶段失败归因与 `Who&When` 双子集自评）**：Given ICML `Who&When`（`Algorithm-Generated` 与 `Hand-Crafted` 双子集）公开失败归因真值集与 `tau2-bench` 失败轨迹，When 运行双阶段 Guard-Checked 归因器，Then 确定性生成可审计 `ValidationLog`、过滤已自愈瞬态错误、输出对齐 `AgentRx`（9 类）与 `MAST`（`1.1`~`3.3`）的 `First Faulty Step`、根因编码与终态症状，并在 `Who&When` 双子集上跑出真实可复查的 `Who` 主体准确率与 `Step@1`、`Step@3`、`Step±1` 步级定位准确率对比。
   - 验收命令：`pytest tests/test_attribution.py -q`
-  - 预期证据：不变量单元测试全绿 + `EVALUATION_REPORT.md` 记录真实 `Who&When` 定位指标。
+  - 预期证据：守卫约束与分类映射单元测试全绿 + `EVALUATION_REPORT.md` 记录真实 `Who&When` 双子集指标。
 - [ ] **SC-6（CLI、`pytest` 插件、零依赖单文件报告与安全红线）**：Given 评测产出的 `.eval.json` Bundles，When 在无 Node.js 参与的纯 Python 运行时下执行 `agenteval bundle`、`agenteval diff`、`agenteval gate`、`pytest --agent-eval` 及 `agenteval view`，Then 生成自包含单文件 `report.html`（含四大交互视图、无外部 CDN 请求、无幽灵卡片/渐变字/粗左边框、支持 `focus-visible` 与 `reduced-motion`），Playwright 无头浏览器加载零报错并产出高清截图，且全仓扫描零真实 API Key 泄露。
   - 验收命令：`ruff check . && pytest -q && agenteval gate --help && agenteval bundle --help`
   - 预期证据：`ruff` 零告警、`pytest` 全绿、单文件 `report.html` 离线渲染验证与密钥零泄露扫描通过。

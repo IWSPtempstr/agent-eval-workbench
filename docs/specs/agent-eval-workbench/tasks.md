@@ -108,10 +108,10 @@
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
-### T-005 — 实现双层可复现沙箱、确定性故障注入器、Cassette 存储与 User Simulator 隔离账本
+### T-005 — 实现双层可复现沙箱、Hook 式确定性混沌故障注入器、Cassette 存储与 User Simulator 隔离账本
 
 - 状态：`pending`
-- 目标：实现内存事务状态机与每步快照存储、基于 `HMAC-SHA256` 种子的确定性故障注入器（超时/503/脏返回/429）、内容寻址 `.eval.json`/SQLite Cassette 存储，以及 `temperature=0` 且 `simulator_cost` 物理分账的 User Simulator 与聚合网关客户端（默认省略 `reasoning_effort`）。
+- 目标：实现内存事务状态机与每步快照存储、参考 `strands-agents/evals` `ChaosPlugin` 的 `BeforeToolCall` / `AfterToolCall` 生命周期钩子与 `HMAC-SHA256` 种子故障注入器（超时/503/脏返回/429 及恢复率度量）、内容寻址 `.eval.json`/SQLite Cassette 存储，以及 `temperature=0` 且 `simulator_cost` 物理分账的 User Simulator 与聚合网关客户端（默认省略 `reasoning_effort`）。
 - 前置依赖：`T-004`
 - 涉及文件：
   - `src/agent_eval_workbench/gateway/client.py`
@@ -122,21 +122,21 @@
   - `tests/test_sandbox_core.py`
 - 实现步骤：
   1. 实现 `GatewayLLMClient`（自动剥离 `reasoning_effort`、指数退避重试、`429/5xx` 归类为 `InfraGatewayError`）；
-  2. 实现 `StatefulSandbox` + `SnapshotStore` 与 `DeterministicFaultInjector`；
+  2. 实现 `StatefulSandbox` + `SnapshotStore` 与基于 `BeforeToolCallEvent` / `AfterToolCallEvent` 钩子的 `DeterministicFaultInjector`（支持 `ChaosCase` 策略并统计 `fault_recovery_rate` 与 `honest_failure_disclosure`）；
   3. 实现 `DeterministicUserSimulator`（锁定 `temperature=0.0`，消耗严格记入 `token_ledgers.simulator` / `cost_ledgers.simulator_cost`）；
   4. 实现 `CassetteStore`（`.eval.json` 与 SQLite 双后端，SHA-256 内容校验）。
 - 验收命令/步骤：
   ```bash
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_sandbox_core.py -q
   ```
-- 预期证据：同 seed 故障注入 100% 复现、网关 payload 不含 `reasoning_effort`、`simulator_cost` 与 `agent_cost` 零交叉污染、Cassette 离线毫秒级读取通过。
+- 预期证据：同 seed 钩子故障注入 100% 复现且 `BeforeToolCall` 故障零脏写副作用、网关 payload 不含 `reasoning_effort`、`simulator_cost` 与 `agent_cost` 零交叉污染、Cassette 离线毫秒级读取通过。
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
-### T-006 — 对接 `tau2-bench` 与 `Who&When` 双公开基准及幂等准备脚本
+### T-006 — 对接 `tau-bench` / `tau2-bench` 与 `Who&When` 双公开基准及幂等准备脚本
 
 - 状态：`pending`
-- 目标：实现 `sierra-research/tau2-bench`（`retail`, `airline`, `telecom` 三域有状态数据库、工具与策略）与 ICML `Who&When`（`Kevin355/Who_and_When` / `ag2ai/Agents_Failure_Attribution`）公开集加载器、幂等下载缓存脚本，以及免外网 CI 合法微缩公开 fixture 与假阳性校准诱饵集。
+- 目标：实现 `sierra-research/tau-bench` & `tau2-bench`（`retail`, `airline`, `telecom` 三域有状态数据库、参考动作回放 `get_data_hash()` 终态哈希与行级 Diff）与 ICML `Who&When`（`ag2ai/Agents_Failure_Attribution` 的 `Algorithm-Generated` 126 条与 `Hand-Crafted` 58 条双子集）公开集加载器、幂等下载缓存脚本，以及免外网 CI 合法微缩公开 fixture 与假阳性校准诱饵集。
 - 前置依赖：`T-005`
 - 涉及文件：
   - `src/agent_eval_workbench/datasets/tau2.py`
@@ -147,8 +147,8 @@
   - `tests/fixtures/who_and_when_sample.json`
   - `tests/test_datasets.py`
 - 实现步骤：
-  1. 实现 `Tau2DatasetLoader` 与三域内存数据库工具执行器（支持完整终态 Diff 与快照回滚）；
-  2. 实现 `WhoAndWhenLoader`，将公开轨迹与人工标注的致错步 `When` 及主体 `Who` 标准化转换为 `TrajectoryIR` + 真值标签；
+  1. 实现 `Tau2DatasetLoader`、三域内存数据库工具执行器与 `get_data_hash()` 参考动作回放黄金哈希 + 表行级 `terminal_state_diff` 计算器；
+  2. 实现 `WhoAndWhenLoader`，原生解析官方 `Algorithm-Generated` 与 `Hand-Crafted` 双子集的 `question_ID`, `mistake_agent` (`Who`), `mistake_step` (`When`), `mistake_reason` 并标准化为 `TrajectoryIR`；
   3. 构建含“嘴上说办妥但未写库/越权操作”诱饵样本的校准集加载器与幂等下载脚本 `scripts/prepare_datasets.py`。
 - 验收命令/步骤：
   ```bash
@@ -183,36 +183,36 @@
 
 ## Phase 2 — Milestone DAG 评测器、三层校准裁判、稳定性/FinOps 核算与双阶段失败归因
 
-### T-008 — 实现 Milestone Subgoal DAG 进度部分分与轨迹效率分解耦评测器
+### T-008 — 实现 Milestone Subgoal DAG 评测器（向下兼容 `langchain-ai/agentevals` 四模式）
 
 - 状态：`pending`
-- 目标：实现基于拓扑前置依赖的 `MilestoneDAGEvaluator`，兼容无依赖工具并行/换序调用与故障自愈重试，解耦输出 `progress_score` $\in [0, 1]$ 与 `efficiency_score` $\in (0, 1]$，并对 `guardrail_violation` 强制一票归零。
+- 目标：实现基于拓扑前置依赖的 `MilestoneDAGEvaluator`，内置 `MilestoneDAG.from_reference_trajectory()` 兼容并泛化 `langchain-ai/agentevals` 的 `strict / unordered / subset / superset` 与 `ToolArgsMatchMode`，兼容无依赖工具并行/换序调用与故障自愈重试，解耦输出 `progress_score` $\in [0, 1]$ 与 `efficiency_score` $\in (0, 1]$，并对 `guardrail_violation` 强制一票归零。
 - 前置依赖：`T-007`
 - 涉及文件：
   - `src/agent_eval_workbench/evaluation/milestone_dag.py`
   - `tests/test_milestone_dag.py`
 - 实现步骤：
-  1. 实现 `MilestoneDAG` 无环拓扑校验、三类节点谓词求值器与护栏违例短路器；
+  1. 实现 `MilestoneDAG` 无环拓扑校验、`ToolArgsMatchMode` 五种参数匹配器、三类节点谓词求值器、`from_reference_trajectory()` 四模式退化工厂与护栏违例短路器；
   2. 按 `design.md` §4.3 公式计算 `progress_score` 与剔除注入故障首次恢复步的 `efficiency_score`。
 - 验收命令/步骤：
   ```bash
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_milestone_dag.py -q
   ```
-- 预期证据：换序调用得 `1.0`、半途断裂得精确权重部分分、冗余绕弯仅扣 `efficiency_score`、越权操作直接归 `0.0`。
+- 预期证据：换序调用得 `1.0`、`strict/unordered/subset/superset` 四模式退化行为 100% 吻合、半途断裂得精确权重部分分、冗余绕弯仅扣 `efficiency_score`、越权操作直接归 `0.0`。
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
-### T-009 — 实现三层混合裁决器与 Rogan-Gladen 统计去偏校准引擎
+### T-009 — 实现三层混合裁决器（含 `tau-bench` `get_data_hash` 硬门禁）与 Rogan-Gladen 统计去偏校准引擎
 
 - 状态：`pending`
-- 目标：实现 Layer 1 环境终态 Diff 硬门禁、Layer 2 强制 `step_index` 证据锚定语义 Judge（无有效引用拒收）、Layer 3 Rogan-Gladen 去偏估计器与双样本分层 Bootstrap 95% CI。
+- 目标：实现基于 `tau-bench` 参考动作回放 `get_data_hash` 与表行级结构化 Diff 的 Layer 1 硬门禁、Layer 2 强制 `step_index` 证据锚定语义 Judge（无有效引用拒收）、Layer 3 Rogan-Gladen 去偏估计器与双样本分层 Bootstrap 95% CI。
 - 前置依赖：`T-008`
 - 涉及文件：
   - `src/agent_eval_workbench/evaluation/judge.py`
   - `src/agent_eval_workbench/evaluation/calibration.py`
   - `tests/test_judge_calibration.py`
 - 实现步骤：
-  1. 实现 `Layer1EnvDiffGate`（100% 拦截口头声称办妥但未写库的诱饵假阳性）与 `Layer2EvidenceJudge`（校验 `step_index` 越界与原文锚点真实性）；
+  1. 实现 `Layer1EnvDiffGate`（校验 `agent_data_hash == gt_data_hash` + 行级 Diff + `required_outputs`，100% 拦截口头声称办妥但未写库的诱饵假阳性）与 `Layer2EvidenceJudge`（校验 `step_index` 越界与原文锚点真实性）；
   2. 实现 `RoganGladenCalibrator`：输出 Raw Judge vs Hybrid Judge 混淆矩阵、Precision、$\widehat{TPR}$、$\widehat{FPR}$、Youden's $J$、去偏通过率 $\hat{\theta}_{\text{RG}}$ 及 $B=2000$ 双样本联合 Bootstrap 95% CI。
 - 验收命令/步骤：
   ```bash
@@ -222,10 +222,10 @@
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
-### T-010 — 实现 `pass@k` / `pass^k` 稳定性度量与版本化 FinOps 成本核算器
+### T-010 — 实现 `tau-bench` 无偏 `pass^k` / `pass@k` 稳定性度量与 `sample-agent-cost-bench` 级 FinOps 成本核算器
 
 - 状态：`pending`
-- 目标：实现隔离 `infra_error` 的无偏 `pass@k`、`pass^k`（$k=1..N$ 衰减曲线）、Wilson Score + 分层 Bootstrap 95% CI，以及外置四类 Token 价格表、`Amortized Cost-per-Solved-Task`、`Wasted Spend %` 与成本 vs `pass^k` 帕累托前沿计算器。
+- 目标：实现隔离 `infra_error` 的 `math.comb` 无偏 `pass@k`、`pass^k`（$k=1..N$ 衰减曲线）、Wilson Score + 分层 Bootstrap 95% CI，以及外置四类 Token 价格表、校准后 **`Cost-per-Success`（`Amortized Cost-per-Solved-Task`）**、`Cost-per-Run`、`Wasted Spend %`、P50/P95 延迟与 `model-compare` / `adapter-compare` 帕累托前沿计算器。
 - 前置依赖：`T-009`
 - 涉及文件：
   - `configs/pricing.v1.yaml`
@@ -234,33 +234,34 @@
   - `tests/test_metrics_and_finops.py`
 - 实现步骤：
   1. 建立外置可版本化 `configs/pricing.v1.yaml`（精确覆盖 `input`, `cached_input`, `output`, `reasoning` 四类单价）；
-  2. 实现 `stability.py` 与 `finops.py` 全部数学指标与帕累托前沿求解算法。
+  2. 实现 `stability.py`（验证 `math.comb` MVUE 相比朴素幂次 $(c/n)^k$ 的无偏性）与 `finops.py`（`Cost-per-Success`、延迟分位数与双对比模式帕累托前沿）。
 - 验收命令/步骤：
   ```bash
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_metrics_and_finops.py -q
   ```
-- 预期证据：`pass@k` / `pass^k` 解析解与单调性测试、`infra_error` 剥离测试、摊销成本与帕累托前沿测试 100% 通过。
+- 预期证据：`pass@k` / `pass^k` 解析解与单调性测试、`infra_error` 剥离测试、`Cost-per-Success` 与帕累托前沿测试 100% 通过。
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
-### T-011 — 实现双阶段 `First Faulty Step` 失败归因器与 `Who&When` 准确率自评器
+### T-011 — 实现融合 `AgentRx` 守卫约束与 `MAST` 3×14 分类学的双阶段归因器及 `Who&When` 双子集自评器
 
 - 状态：`pending`
-- 目标：实现 Stage 1 确定性轨迹不变量检查器（7 类 AgentRx 风格不变量）+ Stage 2 结合 DAG 断裂点的根因回溯定位器，区分输出 `First Faulty Step`、根因类别与终态症状，并实现 `Who&When` `Step@1` / `Step@3` / Macro-F1 自评模块。
+- 目标：实现 Stage 1 `AgentRx` 风格带激活守卫（Guard-Checked）的全局/动态前缀约束检查器（产出含自愈追踪的 `ValidationLog` $V$）+ `AgentRx`（9 类）$\leftrightarrow$ `MAST`（`1.1`~`3.3` 共 14 类）双向分类字典 + Stage 2 最早不可恢复 `First Faulty Step` 回溯定位器，并实现 `Who&When` 双子集（`Algorithm-Generated` & `Hand-Crafted`）`Who` / `Step@1` / `Step@3` / `Step±1` 及三基线对比评测模块。
 - 前置依赖：`T-006`, `T-008`
 - 涉及文件：
+  - `src/agent_eval_workbench/attribution/taxonomy.py`
   - `src/agent_eval_workbench/attribution/invariants.py`
   - `src/agent_eval_workbench/attribution/locator.py`
   - `src/agent_eval_workbench/attribution/benchmark.py`
   - `tests/test_attribution.py`
 - 实现步骤：
-  1. 实现 7 类零成本确定性不变量检查器（Schema 幻觉、`loop_stall`、`context_loss`、`premature_termination`、`guardrail_violation`、`simulator_or_env_fault`、`budget_exhausted`）；
-  2. 实现 Stage 2 根因回溯排序器与 `WhoAndWhenEvaluator`（输出 `Step@1`, `Step@3`, 容差窗口率与类别准确率）。
+  1. 实现 `taxonomy.py`（`AgentRxCategory` 与 `MASTFailureCode` 双向标准映射）与 `GuardCheckedConstraintEngine`（全局约束 $C_G$ + 动态前缀约束 $C_{D_k}$ + 自愈步骤 `recovered_at_step` 过滤）；
+  2. 实现 `Stage2RootCauseLocator`（区分已自愈小错、不可恢复根因步与终态症状，支持 `guard_checked_hybrid` 与 `all_at_once` / `step_by_step` / `binary_search` 策略）与 `WhoAndWhenEvaluator`。
 - 验收命令/步骤：
   ```bash
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_attribution.py -q
   ```
-- 预期证据：全部不变量与根因 vs 终态症状分离单测全绿，`Who&When` 离线 fixture 评测流水线跑通。
+- 预期证据：守卫激活与自愈过滤单测、`AgentRx <-> MAST` 分类映射单测、根因 vs 终态症状分离单测全绿，`Who&When` 双子集离线 fixture 评测流水线跑通。
 - 实际证据：待执行
 - 阻塞/风险：`none`
 
