@@ -60,6 +60,9 @@ playwright-report/
 blob-report/
 playwright/.cache/
 
+# Local Reference Notes & Large Images
+docs/ref/
+
 # OS & Editor
 .DS_Store
 Thumbs.db
