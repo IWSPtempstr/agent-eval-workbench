@@ -54,19 +54,23 @@
 
 ## Phase 1A — 原始事实协议、派生对象模型、`EvalBundle`、`CassetteStore` 与安全测试
 
-### T-004 — 实现 `TrajectoryIR v1.1.0`、派生结果 Schema、OTel 双向桥、`CassetteStore` 与 `tests/test_security.py`
+### T-004 — 实现 `TrajectoryIR v1.2.0`、派生结果 Schema、OTel 双向桥、`CassetteStore` 与 `tests/test_security.py`
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-003B`（且 Phase 0.5 获用户批准）
 - 涉及文件：
+  - `src/agent_eval_workbench/schemas/__init__.py`
   - `src/agent_eval_workbench/schemas/trajectory.py`
   - `src/agent_eval_workbench/schemas/results.py`
+  - `src/agent_eval_workbench/otel/__init__.py`
   - `src/agent_eval_workbench/otel/bridge.py`
+  - `src/agent_eval_workbench/sandbox/__init__.py`
   - `src/agent_eval_workbench/sandbox/cassette.py`
   - `tests/test_trajectory_ir.py`
   - `tests/test_security.py`
-- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_trajectory_ir.py tests/test_security.py -q`
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q && /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_trajectory_ir.py tests/test_security.py -q`
 - 预期证据：主动/被动轨迹（含官方 OTel `gen_ai.usage.cache_read.input_tokens` 与 `gen_ai.usage.reasoning.output_tokens`）均通过校验，同一轨迹支持挂载多次独立 Judge/重定价派生结果，`CassetteStore` 内容寻址可离线读取，独立安全测试套件通过。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`15 files already formatted`）、`pytest -q`（**`76 passed in 1.19s`**）、targeted `pytest tests/test_trajectory_ir.py tests/test_security.py -q`（**`58 passed in 0.91s`**）；覆盖 `TrajectoryIR v1.2.0` P0-01/P0-02/P0-03 全部反例与能力门控、`steps[*].step_index` 唯一递增与 `tool_calls[*].call_id` 唯一、Draft 2020-12 Schema 导出、官方/legacy OTel 属性名无损 round-trip 与缺失字段保持 `None`、同一 trace 多版本独立派生结果、`CassetteStore` JSON/SQLite 双后端内容寻址与篡改检测及不可变冲突拒绝、`SecretRedactor` 脱敏与全仓零密钥扫描。
 
 ---
 

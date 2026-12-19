@@ -16,7 +16,7 @@
 - [x] Phase 0：`pyproject.toml` 可编辑安装、`agenteval --version` 与 `pytest` 冒烟单测（含密钥脱敏与 `.gitignore` 护栏断言）通过
 - [x] Phase 0.5：初版 `TrajectoryIR v1.1.0` 解耦与阶段重拆分（Commit `ffda37e`）
 - [x] Phase 0.6：Draft 2020-12 `TrajectoryIR v1.2.0` Schema 契约测试（覆盖全部 P0-01 反例、纯原始事实与派生结果解耦、OTel 官方属性映射）通过
-- [ ] Phase 1A：`TrajectoryIR v1.2.0`、派生结果 Schema、`EvalBundle`、`CassetteStore`、OTel 双向桥与 `tests/test_security.py` 通过
+- [x] Phase 1A：`TrajectoryIR v1.2.0`、派生结果 Schema、`EvalBundle`、`CassetteStore`、OTel 双向桥与 `tests/test_security.py` 通过
 - [ ] Phase 1B：`retail` 单域纵向切片（执行 → 记录 → `get_data_hash` + 行级 Diff）与 `Before/AfterToolCall` 同种子故障复现通过
 - [ ] Phase 1C：`ContextManager`、`MemoryManager`（`clean_room`）、五段式 `ToolRegistry`（幂等状态机）与 `HarnessRuntime`（并发预算预留/结算、完整 `StepCheckpoint`、`exact_replay`）独立单测通过
 - [ ] Phase 2A：独立 `TrajectoryMatchEvaluator` 与修复三大反例后的 `MilestoneDAGEvaluator`、三层混合裁决（分离逐次判分与 RG 总体去偏 + 退化重采样保护）、`pass@k`/`pass^k` 分母覆盖率与双账单互斥 FinOps 单测通过
@@ -58,3 +58,4 @@
 | 2026-12-18 22:48 | Phase 0 / `/grill-me` Harness 决策落盘 | 将双核 `AgentHarness` 控制面（Context/Memory/Tools/Runtime/`HarnessSpec`）回写全部 SDD 规范并重跑 `pytest` | 成功：规范上下游一致，全仓零密钥扫描通过 | `docs/specs/agent-eval-workbench/`, `README.md` |
 | 2026-12-19 | Phase 0.5 / `T-003B` | `ruff check .` & `ruff format --check .` & `pytest -q` | 成功：`ruff` 0 告警、6 files formatted、`pytest` **14 passed in 1.02s**（含 Draft 2020-12 Schema 与能力门控反例测试、C-01/C-05/C-07 自动化一致性校验及全仓零密钥扫描） | `tests/test_schema_contract.py` |
 | 2026-12-19 | Phase 0.6 / `T-003C` | `ruff check .` & `ruff format --check .` & `pytest -q` | 成功：`ruff` 0 告警、6 files formatted、`pytest` **18 passed in 1.19s**（验证 `TrajectoryIR v1.2.0` P0-01 全部 Schema 反例、P0-02 派生字段剥离、P0-03 OTel 官方属性名、`T-004` 结构化所有权及零密钥扫描） | `tests/test_schema_contract.py`, `pyproject.toml` |
+| 2026-12-19 | Phase 1A / `T-004` | `ruff check .` & `ruff format --check .` & `pytest -q` & `pytest tests/test_trajectory_ir.py tests/test_security.py -q` | 成功：`ruff` 0 告警、15 files formatted、`pytest` **76 passed in 1.19s**、targeted **58 passed in 0.91s**（覆盖 P0-01/P0-02/P0-03 反例、跨字段唯一性、官方 OTel 属性名无损 round-trip 与缺失字段保持 `None`、多版本独立派生对象、`CassetteStore` JSON/SQLite 存取与篡改检测、`SecretRedactor` 脱敏及全仓零密钥扫描） | `src/agent_eval_workbench/{schemas,otel,sandbox}/`, `tests/test_trajectory_ir.py`, `tests/test_security.py` |
