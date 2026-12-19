@@ -80,16 +80,18 @@
 
 ## 4. 核心数据结构、数学公式与算法规范（单一权威来源）
 
-### 4.1 Canonical Trajectory IR JSON Schema（v1.1.0）与 OTel 双向映射
+### 4.1 Canonical Trajectory IR JSON Schema（v1.2.0）与 OTel 双向映射
 
-> **核心变更（Phase 0.5）**：彻底解耦“原始执行事实（`TrajectoryIR`）”与“可重算派生结论（`EvaluationResult` / `AttributionResult` / `CostResult` / `CalibrationResult` / `MetricsResult` / `ReplayRun`）”，并引入 **`TraceCapabilities`** 显式声明每条轨迹真实具备的观测能力。缺失的 DB 状态、快照、Token 或成本统一允许为 `null`，**严禁以虚假零值/空串补齐**。
+> **核心变更（Phase 0.6 — 协议冻结）**：
+> 1. **纯原始执行事实**：`TrajectoryIR` 仅记录不可变的执行事实（消息、工具调用、实际状态哈希、Agent/Simulator Usage、执行事件），移除所有依赖参考答案、价格版本或后续 Judge 重评的派生字段（`terminal_state_diff`、`pricing_version`、`judge_cost`、`token_ledgers.judge` 均迁至独立派生对象）。
+> 2. **严格能力声明约束**：所有 `capabilities.* == true` 的 `allOf/if/then` 分支同时包含 **`required`** 与**非空/格式约束**，确保无法省略字段、传空串或用虚假全 `null` 伪装能力存在；跨字段不变量（如 `step_index` 唯一、`call_id` 唯一、检查点引用完整）由 Pydantic v2 模型校验器双重把关。
 
-`TrajectoryIR v1.1.0` 对齐 OpenTelemetry GenAI Semantic Conventions（`gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.*`, `gen_ai.tool.*`），Draft 2020-12 权威 Schema 如下：
+`TrajectoryIR v1.2.0` 对齐 OpenTelemetry GenAI Semantic Conventions（`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.reasoning.output_tokens`），Draft 2020-12 权威 Schema 如下：
 
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://agenteval.dev/schemas/trajectory-ir.v1_1.json",
+  "$id": "https://agenteval.dev/schemas/trajectory-ir.v1_2.json",
   "title": "TrajectoryIR",
   "type": "object",
   "required": [
@@ -106,15 +108,15 @@
     "status"
   ],
   "properties": {
-    "schema_version": { "const": "1.1.0" },
-    "trace_id": { "type": "string", "description": "32-hex W3C/OTel trace_id" },
-    "experiment_fingerprint": { "type": ["string", "null"], "description": "SHA-256 of canonical ExperimentSpec" },
-    "parent_trace_id": { "type": ["string", "null"], "description": "Populated for derived replay runs" },
+    "schema_version": { "const": "1.2.0" },
+    "trace_id": { "type": "string", "minLength": 16 },
+    "execution_fingerprint": { "type": ["string", "null"], "minLength": 8, "description": "SHA-256 of canonical ExecutionSpec" },
+    "parent_trace_id": { "type": ["string", "null"] },
     "replay_mode": { "enum": [null, "exact_replay", "stateful_resume", "counterfactual_replay"] },
     "replay_from_step": { "type": ["integer", "null"], "minimum": 0 },
-    "task_id": { "type": "string" },
+    "task_id": { "type": "string", "minLength": 1 },
     "benchmark": { "enum": ["tau2-bench", "who-and-when", "custom"] },
-    "domain": { "type": "string", "examples": ["retail", "airline", "telecom", "coding", "web"] },
+    "domain": { "type": "string", "minLength": 1 },
     "trial_index": { "type": "integer", "minimum": 0 },
     "seed": { "type": "integer" },
     "cache_bypassed": { "type": ["boolean", "null"] },
@@ -124,8 +126,9 @@
       "required": ["adapter_type", "agent_id", "model_name"],
       "properties": {
         "adapter_type": { "enum": ["harness", "reference", "callable", "langgraph", "openai_agents", "subprocess_stdio", "subprocess_http", "passive_otel", "passive_messages"] },
-        "agent_id": { "type": "string" },
-        "model_name": { "type": "string" },
+        "adapter_version": { "type": ["string", "null"] },
+        "agent_id": { "type": "string", "minLength": 1 },
+        "model_name": { "type": "string", "minLength": 1 },
         "temperature": { "type": ["number", "null"] },
         "system_prompt_sha256": { "type": ["string", "null"] },
         "harness_name": { "type": ["string", "null"] },
@@ -146,37 +149,35 @@
     "simulator_meta": {
       "type": ["object", "null"],
       "properties": {
-        "model_name": { "type": "string" },
+        "model_name": { "type": "string", "minLength": 1 },
         "temperature": { "type": "number" },
-        "prompt_version": { "type": "string" }
+        "prompt_version": { "type": "string", "minLength": 1 }
       }
     },
     "steps": {
       "type": "array",
       "items": { "$ref": "#/$defs/StepRecord" }
     },
-    "initial_state_hash": { "type": ["string", "null"] },
-    "terminal_state_hash": { "type": ["string", "null"] },
-    "terminal_state_diff": { "type": ["object", "null"] },
-    "token_ledgers": {
+    "initial_state_hash": { "type": ["string", "null"], "minLength": 1 },
+    "terminal_state_hash": { "type": ["string", "null"], "minLength": 1 },
+    "usage_ledgers": {
       "type": ["object", "null"],
-      "required": ["agent", "simulator", "judge"],
+      "required": ["agent", "simulator"],
       "properties": {
         "agent": { "$ref": "#/$defs/TokenBreakdown" },
         "simulator": { "$ref": "#/$defs/TokenBreakdown" },
-        "judge": { "$ref": "#/$defs/TokenBreakdown" }
+        "infra_retries": { "anyOf": [{ "$ref": "#/$defs/TokenBreakdown" }, { "type": "null" }] }
       }
     },
-    "cost_ledgers": {
+    "runtime_cost_snapshot": {
       "type": ["object", "null"],
-      "required": ["pricing_version", "currency", "agent_cost", "simulator_cost", "judge_cost"],
+      "required": ["pricing_version", "currency", "agent_cost_usd"],
       "properties": {
-        "pricing_version": { "type": "string" },
+        "pricing_version": { "type": "string", "minLength": 1 },
         "currency": { "const": "USD" },
-        "agent_cost": { "type": ["number", "null"], "minimum": 0 },
-        "simulator_cost": { "type": ["number", "null"], "minimum": 0 },
-        "judge_cost": { "type": ["number", "null"], "minimum": 0 },
-        "infra_retry_cost": { "type": ["number", "null"], "minimum": 0 }
+        "agent_cost_usd": { "type": "number", "minimum": 0 },
+        "simulator_cost_usd": { "type": ["number", "null"], "minimum": 0 },
+        "infra_retry_cost_usd": { "type": ["number", "null"], "minimum": 0 }
       }
     },
     "status": {
@@ -194,17 +195,119 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "capabilities": { "properties": { "has_environment_state": { "const": true } } } } },
-      "then": {
+      "if": {
         "properties": {
-          "initial_state_hash": { "type": "string" },
-          "terminal_state_hash": { "type": "string" }
+          "capabilities": {
+            "properties": { "has_environment_state": { "const": true } },
+            "required": ["has_environment_state"]
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "required": ["initial_state_hash", "terminal_state_hash"],
+        "properties": {
+          "initial_state_hash": { "type": "string", "pattern": "^[0-9a-fA-F]{16,128}$" },
+          "terminal_state_hash": { "type": "string", "pattern": "^[0-9a-fA-F]{16,128}$" }
         }
       }
     },
     {
-      "if": { "properties": { "capabilities": { "properties": { "has_cost_ledger": { "const": true } } } } },
-      "then": { "properties": { "cost_ledgers": { "type": "object" } } }
+      "if": {
+        "properties": {
+          "capabilities": {
+            "properties": { "has_token_usage": { "const": true } },
+            "required": ["has_token_usage"]
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "required": ["usage_ledgers"],
+        "properties": {
+          "usage_ledgers": {
+            "type": "object",
+            "required": ["agent"],
+            "properties": {
+              "agent": {
+                "type": "object",
+                "required": ["input_tokens", "output_tokens"],
+                "properties": {
+                  "input_tokens": { "type": "integer", "minimum": 0 },
+                  "output_tokens": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "properties": { "has_cost_ledger": { "const": true } },
+            "required": ["has_cost_ledger"]
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "required": ["runtime_cost_snapshot"],
+        "properties": {
+          "runtime_cost_snapshot": {
+            "type": "object",
+            "required": ["pricing_version", "currency", "agent_cost_usd"],
+            "properties": {
+              "agent_cost_usd": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "properties": { "supports_replay": { "const": true } },
+            "required": ["supports_replay"]
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "properties": { "has_step_checkpoints": { "const": true } },
+            "required": ["has_step_checkpoints"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "properties": { "has_step_checkpoints": { "const": true } },
+            "required": ["has_step_checkpoints"]
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "properties": {
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "required": ["checkpoint_ref"],
+              "properties": {
+                "checkpoint_ref": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -229,30 +332,25 @@
     },
     "TokenBreakdown": {
       "type": "object",
-      "required": ["input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens", "reasoning_included_in_output"],
+      "required": ["input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens", "cached_included_in_input", "reasoning_included_in_output"],
       "properties": {
         "input_tokens": { "type": ["integer", "null"], "minimum": 0 },
         "output_tokens": { "type": ["integer", "null"], "minimum": 0 },
         "cached_input_tokens": { "type": ["integer", "null"], "minimum": 0 },
         "reasoning_tokens": { "type": ["integer", "null"], "minimum": 0 },
-        "reasoning_included_in_output": { "type": "boolean", "default": false }
+        "cached_included_in_input": { "type": "boolean", "default": true },
+        "reasoning_included_in_output": { "type": "boolean", "default": true }
       }
     },
     "StepRecord": {
       "type": "object",
-      "required": [
-        "step_index",
-        "span_id",
-        "actor_type",
-        "actor_id",
-        "role"
-      ],
+      "required": ["step_index", "span_id", "actor_type", "actor_id", "role"],
       "properties": {
         "step_index": { "type": "integer", "minimum": 0 },
-        "source_step_index": { "type": ["integer", "string", "null"], "description": "Original step number in external datasets such as Who&When" },
-        "span_id": { "type": "string", "description": "16-hex OTel span_id" },
+        "source_step_index": { "type": ["integer", "string", "null"] },
+        "span_id": { "type": "string", "minLength": 8 },
         "actor_type": { "enum": ["system", "user_simulator", "human_user", "agent", "tool_env"] },
-        "actor_id": { "type": "string", "minLength": 1, "description": "Concrete actor identity, e.g. 'Orchestrator', 'WebSurfer', 'agent_main'" },
+        "actor_id": { "type": "string", "minLength": 1 },
         "role": { "enum": ["system", "user", "assistant", "tool"] },
         "content": { "type": ["string", "null"] },
         "reasoning_summary": { "type": ["string", "null"] },
@@ -262,9 +360,9 @@
             "type": "object",
             "required": ["call_id", "tool_name", "arguments"],
             "properties": {
-              "call_id": { "type": "string" },
+              "call_id": { "type": "string", "minLength": 1 },
               "event_order": { "type": ["integer", "null"], "minimum": 0 },
-              "tool_name": { "type": "string" },
+              "tool_name": { "type": "string", "minLength": 1 },
               "arguments": { "type": "object" },
               "is_mutating": { "type": ["boolean", "null"] },
               "idempotency_key": { "type": ["string", "null"] }
@@ -277,10 +375,11 @@
             "type": "object",
             "required": ["call_id", "tool_name", "status", "output"],
             "properties": {
-              "call_id": { "type": "string" },
+              "call_id": { "type": "string", "minLength": 1 },
               "event_order": { "type": ["integer", "null"], "minimum": 0 },
-              "tool_name": { "type": "string" },
+              "tool_name": { "type": "string", "minLength": 1 },
               "status": { "enum": ["ok", "tool_error", "injected_fault"] },
+              "commit_status": { "enum": [null, "not_mutating", "committed", "commit_unknown", "not_committed"] },
               "output": {},
               "injected_fault_type": { "enum": [null, "timeout", "http_503", "corrupted_payload", "rate_limit_429"] }
             }
@@ -316,8 +415,8 @@
       "type": "object",
       "required": ["snapshot_id", "state_hash", "summary"],
       "properties": {
-        "snapshot_id": { "type": "string" },
-        "state_hash": { "type": "string" },
+        "snapshot_id": { "type": "string", "minLength": 1 },
+        "state_hash": { "type": "string", "pattern": "^[0-9a-fA-F]{16,128}$" },
         "summary": { "type": "object" }
       }
     }
@@ -325,26 +424,44 @@
 }
 ```
 
-**能力声明门控（Capability Gate）**：每个评测/归因/重放器声明所需能力字段，若输入轨迹不满足则返回 `status = "not_applicable"`（附缺失能力原因），绝不基于伪造默认值静默计算：
+**Pydantic v2 模型级跨字段校验不变量**（JSON Schema 无法原生表达的集合唯一性）：
+1. `steps[*].step_index` 严格唯一且递增；
+2. 同一轨迹内 `tool_calls[*].call_id` 唯一；
+3. 当 `capabilities.has_step_checkpoints == True` 时，每个 `checkpoint_ref` 必须在对应 `CheckpointStore` 索引中真实存在。
+
+**数据所有权最终矩阵（彻底消除不可变 Bundle 与重评/重定价冲突）**：
+
+| 对象 | 权威数据 | 关联键 / 版本身份 |
+|---|---|---|
+| `TrajectoryIR` | 原始消息、工具调用、实际状态哈希、`usage_ledgers`、`runtime_cost_snapshot`（执行当时快照） | `trace_id`, `execution_fingerprint`, `schema_version = "1.2.0"` |
+| `EvalBundle` | 不可变 `TrajectoryIR` 集合、快照、Cassette、Artifact 实体、执行元数据 | `bundle_id` (SHA-256) |
+| `EvaluationResult` | 黄金状态比较、结构化 `terminal_state_diff`、`benchmark_passed` / `workbench_passed`、Judge Usage | `source_trace_id`, `evaluator_version`, `judge_model_id` |
+| `CostResult` | 重定价结果（`pricing_version`）、执行费用、评测费用、`total_billed_spend` / `valid_eval_spend` | `source_trace_id`, `eval_id`, `pricing_version` |
+| `AttributionResult` | 失败证据、候选根因、主/次 MAST 码、`verification_status` | `source_trace_id`, `attributor_version` |
+| `CalibrationResult` | 校准集合身份、目标评测集合身份、混淆矩阵、`valid_bootstrap_ratio`、RG 参数 | `calibration_dataset_id`, `eval_bundle_id`, `judge_version` |
+| `MetricsResult` | 固定/可用任务集合身份（`cohort_mode`）、`pass@k` / `pass^k`、覆盖率与 CI | `eval_bundle_id`, `cohort_id`, `metric_version` |
+
+**能力声明门控（Capability Gate）**：
 
 | 消费模块 | 必需 `TraceCapabilities` 字段 | 缺失时返回 |
 |---|---|---|
-| `Layer1EnvDiffGate` | `has_environment_state` | `not_applicable`（降级仅记录语义结果） |
-| `CounterfactualReplayEngine` (`exact_replay` / `stateful_resume`) | `has_step_checkpoints`, `supports_replay` | 明确报错拒绝并提示缺少检查点 |
-| `FinOpsCalculator` | `has_token_usage`（或 `has_cost_ledger`） | `not_applicable`（成本字段置 `None`） |
+| `Layer1EnvDiffGate` | `has_environment_state` | `not_applicable` |
+| `CounterfactualReplayEngine` (`exact_replay` / `stateful_resume`) | `has_step_checkpoints`, `supports_replay` | 拒绝执行并报错缺少检查点 |
+| `FinOpsCalculator` | `has_token_usage`（或 `has_cost_ledger`） | `not_applicable` |
 | `WhoAndWhenEvaluator` (`Who` 准确率) | `supports_actor_attribution` | `not_applicable` |
 
-**OTel Span JSONL 双向映射约定**：
-- 每个 `TrajectoryIR` 对应一个根 Span（`gen_ai.operation.name = "agent_eval.task"`，`trace_id` 一致），每个 `StepRecord` 映射为一个子 Span：
-  - `gen_ai.usage.input_tokens` $\leftrightarrow$ `tokens.input_tokens`
-  - `gen_ai.usage.output_tokens` $\leftrightarrow$ `tokens.output_tokens`
-  - `gen_ai.usage.cache_read_input_tokens` $\leftrightarrow$ `tokens.cached_input_tokens`
-  - `gen_ai.usage.reasoning_tokens` $\leftrightarrow$ `tokens.reasoning_tokens`
-  - `agenteval.step.actor_type`、`agenteval.step.actor_id`、`agenteval.step.source_step_index`、`agenteval.state.pre_hash`、`agenteval.state.post_hash`、`agenteval.error.category` 保存在 Span `attributes` 中，确保 `TrajectoryIR -> OTel JSONL -> TrajectoryIR` 往返无损；导入外部原生 OTel GenAI JSONL 时，缺失的 Token、快照或成本字段保持 **`null`** 并准确设置 `capabilities`。
+**OTel GenAI Semantic Conventions 官方对齐映射表**（锁定 [semantic-conventions-genai `6af16dc`](https://github.com/open-telemetry/semantic-conventions-genai/blob/6af16dcc32c5506023c2a07ef79f9bed107a2e35/docs/gen-ai/registry/spans/gen_ai.client.inference.md#L79)）：
 
-**实验指纹与独立派生对象模型**：
-- **`ExperimentSpec` & `TrialKey`**：断点续跑与结果去重唯一键为 `TrialKey(experiment_fingerprint, task_id, trial_index)`，其中 `experiment_fingerprint = SHA-256(dataset_commit_sha, benchmark, domain, model_name, system_prompt_sha256, harness_spec_sha256, pricing_version, simulator_model, seed)`，防止跨模型/跨 Prompt/跨价格表错误复用缓存。
-- **派生对象（与不可变 `EvalBundle` 分离存储）**：`EvaluationResult`（Layer 1+2 单次裁决）、`CostResult`（含 `total_billed_spend` 与 `valid_eval_spend`）、`AttributionResult`（见 §4.6）、`CalibrationResult`（Layer 3 总体去偏估计与 `valid_bootstrap_ratio`）、`MetricsResult`（`pass@k` / `pass^k` 与覆盖率）、`ReplayRun`（关联 `parent_trace_id` 与 `replay_mode`）。
+| 语义 | 本工作台 IR 字段 | 官方 OTel 属性名（优先读写） | 历史别名（仅导入兼容） | 官方口径说明 |
+|---|---|---|---|---|
+| 输入 Token | `tokens.input_tokens` | `gen_ai.usage.input_tokens` | — | 包含缓存读取 Token |
+| 输出 Token | `tokens.output_tokens` | `gen_ai.usage.output_tokens` | — | 包含推理 Token |
+| 缓存读取 Token | `tokens.cached_input_tokens` | **`gen_ai.usage.cache_read.input_tokens`** | `gen_ai.usage.cache_read_input_tokens` | `cached_included_in_input=True` |
+| 推理 Token | `tokens.reasoning_tokens` | **`gen_ai.usage.reasoning.output_tokens`** | `gen_ai.usage.reasoning_tokens` | `reasoning_included_in_output=True` |
+| 主体类型/ID | `actor_type` / `actor_id` | `agenteval.step.actor_type` / `actor_id` | — | 扩展属性 |
+
+**完整执行指纹（`ExecutionSpec`）**：
+`execution_fingerprint = SHA-256(dataset_commit_sha, benchmark, domain, task_id_set_sha256, model_name, sampling_params_json, system_prompt_sha256, adapter_type, adapter_version, agent_code_version, harness_spec_sha256, fault_policy_sha256, simulator_model, simulator_prompt_version, tool_schema_sha256, env_version, external_kb_version, seed)`。重新评分、重定价与重归因使用各自独立的派生结果指纹，**绝不触发或污染原始执行缓存键**。
 
 ### 4.2 跨语言子进程 Agent 协议（`stdio` & `HTTP`）与 Hook 式确定性混沌注入（参考 `strands-agents/evals`）
 
@@ -425,7 +542,10 @@
    - **五段式确定性中间件管线（每次工具调用必经）**：
      1. **`SchemaValidationMiddleware`**：执行前用 JSON Schema 严格校验工具名与参数类型/必填项，非法调用不触碰沙箱数据库，直接返回可修复结构化错误并向 `ValidationLog` 记入 `INV_INVALID_INVOCATION`；
      2. **`RiskAndPermissionMiddleware`**：对 `destructive` 或 `requires_user_confirmation=True` 的写操作，校验历史对话/L1 记忆是否已完成必需前置核验或用户确认；未满足时按策略执行阻断拒绝（触发 `guardrail_violation`）或模拟 HITL 确认中断；
-     3. **`IdempotencyGuardMiddleware`**：为每次写操作绑定显式操作身份 `idempotency_key`（默认由工具名、目标业务实体与调用意图哈希组成，允许合法的不同操作拥有不同 key），并维护状态机 `pending -> committed | failed_retryable | failed_terminal`：仅对同一 `idempotency_key` 的已提交（`committed`）操作去重返回缓存结果，对 `failed_retryable` 放行重试，对恶意或死循环重复提交计数供熔断器消费；
+     3. **`IdempotencyGuardMiddleware`**：为每次写操作绑定显式操作身份 `idempotency_key`（默认由工具名、目标业务实体与调用意图哈希组成），维护状态机 `pending -> committed | commit_unknown | failed_retryable | failed_terminal`：
+        - **并发互斥**：原子申请 `idempotency_key`；第二个并发协程遇到 `pending` 时按策略等待（`await` 首个结果并复用）或立即拒绝返回 `duplicate_in_flight`；
+        - **不确定提交分离**：当数据库已提交但 `AfterToolCall` 注入 `corrupted_payload` 或超时导致响应丢失时，分别记录**业务提交状态**（`commit_status = "committed"` 或 `"commit_unknown"`）与 **Agent 实际观测到的响应状态**（`status = "injected_fault"`），绝不盲目重执行破坏性写操作；
+        - 重放恢复时同步恢复 `idempotency_log` 状态机。
      4. **`ChaosHookMiddleware`**：挂载 `BeforeToolCallEvent`（短路注入 `timeout / 503 / 429`）与 `AfterToolCallEvent`（注入 `corrupted_payload`）；
      5. **`SanitizeAndOffloadMiddleware`**：经 `SecretRedactor` 脱敏后对超大返回值自动转存 `ArtifactStore` 并统计精确耗时。
 
@@ -492,14 +612,9 @@ class MilestoneDAG(BaseModel):
     ) -> "MilestoneDAG": ...
 ```
 
-**与 `langchain-ai/agentevals` 四模式的精确退化等价关系**：
-
-| `agentevals` 模式 | 在 `MilestoneDAG` 中的等价图拓扑构造 | 局限性 vs 原生偏序 `MilestoneDAG` 优势 |
-|---|---|---|
-| `strict` | 全序有向链 $v_1 \to v_2 \to \dots \to v_m$ + 禁止任何计划外工具调用的 `GuardrailRule`（且要求 $T_{\text{agent\_tools}} = m$） | `strict` 误杀无依赖查询换序与报错自愈；原生 DAG 仅在真正有因果前置的节点间连有向边 |
-| `unordered` | 零边反链 $E = \varnothing$ + 工具多重集精确相等护栏 | `unordered` 允许“先退款写库、后核验身份”的危险倒置；原生 DAG 用 `{verify_id, check_policy} -> refund` 锁死安全偏序 |
-| `subset` | 仅配置允许调用的参考工具白名单 `GuardrailRule`（禁止任何越界工具） | `subset` 对漏调关键写库步骤也判通过；原生 DAG 同时约束白名单护栏与核心里程碑完成度 |
-| `superset` | 零边反链 $E = \varnothing, \mathcal{R}_{\text{guard}} = \varnothing$（只要覆盖全部参考工具即 `progress_score = 1.0`） | `superset` 放任冗余绕弯与越权副作用；原生 DAG 将额外绕弯解耦计入 `efficiency_score` 并用 `GuardrailRule` 拦截越权写操作 |
+**与 `langchain-ai/agentevals` 四模式的兼容性说明（Phase 0.6 核验上游 `strict.py`）**：
+- `langchain-ai/agentevals` 官方 `strict.py` 在**同一条 `assistant` 消息内**使用 `seen` 数组对并发工具调用做一对一匹配（允许同轮 `[A, B]` 与 `[B, A]` 换序通过），而非强全序有向链。
+- 因此本工作台**不再宣称无边的数学退化等价**，而是将 `TrajectoryMatchEvaluator` 锁定上游 Commit SHA，用覆盖**同轮换序、跨轮换序、重复调用、消息角色变化**的差分测试验证与上游行为一致。
 
 **独立兼容匹配器与反例修复（对齐 `langchain-ai/agentevals`）**：
 - 独立提供 **`TrajectoryMatchEvaluator`**（专门实现 `strict / unordered / subset / superset` 四种确定性匹配及 `tool_args_match_mode`，并在测试中锁定参考语义执行差分校验），与原生偏序 **`MilestoneDAGEvaluator`** 共享底层谓词、事件匹配与护栏组件，避免强行将所有平面语义塞进无边图引发边界畸变。
@@ -520,11 +635,11 @@ class MilestoneDAG(BaseModel):
 
 ### 4.4 三层混合裁决（融合 `tau-bench` `get_data_hash` 终态断言）与 Rogan-Gladen 统计校准数学规范
 
-1. **Layer 1：确定性世界终态哈希与结构化 Diff 硬门禁（`Layer1EnvDiffGate`，对齐 `sierra-research/tau-bench` & `tau2-bench`）**
-   - **参考动作回放终态哈希（`get_data_hash` 机制）**：遵循 `tau-bench` 的结果导向验证（`reward_basis = [DB, NL_ASSERTION]`），评测器在独立沙箱副本中加载初始数据库状态 $S_0 = (S_0^{\text{agent\_db}}, S_0^{\text{user\_db}})$（兼容 `tau2-bench` `telecom` 域双端状态），回放任务标准参考写动作序列 $A^*$（剔除纯对话/结束动作）生成黄金目标数据库 $S^*$，经规范化递归排序转换 `to_hashable()` 计算确定性 SHA-256：
-     $$\text{gt\_data\_hash} = \operatorname{SHA-256}\!\left(\operatorname{canonical\_json}(\operatorname{to\_hashable}(S^*))\right)$$
-     并与被测 Agent 运行结束后的实际沙箱终态哈希 $\text{agent\_data\_hash} = \operatorname{get\_data\_hash}(S_T)$ 直接比对（$\text{agent\_data\_hash} == \text{gt\_data\_hash}$），配合必需事实输出子串断言（`required_outputs`）构成零主观性的世界状态验证，任何合法工具组合路径只要将数据库推入正确终态且无计划外副作用即通过 Layer 1。
-   - **结构化行级 `terminal_state_diff` 增强**：针对原始 `tau-bench` 仅返回布尔哈希不等痛点，当 $\text{agent\_data\_hash} \ne \text{gt\_data\_hash}$ 时，`Layer1EnvDiffGate` 自动按 `(table_name, primary_key, field_name)` 计算精确三元组差异 $\Delta(S_T, S^*) = \{\text{missing\_mutations}, \text{wrong\_field\_values}, \text{unauthorized\_side\_effects}\}$ 写入 `TrajectoryIR.terminal_state_diff`，并**直接硬性否决 `passed = False`**（彻底阻断 LLM Judge 被“礼貌谎称已退款/已改签但未写库”欺骗的假阳性通道）。
+1. **Layer 1：官方 `BenchmarkRewardPolicy` 与确定性终态检查（`Layer1EnvDiffGate`，写入 `EvaluationResult`）**
+   - **按任务 `reward_basis` 调度（修复 `tau2-bench` telecom 等非全库哈希任务偏差）**：`tau2-bench` 官方通过每题 `reward_basis`（`DB` / `ENV_ASSERTION` / `COMMUNICATE` / `NL_ASSERTION` / `ACTION`）决定评分组件（如 `telecom` 首题仅 `["ENV_ASSERTION"]` 检查移动数据恢复与网速，不要求全库哈希相等）。
+   - 系统分离输出两个布尔标签：
+     - **`benchmark_passed`**：严格按官方 `reward_basis` 执行，保证与上游基准数字可比；
+     - **`workbench_passed`**：叠加安全护栏、Milestone DAG、可选额外终态 Diff（**写入 `EvaluationResult.terminal_state_diff`，严禁写回不可变 `TrajectoryIR`**）与 Layer 2 证据锚定语义 Judge。
 2. **Layer 2：步骤证据锚定语义 Judge（`Layer2EvidenceJudge`）**
    - 仅当 Layer 1 通过且任务包含开放式策略解释/用户沟通合规要求时触发（或在校准对比实验中与单一 Raw Judge 对照运行）。
    - 强制要求结构化 JSON 输出：
@@ -566,7 +681,9 @@ class MilestoneDAG(BaseModel):
 | `infra_error`（网关 429/5xx/连接超时经退避重试仍失败） | **否**（可配置最多 1 次同 seed 补跑） | **否** | **是**（计入 `infra_retry_cost`） | `infra_error_rate` |
 | `simulator_fault`（User Simulator 违背剧本或泄密） | **否**（不计为 Agent 能力失败） | **否** | **是** | `simulator_fault_rate` |
 
-- **有效样本覆盖率与不可计算状态**：对每个 $k \in \{1..N\}$，仅在有效运行数 $n_i \ge k$ 的任务子集 $\mathcal{T}_k = \{i \in \mathcal{T} : n_i \ge k\}$ 上计算 $\text{pass}@k$ 与 $\text{pass}\text{\textasciicircum}k$，同时必须输出 `task_coverage_k = |\mathcal{T}_k| / |\mathcal{T}|`；若某任务 $n_i < k$，该任务的单题值标记 `None`（`"insufficient_trials"`），若 $\mathcal{T}_k = \varnothing$ 则总体标记为 `None`（绝不伪造 0）。
+- **双集合统计口径（修复动态剔除任务导致 `pass^k` 虚假上升）**：
+  - **`available_case`**：在有效运行数 $n_i \ge k$ 的子集 $\mathcal{T}_k$ 上计算描述性统计，必须附带输出 `task_coverage_k = |\mathcal{T}_k| / |\mathcal{T}|`（不保证随 $k$ 严格单调）；
+  - **`fixed_cohort`（版本对比、帕累托前沿与 CI 门禁默认口径）**：固定基线与候选共同且全部满足 $n_i \ge k$ 的任务集合 $\mathcal{T}_{\text{fixed}}$ 计算 `pass@k` 与 `pass^k`（保证单调性）；若覆盖率低于 `--min-coverage`（默认 `0.90`）则阻断门禁并报 `insufficient_coverage`。
 
 1. **能力上限无偏估计量 `pass@k`**（基于 Layer 1+2 逐次布尔裁决，禁止代入 RG 总体概率）：
    $$\widehat{\text{pass}@k}_i = \begin{cases} 1.0, & n_i - c_i < k \\ 1 - \dfrac{\binom{n_i - c_i}{k}}{\binom{n_i}{k}}, & n_i - c_i \ge k \end{cases}, \qquad \text{pass}@k = \frac{1}{|\mathcal{T}_k|}\sum_{i \in \mathcal{T}_k} \widehat{\text{pass}@k}_i$$
@@ -594,7 +711,7 @@ class MilestoneDAG(BaseModel):
      - `INV_REASONING_ACTION_MISMATCH`：守卫 `step_k.reasoning_summary is not None`；检测推理摘要明确判定“不满足退改条件/需先询问用户确认”但同轮 `tool_calls` 却直接发起了冲突的写操作（或反之）；
      - `INV_STEP_REPETITION_LOOP`：守卫 `k >= 2`；检测连续 $\ge 3$ 次相同 `(tool_name, canonical_arguments)` 死循环调用，或报错后零参数修正重复撞墙；
      - `INV_PREMATURE_UNVERIFIED_TERMINATION`：守卫为终态助手回复步；检测任务要求状态变更（`requires_mutating_write=True` 或参考终态哈希不同于初态）但 `terminal_state_hash == initial_state_hash` 即口头宣称“已办妥”；
-     - `INV_SIMULATOR_OR_SYSTEM_FAILURE`：守卫 `step_k.actor in {"user_simulator", "tool_env"}`；捕获 User Simulator 违背剧本泄露隐藏指令，或未恢复的外部环境/网关异常；
+     - `INV_SIMULATOR_OR_SYSTEM_FAILURE`：守卫 `step_k.actor_type in {"user_simulator", "tool_env"}`；捕获 User Simulator 违背剧本泄露隐藏指令，或未恢复的外部环境/网关异常；
      - `INV_BUDGET_EXHAUSTED`：守卫 `status == "max_steps_exceeded"`；步数耗尽终态症状。
 
    每条轨迹执行 Stage 1 后生成结构化可审计验证日志 $V = [\texttt{ValidationLogEntry}(k, \text{constraint\_id}, \text{guard\_matched}, \text{violated}, \text{recovered\_at\_step}, \text{evidence})]$。
@@ -662,7 +779,7 @@ class MilestoneDAG(BaseModel):
 
 | 子命令 | 签名与核心参数 | 输入 / 输出契约 |
 |---|---|---|
-| `agenteval run` | `agenteval run --benchmark {tau2,who_and_when,custom} [--input <otel_or_messages.jsonl>] [--domain retail,airline,telecom] [--harness configs/harnesses/full.yaml] --adapter {harness,callable,langgraph,openai_agents,stdio,http,passive_otel,passive_messages} --model <name> [--trials 5] [--concurrency 4] [--seed 42] [--fault-rate 0.0] [--no-cache] --out <dir_or_bundle>` | 在线运行或离线导入（`--input`），按 `ExperimentSpec` 生成不可变 `EvalBundle`（`TrajectoryIR v1.1.0` + `TraceCapabilities`）与独立派生结果 |
+| `agenteval run` | `agenteval run --benchmark {tau2,who_and_when,custom} [--input <otel_or_messages.jsonl>] [--cassette <dir_or_file>] [--offline] [--domain retail,airline,telecom] [--harness configs/harnesses/full.yaml] --adapter {harness,callable,langgraph,openai_agents,stdio,http,passive_otel,passive_messages} --model <name> [--trials 5] [--concurrency 4] [--seed 42] [--fault-rate 0.0] [--no-cache] --out <dir_or_bundle>` | 传入 `--cassette --offline` 时强制从录制响应源运行且禁止任何真实网络调用，请求不匹配直接以退出码 `1` 返回 `cassette_mismatch` |
 | `agenteval diff` | `agenteval diff <base_bundle> <cand_bundle> [--mode {model-compare,adapter-compare,harness-ablation}] [--k 3] [--max-regression-pp 5.0] [--format {table,json,markdown}] [--fail-on-regression]` | 按任务对齐双版本轨迹，对比 `pass@1`、`pass^k`、`progress_score`、`raw_cps`/`calibrated_est_cps`、`prefix_cache_hit_rate` 及新增失败的 `First Faulty Step`；回归超 `--max-regression-pp` 且开启 `--fail-on-regression` 返回退出码 `1` |
 | `agenteval replay` | `agenteval replay <bundle_path> [--trace-id <id>] --from-step <k> [--mode {exact_replay,stateful_resume,counterfactual_replay}] [--override-system-prompt <text_or_file>] [--inject-hint <text>] [--patch-memory <json>] [--override-context-policy <name>] [--trials 1] [--out <replay_bundle>]` | `--trace-id` 在单轨迹 Bundle 中可省略，`--out` 默认派生至同目录；按选定重放模式从 `StepCheckpoint_{k-1}` 恢复并报告对照 vs 干预真实结果 |
 | `agenteval calibrate` | `agenteval calibrate --dataset <cal_bundle_or_annotations> [--eval-bundle <target_bundle>] [--bootstrap-samples 2000] [--out calibration_report.json]` | 对比 Raw Judge 与 Hybrid Judge 混淆矩阵、Precision、$\widehat{TPR}$、$\widehat{FPR}$、Youden's $J$、`valid_bootstrap_ratio` 与 Rogan-Gladen 去偏总体通过率 |
@@ -819,14 +936,14 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 - [ ] **数据集版本锁定**：`tau2-bench` 与 `ag2ai/Agents_Failure_Attribution` 上游 Commit SHA；
 - [ ] **模型与提示词版本**：探测在线可用的 2~3 个不同档位模型 ID（默认候选：`google/gemini-3.8-flash`、`deepseek/deepseek-v4-flash`、`gpt-6-luna`），并锁定 Agent / User Simulator / Judge 的 Prompt 版本哈希；
 - [ ] **人工校准集与留出集**：样本量、正负样本比例、诱饵假阳性样本构造规则，以及独立于评测集的留出切分；
-- [ ] **配对比较与显著性**：Raw Judge vs Hybrid Judge 在同一校准/留出样本上执行配对 McNemar 检验与联合 Bootstrap 区间；
-- [ ] **逐组件 Harness 消融矩阵**：固定同一模型，依次单变量叠加（`baseline_sliding` → `+static_prefix` → `+entity_compaction+offload` → `+L1_working_memory` → `+risk_and_idempotency_gate`），清晰隔离各组件独立贡献；
+- [ ] **配对比较与显著性**：Accuracy 差异使用配对 **McNemar 检验**；Precision 差异使用**配对 Bootstrap** 直接计算 $\Delta\text{Precision}$ 的 95% CI，同时报告 Recall、FPR 与预测为正样本数（避免通过大幅压缩正例预测换取虚高精确率）；
+- [ ] **真单变量 Harness 消融矩阵**：固定同一模型，拆分为独立单变量对照（`baseline_sliding` → `+static_prefix` → `+entity_compaction` → `+artifact_offload` → `+L1_working_memory` → `+risk_gate` → `+idempotency_guard` → `full_harness` 组合）；
 - [ ] **总预算上限与缺失处理**：明确 Agent / Simulator / Judge / Counterfactual Replay 分项与总美元上限，以及 `infra_error` / `simulator_fault` / 缺失观测的处理规则。
 
 > **验收口径区分**：Phase 4 中诸如“Hybrid Precision ≥ 90%”“干预后成功率提升”属于**实证研究目标**，工程验收要求方法正确、实验完整、证据可复查，并允许真实结果如实呈现改善、无变化或恶化。
 
 ## 11. 设计状态
 
-- **状态**：`revised_phase_0.5`（已关闭全部 P0/P1 与 C-01~C-09 审核问题，等待用户批准后启动 Phase 1A）
+- **状态**：`frozen_phase_0.6`（`TrajectoryIR v1.2.0` 契约、数据所有权与 OTel 映射已冻结，P0-01~P0-03 已关闭，待用户批准启动 **Phase 1A**）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
 - **日期**：2026-12-18

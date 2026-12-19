@@ -6,7 +6,7 @@
 
 ## 1. 需求与范围核查
 
-- [x] 每个 `proposal.md` 目标（`G-1` ~ `G-8`）均在 `design.md` 中有明确模块/公式/Schema 设计，并在 `tasks.md`（`T-001` ~ `T-016`）中有独立验收项
+- [x] 每个 `proposal.md` 目标（`G-1` ~ `G-8`）均在 `design.md` 中有明确模块/公式/Schema 设计，并在 `tasks.md`（`T-001` ~ `T-020`，含 `T-003B`、`T-003C`）中有独立验收项
 - [x] 非目标（多租户 SaaS、通用编排框架替代、RLHF 训练器、污染同级项目目录）未被隐式引入
 - [x] 待用户确认的开放问题与阶段审批点已在 `proposal.md` §7/§9 记录
 
@@ -14,8 +14,9 @@
 
 - [x] Phase 0：`ruff check .` 与 `ruff format --check .` 静态检查通过
 - [x] Phase 0：`pyproject.toml` 可编辑安装、`agenteval --version` 与 `pytest` 冒烟单测（含密钥脱敏与 `.gitignore` 护栏断言）通过
-- [x] Phase 0.5：Draft 2020-12 `TrajectoryIR v1.1.0` Schema 契约测试（被动轨迹可空字段、`Orchestrator`/`WebSurfer` `actor_id`、`TraceCapabilities` 条件约束）通过
-- [ ] Phase 1A：`TrajectoryIR v1.1.0`、派生结果 Schema、`EvalBundle`、`CassetteStore`、OTel 双向桥与 `tests/test_security.py` 通过
+- [x] Phase 0.5：初版 `TrajectoryIR v1.1.0` 解耦与阶段重拆分（Commit `ffda37e`）
+- [x] Phase 0.6：Draft 2020-12 `TrajectoryIR v1.2.0` Schema 契约测试（覆盖全部 P0-01 反例、纯原始事实与派生结果解耦、OTel 官方属性映射）通过
+- [ ] Phase 1A：`TrajectoryIR v1.2.0`、派生结果 Schema、`EvalBundle`、`CassetteStore`、OTel 双向桥与 `tests/test_security.py` 通过
 - [ ] Phase 1B：`retail` 单域纵向切片（执行 → 记录 → `get_data_hash` + 行级 Diff）与 `Before/AfterToolCall` 同种子故障复现通过
 - [ ] Phase 1C：`ContextManager`、`MemoryManager`（`clean_room`）、五段式 `ToolRegistry`（幂等状态机）与 `HarnessRuntime`（并发预算预留/结算、完整 `StepCheckpoint`、`exact_replay`）独立单测通过
 - [ ] Phase 2A：独立 `TrajectoryMatchEvaluator` 与修复三大反例后的 `MilestoneDAGEvaluator`、三层混合裁决（分离逐次判分与 RG 总体去偏 + 退化重采样保护）、`pass@k`/`pass^k` 分母覆盖率与双账单互斥 FinOps 单测通过
@@ -25,9 +26,9 @@
 ## 3. 真实网关与公开集实证评估（Phase 4 专项记录，与确定性单测严格分离）
 
 - [ ] `sierra-research/tau2-bench`（`retail`, `airline`, `telecom`）2~3 个真实模型 $N=5$ 轮无缓存稳定性（`pass^k`）、校准后通过率与 `Cost-per-Success` 摊销成本实测完成（`model-compare`）
-- [ ] 锁死同一真实模型执行 `baseline_sliding.yaml` vs `full_entity_compact.yaml` 的 `harness-ablation` 控制变量消融实测完成（量化 $\Delta\text{pass}\text{\textasciicircum}k$、$\Delta\text{Cost-per-Success}$、$\Delta\text{prefix\_cache\_hit\_rate}$ 与 $\Delta\text{MAST 1.4}$）
-- [ ] 校准集上单一 Raw LLM Judge vs 三层 Hybrid Judge 精确率（Precision）、$\widehat{TPR}$、$\widehat{FPR}$ 与 Rogan-Gladen 去偏区间实测对比完成
-- [ ] ICML `Who&When`（`ag2ai/Agents_Failure_Attribution`：`Algorithm-Generated` 126 条与 `Hand-Crafted` 58 条双子集）上 `Who` 主体准确率、`Step@1`、`Step@3`、`Step±1` 与 `AgentRx`/`MAST` 根因分类实测完成，并附 `tau2-bench` 失败轨迹单步反事实翻绿实证
+- [ ] 锁死同一真实模型执行**单变量逐步叠加消融**（`baseline_sliding` → `+static_prefix` → `+entity_compaction` → `+artifact_offload` → `+L1_working_memory` → `+risk_gate` → `+idempotency_guard` → `full_harness`）
+- [ ] 校准集上单一 Raw LLM Judge vs 三层 Hybrid Judge：Accuracy 配对 **McNemar** 检验、Precision **配对 Bootstrap $\Delta\text{Precision}$** 95% CI，以及 Recall / FPR / 预测正例数
+- [ ] ICML `Who&When`（`ag2ai/Agents_Failure_Attribution`：`Algorithm-Generated` 126 条与 `Hand-Crafted` 58 条双子集）上 `Who` 主体准确率、`Step@1`、`Step@3`、`Step±1` 与 `AgentRx`/`MAST` 根因分类实测完成，并附 `tau2-bench` 失败轨迹成对 `counterfactual_replay`（Control vs Treatment，如实记录改善/无变化/恶化）实证
 - [ ] Playwright 无头浏览器加载 `docs/report.html` 零控制台错误并产出四大核心交互视图真实高清截图
 
 ## 4. 运行安全与密钥红线
@@ -39,7 +40,7 @@
 
 ## 5. 文档一致性与交接台账
 
-- [x] `proposal.md`、`design.md`、`tasks.md`、`acceptance.md` 互相一致，无冲突定义（已关闭 C-01~C-09，其中 C-01/C-05/C-07 已由 `tests/test_schema_contract.py` 自动化锁定）
+- [ ] `proposal.md`、`design.md`、`tasks.md`、`acceptance.md` 互相一致，无冲突定义（待 Phase 0.6 复核确认）
 - [x] 重要架构取舍（Milestone DAG vs 序列匹配、三层校准裁判、零 Node 依赖预编译单文件报告、`pass@k` vs `pass^k`）已在 `design.md` §8 记录
 - [x] `tasks.md` 状态与实际代码及测试证据完全同步
 - [x] 新会话仅阅读 `docs/specs/agent-eval-workbench/` 四份文件即可无损接续开发
@@ -56,3 +57,4 @@
 | 2026-12-18 22:34 | Phase 0 / `T-002` 规范深化 | 融合 7 大开源参考库完善 `proposal.md`, `design.md`, `tasks.md`, `acceptance.md`, `README.md` 并重跑 `pytest` | 成功：四份规范与 README 一致性及全仓零密钥扫描通过 | `docs/specs/agent-eval-workbench/`, `README.md` |
 | 2026-12-18 22:48 | Phase 0 / `/grill-me` Harness 决策落盘 | 将双核 `AgentHarness` 控制面（Context/Memory/Tools/Runtime/`HarnessSpec`）回写全部 SDD 规范并重跑 `pytest` | 成功：规范上下游一致，全仓零密钥扫描通过 | `docs/specs/agent-eval-workbench/`, `README.md` |
 | 2026-12-19 | Phase 0.5 / `T-003B` | `ruff check .` & `ruff format --check .` & `pytest -q` | 成功：`ruff` 0 告警、6 files formatted、`pytest` **14 passed in 1.02s**（含 Draft 2020-12 Schema 与能力门控反例测试、C-01/C-05/C-07 自动化一致性校验及全仓零密钥扫描） | `tests/test_schema_contract.py` |
+| 2026-12-19 | Phase 0.6 / `T-003C` | `ruff check .` & `ruff format --check .` & `pytest -q` | 成功：`ruff` 0 告警、6 files formatted、`pytest` **18 passed in 1.19s**（验证 `TrajectoryIR v1.2.0` P0-01 全部 Schema 反例、P0-02 派生字段剥离、P0-03 OTel 官方属性名、`T-004` 结构化所有权及零密钥扫描） | `tests/test_schema_contract.py`, `pyproject.toml` |

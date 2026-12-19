@@ -36,22 +36,19 @@
 
 ## Phase 0.5 — 审核问题关闭：解耦协议、数学口径、重放语义与任务重拆分（当前阶段）
 
-### T-003B — 关闭全部 P0/P1 与 C-01~C-09 审核问题并建立 Schema 契约自动化测试
+### T-003B — 第一轮审核修订：解耦模型与任务重拆分
 
 - 状态：`done`
-- 目标：依据审核结论升级 `TrajectoryIR v1.1.0`（`TraceCapabilities`、可空字段、`actor_id`/`actor_type`/`source_step_index`、完整熔断枚举）、解耦派生结果模型、分离 RG 总体校准与逐次 `pass^k` 判分、修复 DAG 三大反例、补全 `StepCheckpoint` 与三模式重放、明确 CI 真实退化门禁流程、统一 C-01~C-09 冲突并落地 Draft 2020-12 Schema 自动化契约测试。
-- 前置依赖：`T-003`
-- 涉及文件：
-  - `docs/specs/agent-eval-workbench/{proposal,design,tasks,acceptance}.md`
-  - `README.md`
-  - `tests/test_schema_contract.py`
-- 验收命令/步骤：
-  ```bash
-  /root/anaconda3/envs/agent-learning/bin/python -m ruff check .
-  /root/anaconda3/envs/agent-learning/bin/python -m pytest -q
-  ```
-- 预期证据：从 `design.md` 提取的 Draft 2020-12 Schema 合法且通过被动轨迹（含 `Orchestrator`/`WebSurfer` 与 `null` 缺失字段）及能力门控反例校验。
-- 实际证据：`ruff check`（`All checks passed!`）、`ruff format --check`（`6 files already formatted`）、`pytest -q`（`14 passed in 1.02s`，含 Draft 2020-12 Schema 合法性、被动 `Who&When` 轨迹无假值通过、能力门控反例拒绝、4 类熔断状态枚举及 C-01/C-05/C-07 一致性断言）。
+- 实际证据：Commit `ffda37e`（`pytest` 14 passed）；第二轮审核发现 `TrajectoryIR` 能力声明与 OTel 属性仍需收紧，已转入 `T-003C` 关闭。
+
+### T-003C — Phase 0.6 协议冻结：修复 P0-01~P0-03 契约缺陷、P1 边界与文档同步
+
+- 状态：`done`
+- 目标：升级 `TrajectoryIR v1.2.0`（修复 `if/then` 缺失 `required`/空哈希/全 `null` 成本/`supports_replay` 依赖/`checkpoint_ref` 完整性），彻底移除 IR 中的派生字段，修正 OTel 官方属性名与完整 `ExecutionSpec` 指纹，补充 `BenchmarkRewardPolicy`、`fixed_cohort`、`commit_unknown`、`cassette_mismatch` 与真单变量消融规范，并同步全部文档引用与 `jsonschema` 开发依赖。
+- 前置依赖：`T-003B`
+- 涉及文件：`pyproject.toml`, `README.md`, `docs/specs/agent-eval-workbench/{proposal,design,tasks,acceptance}.md`, `tests/test_schema_contract.py`
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 实际证据：`ruff check`（`All checks passed!`）、`ruff format --check`（`6 files already formatted`）、`pytest -q`（**`18 passed in 1.19s`**，覆盖 P0-01 全部 Schema 反例、P0-02 移除 IR 派生字段、P0-03 OTel 官方字段名、结构化 `T-004` 归属检查及全仓零密钥扫描）。
 
 ---
 
@@ -69,7 +66,7 @@
   - `tests/test_trajectory_ir.py`
   - `tests/test_security.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_trajectory_ir.py tests/test_security.py -q`
-- 预期证据：主动/被动轨迹均通过校验，OTel JSONL 往返保留 `null` 与 `actor_id`，`CassetteStore` 内容寻址可离线读取，独立安全测试套件通过。
+- 预期证据：主动/被动轨迹（含官方 OTel `gen_ai.usage.cache_read.input_tokens` 与 `gen_ai.usage.reasoning.output_tokens`）均通过校验，同一轨迹支持挂载多次独立 Judge/重定价派生结果，`CassetteStore` 内容寻址可离线读取，独立安全测试套件通过。
 
 ---
 
@@ -184,6 +181,7 @@
 - 前置依赖：`T-009`
 - 涉及文件：`src/agent_eval_workbench/datasets/tau2.py`, `src/agent_eval_workbench/adapters/{base,reference,callable_adapter,langgraph_adapter,openai_agents_adapter,subprocess_adapter}.py`, `tests/test_adapters.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_adapters.py -q`
+- 预期证据：三域 `reward_basis` 调度与全部外部适配器端到端交互通过且子进程剥离环境密钥。
 
 ### T-016 — 构建 Vue 3 + TypeScript 零 Node 依赖单文件报告引擎（`ui/`）与反 AI Slop 门禁
 
@@ -191,6 +189,7 @@
 - 前置依赖：`T-011`, `T-012`, `T-013`
 - 涉及文件：`ui/**`, `src/agent_eval_workbench/_web_assets/report_template.html`, `src/agent_eval_workbench/bundle/exporter.py`, `tests/test_ui_bundle.py`
 - 验收命令：`pnpm --dir ui run build && /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_ui_bundle.py -q`
+- 预期证据：零外部 CDN 请求、四大交互视图数据挂载完整、反 AI Slop CSS 与无障碍断言全部通过。
 
 ### T-017 — 实现 7 大 Rich CLI 子命令、FastAPI 本地校准服务与 `pytest --agent-eval` / `--agent-eval-live`
 
@@ -198,6 +197,7 @@
 - 前置依赖：`T-014`, `T-015`, `T-016`
 - 涉及文件：`src/agent_eval_workbench/{cli,pytest_plugin}.py`, `src/agent_eval_workbench/server/app.py`, `tests/test_cli_and_pytest_plugin.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_cli_and_pytest_plugin.py -q`
+- 预期证据：7 大子命令退出码契约（含 `--cassette --offline` 与 `cassette_mismatch`）、人工覆写回流与 `pytest` 离线/在线开关全部通过。
 
 ### T-018 — 配置 GitHub Actions CI 真实回归门禁（含故意退化候选退出码 `1` 测试）
 
@@ -205,13 +205,13 @@
 - 前置依赖：`T-017`
 - 涉及文件：`.github/workflows/ci.yml`, `examples/ci_baseline.eval.json`, `examples/ci_regression_cassette/`, `tests/test_ci_workflow.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
-- 预期证据：正常候选通过（`0`），故意退化候选与 Cassette 不匹配均被拦截（`1`）。
+- 预期证据：正常候选通过（`0`），故意退化候选、`cassette_mismatch` 与覆盖率不足均被拦截（`1`），离线环境零真实外网调用。
 
 ---
 
 ## Phase 4 — 冻结实验协议下的真实网关评测、消融与文档交付
 
-### T-019 — 冻结实验协议并实跑真实网关评测（多模型对比、逐组件 Harness 消融、校准与 `Who&When`）
+### T-019 — 冻结实验协议并实跑真实网关评测（多模型对比、真单变量 Harness 消融、校准与 `Who&When`）
 
 - 状态：`pending`
 - 前置依赖：`T-018`
@@ -219,9 +219,9 @@
 - 验收命令：
   ```bash
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_security.py -q
-  /root/anaconda3/envs/agent-learning/bin/python -c "from pathlib import Path; assert Path('examples/benchmarks/phase4_manifest.json').is_file()"
+  /root/anaconda3/envs/agent-learning/bin/python -c "import json; from pathlib import Path; m=json.loads(Path('examples/benchmarks/phase4_manifest.json').read_text()); assert m['execution_fingerprint'] and len(m['models'])>=2 and m['task_coverage']>=0.9 and m['redacted'] is True"
   ```
-- 预期证据：完整留存实验协议哈希、原始脱敏 Bundle、多模型/逐组件消融结果、校准混淆矩阵、`Who&When` 双子集结果及成对反事实重放日志（允许并如实记录未达研究预期项），零密钥泄露。
+- 预期证据：完整留存实验协议哈希、原始脱敏 Bundle、多模型/单变量消融结果、配对 Bootstrap `ΔPrecision` 与 McNemar 校准报告、`Who&When` 双子集结果及成对反事实重放日志（允许如实呈现未达研究预期项），零密钥泄露。
 
 ### T-020 — 生成 `docs/report.html`、Playwright 四视图高清截图与最终文档体系
 
@@ -234,9 +234,9 @@
 
 ## 进度摘要
 
-- 已完成：4（`T-001` ~ `T-003`, `T-003B` — Phase 0 与 Phase 0.5 全部完成）
+- 已完成：5（`T-001` ~ `T-003`, `T-003B`, `T-003C` — Phase 0 / 0.5 / 0.6 全部完成）
 - 进行中：0
 - 阻塞：0
 - 待执行：17（`T-004` ~ `T-020`，按 `1A -> 1B -> 1C -> 2A -> 2B -> 3 -> 4` 纵向切片拆分）
-- 下一步：等待用户审批 Phase 0.5 修订结果，获批后立即启动 Phase 1A（`T-004`）。
+- 下一步：等待用户确认 Phase 0.6 协议冻结后启动 **Phase 1A（`T-004`）**。
 - 最后更新：2026-12-19

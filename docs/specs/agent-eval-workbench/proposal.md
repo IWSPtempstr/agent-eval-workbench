@@ -73,7 +73,7 @@
   - `ui/`：独立 Vue 3 + TypeScript + Vite 单文件报告与校准查看器前端工程（构建产物内嵌至 `src/agent_eval_workbench/_web_assets/`）。
   - `scripts/`：幂等公开数据集下载与校验脚本、真实评测批跑与 Playwright 截图辅助脚本。
 - **API / 协议**：
-  - `Trajectory IR v1.1.0` JSON Schema（含 `TraceCapabilities`、可空未知字段、`actor_id`/`actor_type`/`source_step_index`）与独立派生结果模型（`EvaluationResult` / `AttributionResult` / `CostResult` / `CalibrationResult` / `MetricsResult` / `ReplayRun`）；
+  - `Trajectory IR v1.2.0` JSON Schema（含严格 `TraceCapabilities` 条件约束、可空未知字段、`actor_id`/`actor_type`/`source_step_index`）与独立派生结果模型（`EvaluationResult` / `AttributionResult` / `CostResult` / `CalibrationResult` / `MetricsResult` / `ReplayRun`）；
   - 跨语言子进程 Agent `stdio`（NDJSON 请求/响应）与 `HTTP`（**`POST /v1/agent/step`**）接入协议；
   - CLI `agenteval {run,diff,replay,calibrate,bundle,view,gate}` 命令行参数与退出码契约（含 `pytest --agent-eval` 零 Token 离线门禁与 `--agent-eval-live` 在线开关）；
   - `agenteval view` 本地 REST API（`GET /api/runs`、`GET /api/runs/{id}`、`POST /api/annotations`）。
@@ -121,12 +121,12 @@
 
 每条标准均须通过自动化测试、CLI 命令或可复查产物验证：
 
-- [ ] **SC-1（协议、能力声明与双接入）**：Given 任意 Active Agent（Harness / Reference / Callable / LangGraph / OpenAI Agents / `stdio` 或 `HTTP /v1/agent/step` 子进程）或外部 OTel / Messages JSONL 轨迹（含 `Who&When` 多智能体身份如 `Orchestrator` / `WebSurfer`），When 运行 `agenteval run`（含 `--input` 离线导入）并执行 OTel 双向转换，Then 产出的 `EvalBundle` 100% 通过 `TrajectoryIR v1.1.0` Draft 2020-12 Schema 校验，未知字段保留 `null` 且 `TraceCapabilities` 如实声明能力。
+- [ ] **SC-1（协议、能力声明与双接入）**：Given 任意 Active Agent 或外部 OTel（含官方字段 `gen_ai.usage.cache_read.input_tokens` / `gen_ai.usage.reasoning.output_tokens`）/ Messages JSONL 轨迹，When 运行 `agenteval run`（含 `--input` 离线导入）并执行 OTel 双向转换，Then 产出的 `EvalBundle` 100% 通过 `TrajectoryIR v1.2.0` Draft 2020-12 Schema 校验，且禁止能力字段伪造缺失。
   - 验收命令：`pytest tests/test_trajectory_ir.py tests/test_adapters.py -q`
-  - 预期证据：Draft 2020-12 校验、缺失字段不造假、能力门控 `not_applicable` 与跨进程适配器单测全部通过。
-- [ ] **SC-2（双核 Harness 治理、双层沙箱与三种重放模式）**：Given `tau2-bench`（以 `retail` 首个纵向切片起步，后续扩展 `airline`/`telecom`）任务、`HarnessSpec` 配置与确定性故障种子，When 执行 `exact_replay`、`stateful_resume` 与成对 `counterfactual_replay`（Control vs Treatment），Then 静态前缀字节级稳定、`clean_room` 零跨 Trial 记忆写入、五段式工具中间件精确拦截越权/畸形调用、`exact_replay` 逐步一致、真实 `counterfactual_replay` 如实报告对照组与干预组成功率差异（允许改善/无变化/恶化；确定性翻绿用例作为功能单测验证）。
-  - 验收命令：`pytest tests/test_harness_control_plane.py tests/test_sandbox_and_replay.py -q`
-  - 预期证据：Harness 组件独立测试、完整 `StepCheckpoint` 恢复测试与三模式重放测试全部通过。
+  - 预期证据：六类能力声明反例拒绝、官方 OTel 属性映射与跨进程适配器单测全部通过。
+- [ ] **SC-2（双核 Harness 治理、双层沙箱与三种重放模式）**：Given `tau2-bench`（以 `retail` 首个纵向切片起步，按任务 `reward_basis` 调度评分）任务、`HarnessSpec` 配置与确定性故障种子，When 执行 `exact_replay`、`stateful_resume` 与成对 `counterfactual_replay`，Then 静态前缀字节级稳定、`clean_room` 零跨 Trial 记忆写入、五段式工具中间件（含 `commit_unknown` 并发幂等状态机）精确拦截越权/畸形调用。
+  - 验收命令：`pytest tests/test_harness_context.py tests/test_harness_memory.py tests/test_harness_tools.py tests/test_harness_runtime_and_replay.py tests/test_counterfactual_replay.py -q`
+  - 预期证据：拆分后的 Harness 组件独立测试、完整 `StepCheckpoint` 恢复测试与三模式重放测试全部通过。
 - [ ] **SC-3（Milestone DAG 与三层校准裁判）**：Given 包含合法换序、同一步并发倒置、重复调用、空 `subset` 白名单、`agentevals` 四模式差分样例与“未写库”诱饵轨迹，When 执行独立 `TrajectoryMatchEvaluator`、偏序 `MilestoneDAGEvaluator` 与 `agenteval calibrate`，Then 修复全部三个数学反例、Layer 1 `get_data_hash` + 行级 Diff 100% 拦截未写库假阳性、Layer 3 与逐次判分严格解耦且正确处理退化重采样（`valid_bootstrap_ratio < 0.90` 时拒绝误导 CI）。*注：“Hybrid Precision 显著高于 Raw 且目标 ≥90%”列为 Phase 4 实证研究目标。*
   - 验收命令：`pytest tests/test_milestone_dag.py tests/test_judge_calibration.py -q`
   - 预期证据：反例单测、差分兼容测试、退化 Bootstrap 保护与合成蒙特卡洛覆盖率测试通过。
@@ -142,7 +142,7 @@
 
 ## 9. 决策状态
 
-- **状态**：`revised_phase_0.5`（已响应审核意见关闭全部 P0/P1 与 C-01~C-09，待用户审阅批准后进入 **Phase 1A**）
+- **状态**：`frozen_phase_0.6`（`TrajectoryIR v1.2.0` 契约、数据所有权与 OTel 官方字段映射已冻结，P0-01~P0-03 已关闭，待用户批准启动 **Phase 1A**）
 - **需用户审阅确认的关键决策**：
   1. 是否批准 `TrajectoryIR v1.1.0`（含 `TraceCapabilities`、可空字段、`actor_id`）及“原始事实 vs 派生对象解耦”数据模型？
   2. 是否批准新的纵向切片推进顺序（`Phase 1A -> 1B (retail) -> 1C -> 2A -> 2B -> 3 -> 4`）？

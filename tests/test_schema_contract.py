@@ -1,4 +1,4 @@
-"""Contract tests validating the TrajectoryIR v1.1.0 JSON Schema embedded in design.md."""
+"""Contract tests validating the TrajectoryIR v1.2.0 JSON Schema and Phase 0.6 invariants."""
 
 from __future__ import annotations
 
@@ -27,18 +27,9 @@ def _load_trajectory_ir_schema() -> dict[str, Any]:
     return schema
 
 
-def test_trajectory_ir_schema_is_valid_draft_2020_12() -> None:
-    schema = _load_trajectory_ir_schema()
-    jsonschema.Draft202012Validator.check_schema(schema)
-    assert schema["properties"]["schema_version"]["const"] == "1.1.0"
-
-
-def test_passive_who_and_when_trajectory_passes_without_fake_defaults() -> None:
-    schema = _load_trajectory_ir_schema()
-    validator = jsonschema.Draft202012Validator(schema)
-
-    passive_trace = {
-        "schema_version": "1.1.0",
+def _base_passive_trace() -> dict[str, Any]:
+    return {
+        "schema_version": "1.2.0",
         "trace_id": "0" * 32,
         "task_id": "ww-hc-001",
         "benchmark": "who-and-when",
@@ -78,61 +69,13 @@ def test_passive_who_and_when_trajectory_passes_without_fake_defaults() -> None:
                 "content": "Retrieved partial snippet.",
             },
         ],
-        "initial_state_hash": None,
-        "terminal_state_hash": None,
-        "terminal_state_diff": None,
-        "token_ledgers": None,
-        "cost_ledgers": None,
         "status": "completed",
     }
-    validator.validate(passive_trace)
 
 
-def test_capability_claims_reject_missing_backing_fields() -> None:
-    schema = _load_trajectory_ir_schema()
-    validator = jsonschema.Draft202012Validator(schema)
-
-    bad_trace = {
-        "schema_version": "1.1.0",
-        "trace_id": "a" * 32,
-        "task_id": "retail-001",
-        "benchmark": "tau2-bench",
-        "domain": "retail",
-        "trial_index": 0,
-        "seed": 42,
-        "capabilities": {
-            "has_environment_state": True,
-            "has_step_checkpoints": True,
-            "has_token_usage": True,
-            "has_cost_ledger": True,
-            "supports_replay": True,
-            "supports_actor_attribution": True,
-        },
-        "agent_meta": {
-            "adapter_type": "harness",
-            "agent_id": "reference-harness",
-            "model_name": "mock-model",
-        },
-        "steps": [],
-        "initial_state_hash": None,
-        "terminal_state_hash": None,
-        "cost_ledgers": None,
-        "status": "completed",
-    }
-    errors = list(validator.iter_errors(bad_trace))
-    assert len(errors) >= 3
-
-
-@pytest.mark.parametrize(
-    "status",
-    ["max_steps_exceeded", "wall_time_exceeded", "cost_budget_exceeded", "loop_stall_halted"],
-)
-def test_active_trajectory_supports_all_circuit_breaker_statuses(status: str) -> None:
-    schema = _load_trajectory_ir_schema()
-    validator = jsonschema.Draft202012Validator(schema)
-
-    active_trace = {
-        "schema_version": "1.1.0",
+def _base_active_trace(status: str = "completed") -> dict[str, Any]:
+    return {
+        "schema_version": "1.2.0",
         "trace_id": "b" * 32,
         "task_id": "retail-002",
         "benchmark": "tau2-bench",
@@ -161,6 +104,7 @@ def test_active_trajectory_supports_all_circuit_breaker_statuses(status: str) ->
                 "actor_type": "agent",
                 "actor_id": "agent_main",
                 "role": "assistant",
+                "checkpoint_ref": "ckpt://retail-002/0",
                 "tool_calls": [
                     {
                         "call_id": "call_1",
@@ -171,24 +115,35 @@ def test_active_trajectory_supports_all_circuit_breaker_statuses(status: str) ->
                         "idempotency_key": None,
                     }
                 ],
+                "tool_outputs": [
+                    {
+                        "call_id": "call_1",
+                        "event_order": 1,
+                        "tool_name": "get_order_details",
+                        "status": "ok",
+                        "commit_status": "not_mutating",
+                        "output": {"status": "delivered"},
+                    }
+                ],
                 "tokens": {
                     "input_tokens": 120,
                     "output_tokens": 45,
                     "cached_input_tokens": 60,
                     "reasoning_tokens": 10,
+                    "cached_included_in_input": True,
                     "reasoning_included_in_output": True,
                 },
             }
         ],
         "initial_state_hash": "d" * 64,
         "terminal_state_hash": "e" * 64,
-        "terminal_state_diff": {"missing_mutations": []},
-        "token_ledgers": {
+        "usage_ledgers": {
             "agent": {
                 "input_tokens": 120,
                 "output_tokens": 45,
                 "cached_input_tokens": 60,
                 "reasoning_tokens": 10,
+                "cached_included_in_input": True,
                 "reasoning_included_in_output": True,
             },
             "simulator": {
@@ -196,35 +151,103 @@ def test_active_trajectory_supports_all_circuit_breaker_statuses(status: str) ->
                 "output_tokens": 0,
                 "cached_input_tokens": 0,
                 "reasoning_tokens": 0,
-                "reasoning_included_in_output": False,
-            },
-            "judge": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "cached_input_tokens": 0,
-                "reasoning_tokens": 0,
-                "reasoning_included_in_output": False,
+                "cached_included_in_input": True,
+                "reasoning_included_in_output": True,
             },
         },
-        "cost_ledgers": {
+        "runtime_cost_snapshot": {
             "pricing_version": "v1",
             "currency": "USD",
-            "agent_cost": 0.001,
-            "simulator_cost": 0.0,
-            "judge_cost": 0.0,
-            "infra_retry_cost": 0.0,
+            "agent_cost_usd": 0.001,
+            "simulator_cost_usd": 0.0,
+            "infra_retry_cost_usd": 0.0,
         },
         "status": status,
     }
-    validator.validate(active_trace)
 
 
-def test_resolved_spec_conflicts_stay_consistent() -> None:
+def test_trajectory_ir_v1_2_schema_is_valid_draft_2020_12() -> None:
+    schema = _load_trajectory_ir_schema()
+    jsonschema.Draft202012Validator.check_schema(schema)
+    assert schema["properties"]["schema_version"]["const"] == "1.2.0"
+    # Derived evaluation/judge fields must NOT live on raw TrajectoryIR.
+    for forbidden in ("terminal_state_diff", "cost_ledgers", "token_ledgers"):
+        assert forbidden not in schema["properties"]
+
+
+def test_passive_who_and_when_trajectory_passes_without_fake_defaults() -> None:
+    validator = jsonschema.Draft202012Validator(_load_trajectory_ir_schema())
+    validator.validate(_base_passive_trace())
+
+
+def test_p0_01_counterexample_omitted_backing_fields_rejected() -> None:
+    validator = jsonschema.Draft202012Validator(_load_trajectory_ir_schema())
+    bad = _base_passive_trace()
+    bad["capabilities"] = {
+        "has_environment_state": True,
+        "has_step_checkpoints": True,
+        "has_token_usage": True,
+        "has_cost_ledger": True,
+        "supports_replay": True,
+        "supports_actor_attribution": True,
+    }
+    errors = list(validator.iter_errors(bad))
+    messages = " | ".join(e.message for e in errors)
+    assert "initial_state_hash" in messages
+    assert "terminal_state_hash" in messages
+    assert "usage_ledgers" in messages
+    assert "runtime_cost_snapshot" in messages
+    assert "checkpoint_ref" in messages
+
+
+def test_p0_01_counterexample_empty_state_hash_rejected() -> None:
+    validator = jsonschema.Draft202012Validator(_load_trajectory_ir_schema())
+    bad = _base_active_trace()
+    bad["initial_state_hash"] = ""
+    errors = list(validator.iter_errors(bad))
+    assert any(list(e.path) == ["initial_state_hash"] for e in errors)
+
+
+def test_p0_01_counterexample_null_cost_rejected() -> None:
+    validator = jsonschema.Draft202012Validator(_load_trajectory_ir_schema())
+    bad = _base_active_trace()
+    bad["runtime_cost_snapshot"]["agent_cost_usd"] = None
+    errors = list(validator.iter_errors(bad))
+    assert any(list(e.path) == ["runtime_cost_snapshot", "agent_cost_usd"] for e in errors)
+
+
+def test_p0_01_counterexample_replay_without_checkpoints_rejected() -> None:
+    validator = jsonschema.Draft202012Validator(_load_trajectory_ir_schema())
+    bad = _base_active_trace()
+    bad["capabilities"]["has_step_checkpoints"] = False
+    bad["capabilities"]["supports_replay"] = True
+    errors = list(validator.iter_errors(bad))
+    assert any(list(e.path) == ["capabilities", "has_step_checkpoints"] for e in errors)
+
+
+def test_p0_01_counterexample_missing_checkpoint_ref_on_step_rejected() -> None:
+    validator = jsonschema.Draft202012Validator(_load_trajectory_ir_schema())
+    bad = _base_active_trace()
+    del bad["steps"][0]["checkpoint_ref"]
+    errors = list(validator.iter_errors(bad))
+    assert any("checkpoint_ref" in e.message for e in errors)
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["max_steps_exceeded", "wall_time_exceeded", "cost_budget_exceeded", "loop_stall_halted"],
+)
+def test_active_trajectory_supports_all_circuit_breaker_statuses(status: str) -> None:
+    validator = jsonschema.Draft202012Validator(_load_trajectory_ir_schema())
+    validator.validate(_base_active_trace(status=status))
+
+
+def test_spec_structural_consistency_and_otel_names() -> None:
     proposal = (SPEC_DIR / "proposal.md").read_text(encoding="utf-8")
     design = (SPEC_DIR / "design.md").read_text(encoding="utf-8")
     tasks = (SPEC_DIR / "tasks.md").read_text(encoding="utf-8")
 
-    # C-01: Unified HTTP endpoint path
+    # C-01: Unified HTTP endpoint
     assert "POST /v1/agent/step" in proposal
     assert "POST /v1/agent/step" in design
     assert "POST /step`" not in proposal
@@ -234,5 +257,15 @@ def test_resolved_spec_conflicts_stay_consistent() -> None:
     assert "--agent-eval-live" in design
     assert "--agent-eval-live" in tasks
 
-    # C-07: Security test creation explicitly planned in T-004
-    assert "tests/test_security.py" in tasks
+    # C-07: Structural check that T-004's file list explicitly owns tests/test_security.py
+    t004_block = re.search(r"### T-004.*?(?=\n---|\n### T-005)", tasks, flags=re.DOTALL)
+    assert t004_block is not None
+    assert "tests/test_security.py" in t004_block.group(0)
+
+    # P0-03: Official OpenTelemetry GenAI attribute names present
+    assert "gen_ai.usage.cache_read.input_tokens" in design
+    assert "gen_ai.usage.reasoning.output_tokens" in design
+
+    # Stale field name removed from Stage 1 guard
+    assert "step_k.actor in" not in design
+    assert "step_k.actor_type in" in design
