@@ -54,7 +54,7 @@
 - [ ] **G-3 双层可复现沙箱、Hook 式混沌注入、Simulator 隔离与单步反事实重放**：实现参考 `strands-agents/evals` 生命周期钩子（`BeforeToolCall` / `AfterToolCall`）与确定性种子故障注入（超时、503、脏返回、429 限流，跟踪故障自愈率与诚实报错）的内存状态机沙箱，以及内容寻址不可变 `.eval.json` / SQLite Cassette；锁定 User Simulator `temperature=0` 并将 `simulator_cost` 与 `agent_cost` 物理分账、剥离 `simulator_or_env_fault`；每步保存状态快照并支持 `agenteval replay --from-step <k>` 因果重放验证。
 - [ ] **G-4 Milestone Subgoal DAG 进度部分分与效率解耦（向下兼容 `langchain-ai/agentevals`）**：用里程碑有向无环图表达偏序前置业务依赖，数学上泛化并兼容 `langchain-ai/agentevals` 的 `strict / unordered / subset / superset` 四种轨迹匹配模式及 `tool_args_match_mode`，兼容无依赖工具换序/并行与报错自愈重试，解耦输出连续 `progress_score` $\in [0, 1]$ 与 `efficiency_score` $\in (0, 1]$，触发 `guardrail_violation` 时直接一票归零。
 - [ ] **G-5 三层混合裁决（含 `tau-bench` `get_data_hash` 终态断言）与 Rogan-Gladen 统计校准**：组合 Layer 1 环境终态哈希（回放参考写操作比对 `gt_data_hash` + 表行级结构化 Diff 硬门禁）、Layer 2 强制 `step_id` 证据锚定语义 Judge、Layer 3 Rogan-Gladen 总体通过率去偏估计器与分层 Bootstrap 95% CI，在校准集上定量证明混合校准相比单一 Raw Judge 的精确率跃升与假阳性消除。
-- [ ] **G-6 多轮稳定性（`tau-bench` `pass^k` / `pass@k`）与 `sample-agent-cost-bench` 级 FinOps 核算**：支持显式绕过缓存的同题 $N$ 次重复评测，严格隔离网关 `429/5xx` 为 `infra_error`；以 `math.comb` 无偏组合估计量计算 `pass@k` 与 `pass^k`（$k=1..N$ 衰减曲线）配 Wilson Score + 分层 Bootstrap 95% CI；基于外置版本化四类 Token 价格表计算校准后 **`Cost-per-Success`（`Amortized Cost-per-Solved-Task`）**、`Cost-per-Run`、`Wasted Spend %`、P50/P95 延迟，支持 `model-compare` 与 `adapter-compare` 双模式帕累托前沿。
+- [ ] **G-6 多轮稳定性（`tau-bench` `pass^k` / `pass@k`）与 `sample-agent-cost-bench` 级 FinOps 核算**：支持显式绕过缓存的同题 $N$ 次重复评测，严格隔离网关 `429/5xx` 为 `infra_error` 与模拟器跑偏为 `simulator_fault`（报告 `task_coverage_k`）；以 `math.comb` 无偏组合估计量计算基于 Layer 1+2 布尔裁决的 `pass@k` 与 `pass^k`（**严禁将 RG 总体概率反推为单次成功次数**）；基于外置版本化互斥四桶 Token 价格表（含 `reasoning_included_in_output` 归一化）同时记录 `valid_eval_spend` 与 `total_billed_spend`、`raw_cps` 与 `calibrated_est_cps`、`Wasted Spend %`、P50/P95 延迟，支持 **`model-compare` / `adapter-compare` / `harness-ablation`** 三视角帕累托前沿。
 - [ ] **G-7 融合 `AgentRx` 守卫约束与 `MAST` 3×14 分类学的双阶段归因及 `Who&When` 双子集自证**：Stage 1 采用 `microsoft/AgentRx` 风格带激活守卫（Guard-Checked）的步级约束检查器产出可审计违例日志 $V$，Stage 2 结合 Milestone DAG 断裂点回溯定位最早不可恢复关键致错步（`First Faulty Step`，过滤已自愈的瞬态小错），统一输出对齐 `AgentRx`（9 类）与 `MAST`（`1.1`~`3.3` 共 14 类）的根因编码及终态症状；在 ICML `Who&When` 的 `Algorithm-Generated`（126 条）与 `Hand-Crafted`（58 条）双子集上实测 `Who` 主体准确率与 `Step@1` / `Step@3` 步级定位准确率。
 - [ ] **G-8 四位一体 Python DevTool 交付与高密度交互报告**：交付标准 `pyproject.toml` 包（Python SDK + `pytest --agent-eval` 插件 + `agenteval` 7 大 CLI 子命令）、预编译内嵌的 Vue 3 + TypeScript 零 Node 依赖单文件交互报告引擎（遵循 `impeccable` 高密度开发者工具规范，含四大核心视图，直挂 GitHub Pages）、本地校准打标服务 `agenteval view`，以及全绿 GitHub Actions CI 工作流与完整真实评测报告。
 
@@ -73,9 +73,9 @@
   - `ui/`：独立 Vue 3 + TypeScript + Vite 单文件报告与校准查看器前端工程（构建产物内嵌至 `src/agent_eval_workbench/_web_assets/`）。
   - `scripts/`：幂等公开数据集下载与校验脚本、真实评测批跑与 Playwright 截图辅助脚本。
 - **API / 协议**：
-  - `Trajectory IR v1.0` JSON Schema 与 OpenTelemetry GenAI Span JSONL 双向映射契约；
-  - 跨语言子进程 Agent `stdio`（NDJSON 请求/响应）与 `HTTP`（`POST /step`）接入协议；
-  - CLI `agenteval {run,diff,replay,calibrate,bundle,view,gate}` 命令行参数与退出码契约；
+  - `Trajectory IR v1.1.0` JSON Schema（含 `TraceCapabilities`、可空未知字段、`actor_id`/`actor_type`/`source_step_index`）与独立派生结果模型（`EvaluationResult` / `AttributionResult` / `CostResult` / `CalibrationResult` / `MetricsResult` / `ReplayRun`）；
+  - 跨语言子进程 Agent `stdio`（NDJSON 请求/响应）与 `HTTP`（**`POST /v1/agent/step`**）接入协议；
+  - CLI `agenteval {run,diff,replay,calibrate,bundle,view,gate}` 命令行参数与退出码契约（含 `pytest --agent-eval` 零 Token 离线门禁与 `--agent-eval-live` 在线开关）；
   - `agenteval view` 本地 REST API（`GET /api/runs`、`GET /api/runs/{id}`、`POST /api/annotations`）。
 - **数据库 / 配置**：
   - 不可变评测包 `.eval.json` 及可选 SQLite Bundle 存储 Schema；
@@ -97,7 +97,7 @@
   - 请求 OpenAI 兼容聚合网关（如 `/home/work/shop/ai-product-auditor/.env` 所配网关）时，HTTP 客户端**默认省略 `reasoning_effort` 字段**（除非模型配置显式声明支持），防止 `google/gemini-3.8-flash`、`deepseek/deepseek-v4-flash` 等模型返回 `HTTP 400`。
 - **会计、记忆污染与归因隔离不变量**：
   - `simulator_cost`、`judge_cost` 与 `agent_cost` 必须在账本结构上物理分离，`Amortized Cost-per-Solved-Task` 仅以被测 Agent 消耗计入分子，严禁混入 User Simulator Token；
-  - 默认 `clean_room` 评测模式下，每次 Trial 独立重置 L1 Working Memory 且严禁向 L3 Procedural Memory 写回，彻底杜绝跨 Trial 记忆泄露破坏 `pass^k` 的独立同分布前提；
+  - 默认 `clean_room` 评测模式下，每次 Trial 独立重置 L1 Working Memory 且严禁向 L3 Procedural Memory 写回，消除跨 Trial 记忆相关性污染（同时记录模型版本、随机种子与缓存策略以追踪潜在远程漂移）；
   - 网关重试耗尽后的 `429/5xx/连接超时` 必须标记为 `infra_error`，从 `pass@k` / `pass^k` 能力分母中剔除并单独报告 `infra_error_rate`；
   - User Simulator 锁定 `temperature=0`，因模拟器违背任务指令导致的失败归入 `simulator_or_env_fault`。
 - **前端设计与无障碍约束（`impeccable` + `product.md`）**：
@@ -121,30 +121,31 @@
 
 每条标准均须通过自动化测试、CLI 命令或可复查产物验证：
 
-- [ ] **SC-1（协议与双接入）**：Given 任意 Active Agent（Reference / Callable / LangGraph / `stdio` 或 `HTTP` 子进程）或外部 OTel GenAI Span JSONL 轨迹，When 运行 `agenteval run` 或离线导入并执行 OTel 双向转换，Then 产出的 `.eval.json` 100% 通过 `TrajectoryIR` JSON Schema 校验，且 `IR -> OTel JSONL -> IR` 往返关键字段（步骤角色、工具参数/输出、`input/output/cached_input/reasoning` 四类 Token、快照摘要、错误分类）零丢失。
+- [ ] **SC-1（协议、能力声明与双接入）**：Given 任意 Active Agent（Harness / Reference / Callable / LangGraph / OpenAI Agents / `stdio` 或 `HTTP /v1/agent/step` 子进程）或外部 OTel / Messages JSONL 轨迹（含 `Who&When` 多智能体身份如 `Orchestrator` / `WebSurfer`），When 运行 `agenteval run`（含 `--input` 离线导入）并执行 OTel 双向转换，Then 产出的 `EvalBundle` 100% 通过 `TrajectoryIR v1.1.0` Draft 2020-12 Schema 校验，未知字段保留 `null` 且 `TraceCapabilities` 如实声明能力。
   - 验收命令：`pytest tests/test_trajectory_ir.py tests/test_adapters.py -q`
-  - 预期证据：全部往返契约与跨进程 `stdio/HTTP` 适配器单测 100% 通过。
-- [ ] **SC-2（双核 Harness 治理、双层沙箱与全状态反事实重放）**：Given `tau2-bench`（`retail`/`airline`/`telecom`）任务、声明式 `HarnessSpec` 配置（`baseline_sliding` vs `full_entity_compact`）与确定性故障种子，When 执行在线沙箱运行、Cassette 离线重评及 `agenteval replay <bundle> --from-step <k> [--inject-hint ... | --patch-memory ... | --override-context-policy ...]`，Then 静态前缀在多轮交互中字节级稳定、`clean_room` 模式下零跨 Trial 记忆泄露、五段式工具中间件精确拦截越权/畸形调用并落盘大输出、相同种子下故障注入 100% 确定性复现、`simulator_cost` 与 `agent_cost` 严格分账零混入，且对致错步注入单步干预（Prompt 或 L1 记忆/上下文策略）后环境终态从失败翻绿并输出因果对比摘要。
+  - 预期证据：Draft 2020-12 校验、缺失字段不造假、能力门控 `not_applicable` 与跨进程适配器单测全部通过。
+- [ ] **SC-2（双核 Harness 治理、双层沙箱与三种重放模式）**：Given `tau2-bench`（以 `retail` 首个纵向切片起步，后续扩展 `airline`/`telecom`）任务、`HarnessSpec` 配置与确定性故障种子，When 执行 `exact_replay`、`stateful_resume` 与成对 `counterfactual_replay`（Control vs Treatment），Then 静态前缀字节级稳定、`clean_room` 零跨 Trial 记忆写入、五段式工具中间件精确拦截越权/畸形调用、`exact_replay` 逐步一致、真实 `counterfactual_replay` 如实报告对照组与干预组成功率差异（允许改善/无变化/恶化；确定性翻绿用例作为功能单测验证）。
   - 验收命令：`pytest tests/test_harness_control_plane.py tests/test_sandbox_and_replay.py -q`
-  - 预期证据：Context 前缀稳定与落盘单测、Memory `clean_room` 隔离单测、五段式工具中间件单测、Runtime 熔断与全状态快照反事实翻绿测试全部通过。
-- [ ] **SC-3（Milestone DAG 兼容 `agentevals` 与三层校准裁判）**：Given 包含合法换序调用、自愈重试、越权操作（`guardrail_violation`）、`agentevals` 四种匹配模式基准样例，以及“口头声称办妥但未写库”诱饵轨迹的校准集，When 执行 Milestone DAG 评分与 `agenteval calibrate`，Then 换序合法轨迹得满分、`strict/unordered/subset/superset` 退化等价断言 100% 吻合、越权轨迹 `progress_score == 0.0`、Layer 1 `get_data_hash` + 终态 Diff 100% 拦截未写库假阳性，混合裁判（Hybrid Judge）实测 Precision 显著高于单一 Raw Judge（目标 $\ge 90\%$），并正确输出 Rogan-Gladen 去偏通过率与 Bootstrap 95% CI。
+  - 预期证据：Harness 组件独立测试、完整 `StepCheckpoint` 恢复测试与三模式重放测试全部通过。
+- [ ] **SC-3（Milestone DAG 与三层校准裁判）**：Given 包含合法换序、同一步并发倒置、重复调用、空 `subset` 白名单、`agentevals` 四模式差分样例与“未写库”诱饵轨迹，When 执行独立 `TrajectoryMatchEvaluator`、偏序 `MilestoneDAGEvaluator` 与 `agenteval calibrate`，Then 修复全部三个数学反例、Layer 1 `get_data_hash` + 行级 Diff 100% 拦截未写库假阳性、Layer 3 与逐次判分严格解耦且正确处理退化重采样（`valid_bootstrap_ratio < 0.90` 时拒绝误导 CI）。*注：“Hybrid Precision 显著高于 Raw 且目标 ≥90%”列为 Phase 4 实证研究目标。*
   - 验收命令：`pytest tests/test_milestone_dag.py tests/test_judge_calibration.py -q`
-  - 预期证据：单测与 Phase 4 真实校准混淆矩阵报告证明假阳性拦截与去偏公式无误。
-- [ ] **SC-4（`tau-bench` `pass^k` / `pass@k` 稳定性与 `Cost-per-Success` FinOps 账本）**：Given 同题 $N=5$ 次无缓存重复运行结果（含模拟网关 `429/503` 重试失败样本），When 计算稳定性与成本指标，Then `infra_error` 样本不计入能力失败分母，`math.comb` 无偏 `pass@k` 单调不减、`pass^k` 单调不增，Wilson Score 与 Bootstrap 95% CI 闭合准确，且准确产出 `Cost-per-Success`（`Amortized Cost-per-Solved-Task`）、`Cost-per-Run`、`Wasted Spend %`、P50/P95 延迟与 `model-compare` / `adapter-compare` 帕累托前沿节点。
+  - 预期证据：反例单测、差分兼容测试、退化 Bootstrap 保护与合成蒙特卡洛覆盖率测试通过。
+- [ ] **SC-4（`tau-bench` `pass^k` / `pass@k` 稳定性与 `Cost-per-Success` FinOps 账本）**：Given 同题 $N=5$ 次无缓存重复运行结果（含模拟网关 `429/503` 与 `simulator_fault` 样本），When 计算稳定性与成本指标，Then 分母映射严格按 `design.md` §4.5 执行并报告 `task_coverage_k`，互斥四桶计价避免 reasoning 重复计费，同时输出 `valid_eval_spend`、`total_billed_spend`、`raw_cps`、`calibrated_est_cps` 与 `model-compare` / `adapter-compare` / `harness-ablation` 三视角帕累托前沿。
   - 验收命令：`pytest tests/test_metrics_and_finops.py -q`
-  - 预期证据：解析解对拍测试与边界条件测试 100% 通过。
-- [ ] **SC-5（`AgentRx` + `MAST` 双阶段失败归因与 `Who&When` 双子集自评）**：Given ICML `Who&When`（`Algorithm-Generated` 与 `Hand-Crafted` 双子集）公开失败归因真值集与 `tau2-bench` 失败轨迹，When 运行双阶段 Guard-Checked 归因器，Then 确定性生成可审计 `ValidationLog`、过滤已自愈瞬态错误、输出对齐 `AgentRx`（9 类）与 `MAST`（`1.1`~`3.3`）的 `First Faulty Step`、根因编码与终态症状，并在 `Who&When` 双子集上跑出真实可复查的 `Who` 主体准确率与 `Step@1`、`Step@3`、`Step±1` 步级定位准确率对比。
+  - 预期证据：解析解对拍测试、分母映射与覆盖率测试、双账单与互斥计费测试 100% 通过。
+- [ ] **SC-5（`AgentRx` + `MAST` 双阶段失败归因与 `Who&When` 标签隔离自评）**：Given ICML `Who&When` 双子集（真值字段与归因器物理隔离）与 `tau2-bench` 失败轨迹，When 运行双阶段归因器，Then 输出带 `evidence` 与 `verification_status`（允许 `inconclusive`）的 `AttributionResult`，并通过无标签泄露测试与双子集 `Who` / `Step@1` / `Step@3` / `Step±1` 评测。
   - 验收命令：`pytest tests/test_attribution.py -q`
-  - 预期证据：守卫约束与分类映射单元测试全绿 + `EVALUATION_REPORT.md` 记录真实 `Who&When` 双子集指标。
-- [ ] **SC-6（CLI、`pytest` 插件、零依赖单文件报告与安全红线）**：Given 评测产出的 `.eval.json` Bundles，When 在无 Node.js 参与的纯 Python 运行时下执行 `agenteval bundle`、`agenteval diff`、`agenteval gate`、`pytest --agent-eval` 及 `agenteval view`，Then 生成自包含单文件 `report.html`（含四大交互视图、无外部 CDN 请求、无幽灵卡片/渐变字/粗左边框、支持 `focus-visible` 与 `reduced-motion`），Playwright 无头浏览器加载零报错并产出高清截图，且全仓扫描零真实 API Key 泄露。
-  - 验收命令：`ruff check . && pytest -q && agenteval gate --help && agenteval bundle --help`
-  - 预期证据：`ruff` 零告警、`pytest` 全绿、单文件 `report.html` 离线渲染验证与密钥零泄露扫描通过。
+  - 预期证据：自愈过滤、实质性过滤、标签隔离与 `inconclusive` 兜底单测全绿 + `EVALUATION_REPORT.md` 真实数据记录。
+- [ ] **SC-6（CLI、离线 `pytest` 门禁、零依赖单文件报告与真实退化拦截）**：Given 固定测试任务与 Cassette，When 候选代码运行 `pytest --agent-eval`、`agenteval gate candidate.eval.json --baseline baseline.eval.json`、`agenteval bundle` 及 `agenteval view`，Then 正常候选通过（退出码 `0`）、**故意退化候选被门禁拦截（退出码 `1`）**、单文件 `report.html` 零外部请求并通过反 AI Slop 样式门禁，且全仓密钥扫描零泄露。
+  - 验收命令：`ruff check . && pytest -q`
+  - 预期证据：`ruff` 零告警、`pytest` 全绿、退化门禁拦截单测与密钥零泄露扫描通过。
 
 ## 9. 决策状态
 
-- **状态**：`proposed`（Phase 0 规范落盘，等待用户审阅批准后进入 Phase 1 业务实现）
+- **状态**：`revised_phase_0.5`（已响应审核意见关闭全部 P0/P1 与 C-01~C-09，待用户审阅批准后进入 **Phase 1A**）
 - **需用户审阅确认的关键决策**：
-  1. 本 `proposal.md` 与配套 `design.md`、`tasks.md`、`acceptance.md` 定义的架构边界、数学口径与四阶段拆解是否批准？
-  2. Phase 4 真实网关评测默认选用 3 个不同档位模型（如 `google/gemini-3.8-flash`、`deepseek/deepseek-v4-flash`、`gpt-6-luna`，具体以网关存活探测为准）在 `tau2-bench` 三域代表子集跑 $N=5$ 轮并在 `Who&When` 公开集实跑归因自评，是否符合预期？
-- **用户确认**：待确认（Phase 0 暂停点）
-- **日期**：2026-12-18
+  1. 是否批准 `TrajectoryIR v1.1.0`（含 `TraceCapabilities`、可空字段、`actor_id`）及“原始事实 vs 派生对象解耦”数据模型？
+  2. 是否批准新的纵向切片推进顺序（`Phase 1A -> 1B (retail) -> 1C -> 2A -> 2B -> 3 -> 4`）？
+  3. Phase 4 启动前将冻结 `design.md` §10 列出的完整实验协议与预算上限。
+- **用户确认**：待确认（Phase 0.5 审批点）
+- **日期**：2026-12-19

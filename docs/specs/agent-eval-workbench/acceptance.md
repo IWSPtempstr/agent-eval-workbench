@@ -14,15 +14,13 @@
 
 - [x] Phase 0：`ruff check .` 与 `ruff format --check .` 静态检查通过
 - [x] Phase 0：`pyproject.toml` 可编辑安装、`agenteval --version` 与 `pytest` 冒烟单测（含密钥脱敏与 `.gitignore` 护栏断言）通过
-- [ ] Phase 1：`TrajectoryIR` JSON Schema 校验、OTel Span JSONL 无损往返与四大 Active 适配器（含跨进程 `stdio/HTTP`）单测通过
-- [ ] Phase 1：可插拔 `AgentHarness` 控制面单测通过（`HarnessSpec` SHA-256、静态前缀 KV Cache 稳定性、工具大输出 `artifact://` 落盘回读、`clean_room` 跨 Trial 记忆防污染门控、五段式工具中间件与多维熔断器）
-- [ ] Phase 1：双层沙箱 `Before/AfterToolCall` 钩子同种子混沌故障复现、`simulator_cost` 物理分账、全状态 `StepCheckpoint`（DB+Context+Memory+Artifacts）与 `agenteval replay --from-step k`（含 `--patch-memory` / `--override-context-policy`）反事实重放单测通过
-- [ ] Phase 2：Milestone Subgoal DAG 换序兼容、`langchain-ai/agentevals` 四模式退化等价、进度部分分、效率分解耦与 `guardrail_violation` 一票归零单测通过
-- [ ] Phase 2：三层混合裁决（Layer 1 `tau-bench` `get_data_hash` + 行级 Diff 拦截未写库假阳性、Layer 2 无步骤证据拒收）与 Rogan-Gladen 双样本 Bootstrap 95% CI 数学性质单测通过
-- [ ] Phase 2：`tau-bench` `math.comb` 无偏 `pass@k` / `pass^k`、`infra_error` 剥离、`sample-agent-cost-bench` 口径校准后 `Cost-per-Success`、P50/P95 延迟与双模式帕累托前沿单测通过
-- [ ] Phase 2：双阶段失败归因（`AgentRx` Guard-Checked 步级验证日志与自愈过滤 + `MAST` `1.1`~`3.3` 双向分类映射 + 根因 vs 终态症状分离 + `Who&When` 双子集指标计算）单测通过
-- [ ] Phase 3：Vue 3 + TS `ui/` 构建通过，纯 Python 零 Node 依赖 `agenteval bundle` 单文件导出、反 AI Slop 样式门禁、7 大 CLI 子命令与 `pytest --agent-eval` 插件测试通过
-- [ ] Phase 3：`.github/workflows/ci.yml` 本地全流程模拟与 `agenteval gate --markdown` 回归门禁验证通过
+- [x] Phase 0.5：Draft 2020-12 `TrajectoryIR v1.1.0` Schema 契约测试（被动轨迹可空字段、`Orchestrator`/`WebSurfer` `actor_id`、`TraceCapabilities` 条件约束）通过
+- [ ] Phase 1A：`TrajectoryIR v1.1.0`、派生结果 Schema、`EvalBundle`、`CassetteStore`、OTel 双向桥与 `tests/test_security.py` 通过
+- [ ] Phase 1B：`retail` 单域纵向切片（执行 → 记录 → `get_data_hash` + 行级 Diff）与 `Before/AfterToolCall` 同种子故障复现通过
+- [ ] Phase 1C：`ContextManager`、`MemoryManager`（`clean_room`）、五段式 `ToolRegistry`（幂等状态机）与 `HarnessRuntime`（并发预算预留/结算、完整 `StepCheckpoint`、`exact_replay`）独立单测通过
+- [ ] Phase 2A：独立 `TrajectoryMatchEvaluator` 与修复三大反例后的 `MilestoneDAGEvaluator`、三层混合裁决（分离逐次判分与 RG 总体去偏 + 退化重采样保护）、`pass@k`/`pass^k` 分母覆盖率与双账单互斥 FinOps 单测通过
+- [ ] Phase 2B：Guard-Checked 失败归因（自愈/实质性过滤、`inconclusive`、`Who&When` 防泄露防火墙）与成对 `counterfactual_replay` 单测通过
+- [ ] Phase 3：全适配器（含 `openai_agents`、`stdio`、`HTTP /v1/agent/step`）、三域、Vue 3 单文件报告、7 大 CLI、`pytest --agent-eval`/`--agent-eval-live` 及 **CI 故意退化候选拦截（退出码 `1`）**测试通过
 
 ## 3. 真实网关与公开集实证评估（Phase 4 专项记录，与确定性单测严格分离）
 
@@ -41,7 +39,7 @@
 
 ## 5. 文档一致性与交接台账
 
-- [x] `proposal.md`、`design.md`、`tasks.md`、`acceptance.md` 互相一致，无冲突定义
+- [x] `proposal.md`、`design.md`、`tasks.md`、`acceptance.md` 互相一致，无冲突定义（已关闭 C-01~C-09，其中 C-01/C-05/C-07 已由 `tests/test_schema_contract.py` 自动化锁定）
 - [x] 重要架构取舍（Milestone DAG vs 序列匹配、三层校准裁判、零 Node 依赖预编译单文件报告、`pass@k` vs `pass^k`）已在 `design.md` §8 记录
 - [x] `tasks.md` 状态与实际代码及测试证据完全同步
 - [x] 新会话仅阅读 `docs/specs/agent-eval-workbench/` 四份文件即可无损接续开发
@@ -57,3 +55,4 @@
 | 2026-12-18 22:31 | Phase 0 / `T-003` | `pip install --no-build-isolation --no-deps -e .` & `ruff check` & `ruff format --check` & `pytest` & `agenteval --version` | 成功：`ruff` 0 告警，`pytest` 6 passed in 0.12s（`pytest11` 插件自动加载 + 全仓密钥扫描 0 泄露），`agenteval 0.1.0` 正常输出 | `pyproject.toml`, `tests/test_smoke.py` |
 | 2026-12-18 22:34 | Phase 0 / `T-002` 规范深化 | 融合 7 大开源参考库完善 `proposal.md`, `design.md`, `tasks.md`, `acceptance.md`, `README.md` 并重跑 `pytest` | 成功：四份规范与 README 一致性及全仓零密钥扫描通过 | `docs/specs/agent-eval-workbench/`, `README.md` |
 | 2026-12-18 22:48 | Phase 0 / `/grill-me` Harness 决策落盘 | 将双核 `AgentHarness` 控制面（Context/Memory/Tools/Runtime/`HarnessSpec`）回写全部 SDD 规范并重跑 `pytest` | 成功：规范上下游一致，全仓零密钥扫描通过 | `docs/specs/agent-eval-workbench/`, `README.md` |
+| 2026-12-19 | Phase 0.5 / `T-003B` | `ruff check .` & `ruff format --check .` & `pytest -q` | 成功：`ruff` 0 告警、6 files formatted、`pytest` **14 passed in 1.02s**（含 Draft 2020-12 Schema 与能力门控反例测试、C-01/C-05/C-07 自动化一致性校验及全仓零密钥扫描） | `tests/test_schema_contract.py` |

@@ -2,12 +2,12 @@
 
 Framework-agnostic evaluation, calibrated adjudication, root-cause failure attribution, counterfactual single-step replay, and FinOps cost accounting for multi-turn tool-calling agents.
 
-## Status (Phase 0 — SDD Specification & Package Skeleton)
+## Status (Phase 0.5 — Spec Hardening Complete, Pending Approval for Phase 1A)
 
 This repository follows Spec-Driven Development (SDD). Authoritative specifications live in `docs/specs/agent-eval-workbench/`:
 
 - `docs/specs/agent-eval-workbench/proposal.md` — Problem statement, open-source ecosystem positioning, scope, security redlines, and verifiable BDD acceptance criteria.
-- `docs/specs/agent-eval-workbench/design.md` — Canonical Trajectory IR v1.0 JSON Schema, hook-based chaos injection, Milestone Subgoal DAG formulas, 3-layer hybrid adjudication + Rogan-Gladen statistical calibration, `pass@k` / `pass^k` & `Cost-per-Success` FinOps equations, guard-checked failure attribution (`AgentRx` $\leftrightarrow$ `MAST` 3×14 crosswalk), CLI contracts, and OKLCH high-density single-file report design system.
+- `docs/specs/agent-eval-workbench/design.md` — Decoupled `TrajectoryIR v1.1.0` (`TraceCapabilities`, nullable passive fields, `actor_id`/`actor_type`) + derived result models, hook-based chaos injection, 3-mode replay & full checkpoints, Milestone Subgoal DAG + standalone 4-mode matcher, 3-layer hybrid adjudication (strictly separating per-trial verdicts from population Rogan-Gladen debiasing), `pass@k` / `pass^k` & dual-ledger `Cost-per-Success` FinOps equations, guard-checked failure attribution (`AgentRx` $\leftrightarrow$ `MAST` 3×14 crosswalk + `inconclusive`), CLI contracts, and OKLCH high-density single-file report design system.
 - `docs/specs/agent-eval-workbench/tasks.md` — Phased atomic engineering backlog (`T-001` through `T-016`).
 - `docs/specs/agent-eval-workbench/acceptance.md` — Deterministic vs. empirical verification ledger.
 
