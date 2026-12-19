@@ -767,6 +767,41 @@ class MilestoneDAG(BaseModel):
      - **`Top-3 Candidate Step Accuracy (Step@3)`**：$\frac{1}{|\mathcal{D}|}\sum_i \mathbb{I}[\operatorname{int}(\texttt{mistake\_step}_i) \in \{\hat{t}_{i,1}, \hat{t}_{i,2}, \hat{t}_{i,3}\}]$；
      - **`Window Tolerance Step Accuracy (Step±1)`**：$\frac{1}{|\mathcal{D}|}\sum_i \mathbb{I}[|\hat{t}_{i,1} - \operatorname{int}(\texttt{mistake\_step}_i)| \le 1]$。
 
+### 4.7 工业级评测质量治理、数据集清洗与 Judge 防偏规范（吸收 `docs/ref/11 Agent评测.md`）
+
+综合《AI Engineering》（Chip Huyen）、《AI Agents in Action》、《Agentic Design Patterns》、美团 LongCat **VitaBench**（ICLR 2026）、小红书 REDtech 上下文驱动 LLM-as-Judge 与淘宝在线评测（L1–L5）实践，补强以下不改动 `TrajectoryIR v1.2.0` Schema 的工程治理准则（供 Phase 1B~4 实施与报告撰写遵循）：
+
+1. **评估体系本身可信度六维元标准（Meta-Evaluation Checklist）**：
+   - **有效性**：与可程序化硬断言或专家人工判断一致（遵循优先级口诀：**规则/功能正确性 > 语义相似度 > LLM-as-a-Judge**）；
+   - **区分能力**：能将“完整修复无回归 / 部分完成漏边界 / 彻底失败”清晰拉开分数梯度；
+   - **重复评分一致性**：固定输入、Rubric 与低温（`0.0–0.2`）重复评同一轨迹的结果应稳定；
+   - **稳健性与去偏**：对展示顺序、模型名称、回答长度等无关因素不敏感；
+   - **成本实用性**：`judge_cost` 单独建账，支持“低成本初筛 + 强模型复核”级联策略；
+   - **可追溯性与留出集验证**：调完 Prompt/Rubric 后必须在**未参与调整的独立留出集**上验证，防止过拟合调试样本。
+
+2. **基础测试集 vs 专项补测集分离 & 被动日志四层清洗**：
+   - **分布隔离**：基础评测集按真实业务任务比例抽样；低频高风险场景（越权请求、工具报错、参数缺失、以及**“不该调工具”反例**以抓工具幻觉）必须**单列为专项补测集**，禁止大量混入基础集扭曲整体通过率。
+   - **被动日志四层清洗管线（`otel/importer.py` / 数据准备脚本遵循）**：`① 格式修复与字段映射` → `② 业务状态码语义对齐` → `③ 屏蔽内部生产提示词干扰` → `④ 范围过滤`（严格按**是否在评测范围内**过滤，绝不按表现好坏剔除；每次批次统计强制校验输入/输出条数一致与分母稳定性，防范上游标签漂移导致的**分母失真**）。
+
+3. **LLM-as-a-Judge 三态判决、Mode A/B Rubric 与三大偏见治理（Phase 2A `evaluation/judge.py`）**：
+   - **三态判决（`pass=1 / fail=0 / ungradable=None`）**：证据不足、工具记录缺失或返回格式解析失败一律标 `ungradable`（执行异常/不可评），**绝不等同于 `0` 分业务失败**；
+   - **Mode A / Mode B 判分模板**（借鉴淘宝工具结果 Rubric）：
+     - *Mode A*（工具返回了相关业务数据）：必须依据数据准确回答，空泛“请查看详情”判 `0`；
+     - *Mode B*（工具明确记录返回为空）：诚实兜底且不编造信息判 `1`；编造具体规则判 `0`；
+   - **强制 CoT-before-Score + Few-Shot 逐档锚点**：JSON 输出顺序固定为 `mode -> rationale/evidence_anchors -> score/passed`；
+   - **三大偏见对抗**：① 两两比较（Pairwise）必须执行 **`(A, B)` + `(B, A)` 双向位置洗牌**抵消首位偏差；② 盲化被测模型名缓解自我偏好；③ 在 Rubric 中显式惩罚空洞冗长缓解冗长偏差；
+   - **持续人机校准阈值**：抽样 **10%–20%** 由人工与 AI 独立盲评，计算 **Cohen's κ**（目标 `κ ≥ 0.75`，模型/Prompt/Rubric 变更后必须重校）。
+
+4. **异常排查四层归因矩阵与五维分层下钻（分析报告遵循）**：
+   - 发现通过率突变或人机分歧时，按 **`① 数据提取清洗 → ② Judge Prompt/示例 → ③ Rubric 标准定义 → ④ 被测 Agent 真实缺陷`** 顺序排查，先证明评测器没坏再归咎模型；
+   - 对比分析严禁退化为“两个平均分相减”，遵循 **`可比性前置校验 → 维度分布 → 代表请求 → 步骤/事件列表 → 原始证据与状态`** 逐层下钻（已在单文件报告四大视图中对应实现）。
+
+5. **延迟拆解、安全护栏双指标与工业成熟度定位（L1–L5）**：
+   - 除端到端 P50/P95/P99 延迟外，网关流式返回支持时记录 **`TTFT`（首 token 时延）** 与 **`TPOT`（每 token 时延）**（缺失保持 `None`）；
+   - 安全闸门除 `guardrail_violation` 外，补充报告 **`guardrail_miss_rate`（漏拦率）** 与 **`false_refusal_rate`（误拒率）**，防止 Agent 靠“一律拒绝”刷高安全分；
+   - **后续基准扩展路线**：可按美团 LongCat **VitaBench** 的 POMDP 三维复杂度（推理/工具/交互）与“规则编码进工具依赖图”思路扩展高难度场景；
+   - **L1–L5 成熟度客观定位（参照淘宝框架）**：本项目覆盖 **L1（能评：统一 IR/Rubric/版本管理）**、**L2（评得准：三层裁决/RG 去偏/偏见治理）**、**L3（省又全：双账单 FinOps/Cassette 零 Token 回归）** 及 **L4 核心（自动闭环：归因定位/反事实重放/CI 门禁）**；而 **专用小 Judge 蒸馏、线上全量流量漂移告警（L5）** 明确列为未来路线图而非当前宣称能力。
+
 ---
 
 ## 5. CLI 子命令契约与 `pytest` 插件规范
