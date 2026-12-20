@@ -986,6 +986,6 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 
 ## 11. 设计状态
 
-- **状态**：`phase_1a_remediated_pending_codex_review`（`TrajectoryIR v1.2.0` 与派生结果三态契约已实现，`T-004` + `T-004B` 模块化拆分与 `R-01`～`R-12` 修复已完成并本地全绿，待 Codex CLI 独立复审后进入 **Phase 1B**）
+- **状态**：`phase_1a_approved_ready_for_phase_1b`（Phase 1A `T-004`/`T-004B` 已获 Codex CLI 独立复审批准，Commit `8c69785`，`171 passed`，已解锁 **Phase 1B `T-005`**）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
 - **日期**：2026-12-20

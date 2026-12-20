@@ -142,7 +142,7 @@
 
 ## 9. 决策状态
 
-- **状态**：`phase_1a_remediated_pending_codex_review`（`TrajectoryIR v1.2.0`、派生对象三态契约、OTel 官方字段映射、CassetteStore 与模块化拆分 `T-004`/`T-004B` 已完成，待 Codex CLI 独立复审通过后进入 **Phase 1B**）
+- **状态**：`phase_1a_approved_ready_for_phase_1b`（Phase 1A `T-004`/`T-004B` 已获 Codex CLI 独立复审批准，Commit `8c69785`，`171 passed`，已解锁 **Phase 1B `T-005`**）
 - **已确认关键决策**：
   1. 已批准 `TrajectoryIR v1.2.0`（含 `TraceCapabilities`、可空字段、`actor_id`）及“原始事实 vs 派生对象解耦”数据模型；
   2. 已批准纵向切片推进顺序（`Phase 1A -> 1B (retail) -> 1C -> 2A -> 2B -> 3 -> 4`），每阶段完成后由 Codex CLI 独立审核；
