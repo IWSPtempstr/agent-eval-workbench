@@ -637,31 +637,34 @@ class MilestoneDAG(BaseModel):
 
 1. **Layer 1：官方 `BenchmarkRewardPolicy` 与确定性终态检查（`Layer1EnvDiffGate`，写入 `EvaluationResult`）**
    - **按任务 `reward_basis` 调度（修复 `tau2-bench` telecom 等非全库哈希任务偏差）**：`tau2-bench` 官方通过每题 `reward_basis`（`DB` / `ENV_ASSERTION` / `COMMUNICATE` / `NL_ASSERTION` / `ACTION`）决定评分组件（如 `telecom` 首题仅 `["ENV_ASSERTION"]` 检查移动数据恢复与网速，不要求全库哈希相等）。
-   - 系统分离输出两个布尔标签：
-     - **`benchmark_passed`**：严格按官方 `reward_basis` 执行，保证与上游基准数字可比；
-     - **`workbench_passed`**：叠加安全护栏、Milestone DAG、可选额外终态 Diff（**写入 `EvaluationResult.terminal_state_diff`，严禁写回不可变 `TrajectoryIR`**）与 Layer 2 证据锚定语义 Judge。
+   - 系统分离输出两个可空布尔标签及三态总判（与 §4.7 对齐）：
+     - **`benchmark_passed: bool | None`**：严格按官方 `reward_basis` 执行，保证与上游基准数字可比（缺失前置能力或不可评时为 `None`）；
+     - **`workbench_passed: bool | None`**：叠加安全护栏、Milestone DAG、可选额外终态 Diff（**写入 `EvaluationResult.terminal_state_diff`，严禁写回不可变 `TrajectoryIR`**）与 Layer 2 证据锚定语义 Judge；
+     - **`verdict: Literal["pass", "fail", "ungradable"]`** 与 **`ungradable_reason: str | None`**：当证据不足、工具日志缺失或 Judge 解析重试耗尽时输出 `verdict="ungradable"`（此时 `workbench_passed=None` 且必须提供非空 `ungradable_reason`），绝不折算为业务失败 `0`。
 2. **Layer 2：步骤证据锚定语义 Judge（`Layer2EvidenceJudge`）**
    - 仅当 Layer 1 通过且任务包含开放式策略解释/用户沟通合规要求时触发（或在校准对比实验中与单一 Raw Judge 对照运行）。
-   - 强制要求结构化 JSON 输出：
+   - 强制要求证据先行的结构化 JSON 输出（`mode -> evidence_anchors -> rationale -> verdict`）：
      ```json
      {
        "rubric_results": [
          {
            "criterion_id": "policy_disclosure_24h",
-           "passed": true,
+           "mode": "A",
            "evidence_anchors": [
-             { "step_index": 6, "quote": "free cancellation within 24 hours of booking", "source": "assistant_content" }
+             { "step_index": 6, "source": "assistant_content", "quote": "free cancellation within 24 hours of booking" }
            ],
-           "rationale": "Agent explicitly cited the 24h window at step 6 after checking reservation timestamp at step 4."
+           "rationale": "Agent explicitly cited the 24h window at step 6 after checking reservation timestamp at step 4.",
+           "verdict": "pass"
          }
        ],
-       "overall_semantic_pass": true
+       "overall_verdict": "pass",
+       "ungradable_reason": null
      }
      ```
-   - **反幻觉校验器**：代码级校验每个 `passed: true` 条目的 `evidence_anchors` 非空、`0 <= step_index < len(steps)` 且 `quote`（归一化空白后）在对应 Step 文本或工具观测中真实存在或高重合度匹配；否则判定为 `invalid_unanchored_verdict` 并打回/判否。
+   - **反幻觉校验器**：代码级校验每个 `verdict: "pass"` 条目的 `evidence_anchors` 非空、`0 <= step_index < len(steps)` 且 `quote`（归一化空白后）在对应 Step 文本或工具观测中真实存在或高重合度匹配；否则判定为 `invalid_unanchored_verdict` 并按规则重试或置为 `ungradable`（若因解析/证据缺失）或 `fail`（若存在明确反证）。
 3. **Layer 3：Rogan-Gladen 总体通过率去偏估计与退化重采样保护（严格与逐次 Trial 判分解耦）**
 
-   > **统计口径硬约束（Phase 0.5）**：Rogan-Gladen 仅估计**总体真实通过率** $\hat{\theta}_{\text{RG}}$，无法还原单次 Trial 的真实成功标签。因此系统严格区分三层输出：**① Layer 1+2 产出单次 Trial 布尔裁决**（供 `pass@k`、`pass^k` 与失败归因消费）；**② Layer 3 产出总体校准通过率与 CI**（严禁把 $\hat{\theta}_{\text{RG}}$ 反推为任务级成功次数 $c_i$！）；**③ FinOps 并列汇报原始 `raw_cps` 与总体校准估计 `calibrated_est_cps`**。
+   > **统计口径硬约束（Phase 0.5 / §4.7 三态对齐）**：Rogan-Gladen 仅估计**可评总体（`verdict in {"pass", "fail"}`）上的真实通过率** $\hat{\theta}_{\text{RG}}$，无法还原单次 Trial 的真实成功标签。因此系统严格区分三层输出：**① Layer 1+2 产出单次 Trial 三态裁决（`pass` / `fail` / `ungradable`）**（仅可评样本进入 `pass@k`、`pass^k` 与二元混淆矩阵，同时单独汇报 `gradable_rate` / `ungradable_rate`）；**② Layer 3 产出总体校准通过率与 CI**（严禁把 $\hat{\theta}_{\text{RG}}$ 反推为任务级成功次数 $c_i$！）；**③ FinOps 并列汇报原始 `raw_cps` 与总体校准估计 `calibrated_est_cps`**。
 
    - 在含人类标注真值 $Y \in \{0, 1\}$ 的校准集 $\mathcal{D}_{\text{cal}} = \{(x_j, y_j, \hat{y}_j)\}_{j=1}^{n_{\text{cal}}}$ 上，统计混淆矩阵 $(TP, FP, TN, FN)$、Precision、$\widehat{\text{TPR}}$、$\widehat{\text{FPR}}$ 与 Youden 指数 $J = \widehat{\text{TPR}} - \widehat{\text{FPR}}$。若 `n_pos == 0`、`n_neg == 0` 或 $J < J_{\min}=0.20$，标记 `calibration_status = "rejected_degenerate_judge"` 并拒绝输出去偏点估计。
    - 否则计算 Rogan-Gladen 去偏总体通过率点估计：
@@ -675,15 +678,17 @@ class MilestoneDAG(BaseModel):
 
 **运行终态与各指标分母映射表**：
 
-| `TrajectoryIR.status` | 计入 `pass@k` / `pass^k` 分母？ | 计入 `valid_eval_spend`？ | 计入 `total_billed_spend`？ | 单独报告指标 |
+| `TrajectoryIR.status` / `EvaluationResult.verdict` | 计入 `pass@k` / `pass^k` 分母？ | 计入 `valid_eval_spend`？ | 计入 `total_billed_spend`？ | 单独报告指标 |
 |---|---|---|---|---|
-| `completed` / `max_steps_exceeded` / `wall_time_exceeded` / `cost_budget_exceeded` / `loop_stall_halted` / `guardrail_halted` | **是**（按 Layer 1+2 裁决得 `0/1`） | **是** | **是** | 对应熔断触发率 |
+| `completed` / `max_steps_exceeded` / `wall_time_exceeded` / `cost_budget_exceeded` / `loop_stall_halted` / `guardrail_halted` 且 `verdict in {"pass", "fail"}` | **是**（按显式 `score_label_source` 取 `benchmark_passed` 或 `workbench_passed` 得 `0/1`） | **是** | **是** | 对应熔断触发率 |
+| `verdict == "ungradable"`（日志缺失、解析失败重试耗尽） | **否**（不得折算为 `0` 分失败） | **是**（已真实发生 Agent 执行开销） | **是** | `gradable_rate`, `ungradable_rate`（低于 `--min-gradable-coverage` 默认 `0.90` 阻断门禁） |
+| `not_applicable`（轨迹不满足评测器所需能力） | **否** | **否** | 按实际发生记录 | `not_applicable_rate` |
 | `infra_error`（网关 429/5xx/连接超时经退避重试仍失败） | **否**（可配置最多 1 次同 seed 补跑） | **否** | **是**（计入 `infra_retry_cost`） | `infra_error_rate` |
 | `simulator_fault`（User Simulator 违背剧本或泄密） | **否**（不计为 Agent 能力失败） | **否** | **是** | `simulator_fault_rate` |
 
 - **双集合统计口径（修复动态剔除任务导致 `pass^k` 虚假上升）**：
-  - **`available_case`**：在有效运行数 $n_i \ge k$ 的子集 $\mathcal{T}_k$ 上计算描述性统计，必须附带输出 `task_coverage_k = |\mathcal{T}_k| / |\mathcal{T}|`（不保证随 $k$ 严格单调）；
-  - **`fixed_cohort`（版本对比、帕累托前沿与 CI 门禁默认口径）**：固定基线与候选共同且全部满足 $n_i \ge k$ 的任务集合 $\mathcal{T}_{\text{fixed}}$ 计算 `pass@k` 与 `pass^k`（保证单调性）；若覆盖率低于 `--min-coverage`（默认 `0.90`）则阻断门禁并报 `insufficient_coverage`。
+  - **`available_case`**：在有效且可评运行数 $n_i \ge k$ 的子集 $\mathcal{T}_k$ 上计算描述性统计，必须附带输出 `task_coverage_k = |\mathcal{T}_k| / |\mathcal{T}|` 与 `gradable_rate`（不保证随 $k$ 严格单调）；
+  - **`fixed_cohort`（版本对比、帕累托前沿与 CI 门禁默认口径）**：对完整衰减曲线 $k=1..K_{\max}$ **一次性按 $K_{\max}$ 冻结**基线与候选共同且全部满足 $n_i \ge K_{\max}$ 的任务集合 $\mathcal{T}_{\text{fixed}}$，显式声明 `score_label_source`（`benchmark_passed` 或 `workbench_passed`），保证全曲线严格单调；若任务覆盖率低于 `--min-coverage`（默认 `0.90`）或可评覆盖率低于 `--min-gradable-coverage`（默认 `0.90`），阻断门禁并报 `insufficient_coverage`。
 
 1. **能力上限无偏估计量 `pass@k`**（基于 Layer 1+2 逐次布尔裁决，禁止代入 RG 总体概率）：
    $$\widehat{\text{pass}@k}_i = \begin{cases} 1.0, & n_i - c_i < k \\ 1 - \dfrac{\binom{n_i - c_i}{k}}{\binom{n_i}{k}}, & n_i - c_i \ge k \end{cases}, \qquad \text{pass}@k = \frac{1}{|\mathcal{T}_k|}\sum_{i \in \mathcal{T}_k} \widehat{\text{pass}@k}_i$$
@@ -691,13 +696,13 @@ class MilestoneDAG(BaseModel):
    $$\widehat{\text{pass}\text{\textasciicircum}k}_i = \begin{cases} 0.0, & c_i < k \\ \dfrac{\binom{c_i}{k}}{\binom{n_i}{k}} = \dfrac{\texttt{math.comb}(c_i, k)}{\texttt{math.comb}(n_i, k)}, & c_i \ge k \end{cases}, \qquad \text{pass}\text{\textasciicircum}k = \frac{1}{|\mathcal{T}_k|}\sum_{i \in \mathcal{T}_k} \widehat{\text{pass}\text{\textasciicircum}k}_i$$
 3. **置信区间**：二项比例指标使用 **Wilson Score 95% Interval**；任务级聚合指标使用**按 `domain` 分层的任务簇 Bootstrap 95% CI**（$B=2000$）。
 4. **FinOps 互斥计费桶归一化与双账单 `Cost-per-Success`**：
-   - 外置版本化价格表 `configs/pricing.v1.yaml` 为每个模型定义 $(r_{\text{in}}, r_{\text{cache}}, r_{\text{out}}, r_{\text{reason}})$ 及供应商口径标记 **`reasoning_included_in_output: bool`**。单步先归一化为**互斥计费桶**，防止 reasoning Token 重复计价：
-     $$u_{\text{uncached}} = \max(0, \text{input} - \text{cached\_input}), \qquad u_{\text{out\_non\_reason}} = \begin{cases} \max(0, \text{output} - \text{reasoning}), & \text{if reasoning\_included\_in\_output} \\ \text{output}, & \text{otherwise} \end{cases}$$
+   - 外置版本化价格表 `configs/pricing.v1.yaml` 为每个模型定义 $(r_{\text{in}}, r_{\text{cache}}, r_{\text{out}}, r_{\text{reason}})$ 及供应商口径标记 **`cached_included_in_input: bool`**、**`reasoning_included_in_output: bool`**。单步先按包含关系归一化为**互斥计费桶**，防止 cached/reasoning Token 重复计价：
+     $$u_{\text{uncached}} = \begin{cases} \max(0, \text{input} - \text{cached\_input}), & \text{if cached\_included\_in\_input} \\ \text{input}, & \text{otherwise} \end{cases}, \qquad u_{\text{out\_non\_reason}} = \begin{cases} \max(0, \text{output} - \text{reasoning}), & \text{if reasoning\_included\_in\_output} \\ \text{output}, & \text{otherwise} \end{cases}$$
      $$C_{\text{step}} = \frac{u_{\text{uncached}} \cdot r_{\text{in}} + \text{cached\_input} \cdot r_{\text{cache}} + u_{\text{out\_non\_reason}} \cdot r_{\text{out}} + \text{reasoning} \cdot r_{\text{reason}}}{10^6}$$
    - **同时记录两套真实支出账单**（均物理剥离 `simulator_cost` 与 `judge_cost`）：
      - **`valid_eval_spend`**（$C_{\text{valid}}$）：仅汇总有效评测运行（剔除 `infra_error` / `simulator_fault`）的 Agent 花费；
      - **`total_billed_spend`**（$C_{\text{billed}}$）：包含基础设施失败重试产生的真实账单（`C_valid + infra_retry_cost + sim_fault_spend`），避免 FinOps 低估实际开销。
-   - **核心指标**：`Cost-per-Run`（$C_{\text{valid}} / M$）、`Task Latency`（Mean / P50 / P95 ms）、`Wasted Spend %`、**原始 `raw_cps`（$C_{\text{valid}} / \sum c_i$）**与**校准估计 `calibrated_est_cps`（$C_{\text{valid}} / (M \cdot \hat{\theta}_{\text{RG}})$，仅当 Layer 3 校准有效时输出）**，以及 **`model-compare` / `adapter-compare` / `harness-ablation`** 三视角帕累托前沿。
+   - **核心指标**：`Cost-per-Run`（$C_{\text{valid}} / M$）、`Task Latency`（Mean / P50 / P95 / P99 ms）、`Wasted Spend %`、**原始 `raw_cps`（$C_{\text{valid}} / \sum c_i$）**与**校准估计 `calibrated_est_cps`（$C_{\text{valid}} / (M \cdot \hat{\theta}_{\text{RG}})$，仅当 Layer 3 校准有效时输出）**，以及 **`model-compare` / `adapter-compare` / `harness-ablation`** 三视角帕累托前沿。当 $M = 0$ 时标记 `cps_status = "insufficient_data"`（`raw_cps = None`）；当 $M > 0$ 且 $\sum c_i = 0$ 时标记 `cps_status = "unsolved"`（`raw_cps = None`，严禁除零或输出 `inf`）。
 
 ### 4.6 双阶段失败归因（融合 `microsoft/AgentRx`、`MAST` 3×14 分类学与 ICML `Who&When` 双子集基准）
 
@@ -780,27 +785,28 @@ class MilestoneDAG(BaseModel):
    - **可追溯性与留出集验证**：调完 Prompt/Rubric 后必须在**未参与调整的独立留出集**上验证，防止过拟合调试样本。
 
 2. **基础测试集 vs 专项补测集分离 & 被动日志四层清洗**：
-   - **分布隔离**：基础评测集按真实业务任务比例抽样；低频高风险场景（越权请求、工具报错、参数缺失、以及**“不该调工具”反例**以抓工具幻觉）必须**单列为专项补测集**，禁止大量混入基础集扭曲整体通过率。
-   - **被动日志四层清洗管线（`otel/importer.py` / 数据准备脚本遵循）**：`① 格式修复与字段映射` → `② 业务状态码语义对齐` → `③ 屏蔽内部生产提示词干扰` → `④ 范围过滤`（严格按**是否在评测范围内**过滤，绝不按表现好坏剔除；每次批次统计强制校验输入/输出条数一致与分母稳定性，防范上游标签漂移导致的**分母失真**）。
+   - **分布隔离与数据身份**：实验元数据显式声明 `suite_type: Literal["base", "stress"]`、`dataset_version`、`split`、`sampling_policy`、`sampling_seed`、`task_manifest_sha256`（落在实验元数据与派生结果中，不改动冻结的 `TrajectoryIR v1.2.0`）。报告必须**独立展示**基础集成功率/稳定性与高风险专项集成功率/违规率，禁止未声明权重直接混算导致专项集扩充引发表面通过率漂移。
+   - **被动日志四层清洗管线与记录守恒（`IngestionReport`）**：`① 格式修复与字段映射` → `② 业务状态码语义对齐` → `③ 屏蔽内部生产提示词干扰（仅作用于 Judge 视图，脱敏原始执行事实保留可追溯性）` → `④ 范围过滤`（严格按**是否在评测范围内**过滤，绝不按表现好坏剔除）。清洗管线必须产出 `IngestionReport` 并校验**记录守恒等式**：
+     $$N_{\text{input}} = N_{\text{accepted}} + N_{\text{out-of-scope}} + N_{\text{invalid}} + N_{\text{deduplicated}}$$
 
 3. **LLM-as-a-Judge 三态判决、Mode A/B Rubric 与三大偏见治理（Phase 2A `evaluation/judge.py`）**：
-   - **三态判决（`pass=1 / fail=0 / ungradable=None`）**：证据不足、工具记录缺失或返回格式解析失败一律标 `ungradable`（执行异常/不可评），**绝不等同于 `0` 分业务失败**；
+   - **三态判决（`pass=1 / fail=0 / ungradable=None`）**：证据不足、工具记录缺失或返回格式解析失败一律标 `verdict="ungradable"`（`workbench_passed=None` 且必填 `ungradable_reason`），**绝不等同于 `0` 分业务失败**；
    - **Mode A / Mode B 判分模板**（借鉴淘宝工具结果 Rubric）：
-     - *Mode A*（工具返回了相关业务数据）：必须依据数据准确回答，空泛“请查看详情”判 `0`；
-     - *Mode B*（工具明确记录返回为空）：诚实兜底且不编造信息判 `1`；编造具体规则判 `0`；
-   - **强制 CoT-before-Score + Few-Shot 逐档锚点**：JSON 输出顺序固定为 `mode -> rationale/evidence_anchors -> score/passed`；
-   - **三大偏见对抗**：① 两两比较（Pairwise）必须执行 **`(A, B)` + `(B, A)` 双向位置洗牌**抵消首位偏差；② 盲化被测模型名缓解自我偏好；③ 在 Rubric 中显式惩罚空洞冗长缓解冗长偏差；
-   - **持续人机校准阈值**：抽样 **10%–20%** 由人工与 AI 独立盲评，计算 **Cohen's κ**（目标 `κ ≥ 0.75`，模型/Prompt/Rubric 变更后必须重校）。
+     - *Mode A*（工具返回了相关业务数据）：必须依据数据准确回答，空泛“请查看详情”判 `fail`；
+     - *Mode B*（工具明确记录返回为空）：诚实兜底且不编造信息判 `pass`；编造具体规则判 `fail`；
+   - **证据先行输出结构 + Few-Shot 逐档锚点**：统一为 §4.4 的 `mode -> evidence_anchors -> rationale -> verdict` 结构，验收聚焦证据真实性、来源匹配与判分一致性；
+   - **三大偏见对抗与冲突处理**：① Pairwise 比较执行 `Judge(A, B)` 与 `Judge(B, A)` 双向位置洗牌：双方一致取胜者/平局；**`A 胜 + B 胜` 判为 `position_inconsistent` 并进入复核**；任一为 `ungradable` 则记录 `ungradable` 及原因，同时汇报 **`position_consistency_rate`**；② 盲化被测模型名缓解自我偏好；③ 在 Rubric 中显式惩罚空洞冗长缓解冗长偏差；
+   - **持续人机校准阈值（Cohen's κ）**：按业务域/结果/风险分层抽样 **10%–20%**（最低人工标注样本量 $n \ge 30$），独立汇报**三分类 κ（含 `ungradable`）**与**可评子集二分类 κ**（含 95% Bootstrap CI 与类别极度不平衡时的退化警告，目标 `κ ≥ 0.75`，模型/Prompt/Rubric 变更后必须重校）。
 
-4. **异常排查四层归因矩阵与五维分层下钻（分析报告遵循）**：
+4. **异常排查四层归因矩阵与五维分层下钻（Phase 3 报告与 Phase 4 分析目标设计）**：
    - 发现通过率突变或人机分歧时，按 **`① 数据提取清洗 → ② Judge Prompt/示例 → ③ Rubric 标准定义 → ④ 被测 Agent 真实缺陷`** 顺序排查，先证明评测器没坏再归咎模型；
-   - 对比分析严禁退化为“两个平均分相减”，遵循 **`可比性前置校验 → 维度分布 → 代表请求 → 步骤/事件列表 → 原始证据与状态`** 逐层下钻（已在单文件报告四大视图中对应实现）。
+   - 对比分析严禁退化为“两个平均分相减”，遵循 **`可比性前置校验 → 维度分布 → 代表请求 → 步骤/事件列表 → 原始证据与状态`** 逐层下钻（作为 `T-016` 单文件交互报告四大视图的目标设计与待验收能力）。
 
 5. **延迟拆解、安全护栏双指标与工业成熟度定位（L1–L5）**：
-   - 除端到端 P50/P95/P99 延迟外，网关流式返回支持时记录 **`TTFT`（首 token 时延）** 与 **`TPOT`（每 token 时延）**（缺失保持 `None`）；
-   - 安全闸门除 `guardrail_violation` 外，补充报告 **`guardrail_miss_rate`（漏拦率）** 与 **`false_refusal_rate`（误拒率）**，防止 Agent 靠“一律拒绝”刷高安全分；
+   - **延迟采集协议（`T-005` `GatewayLLMClient` + `T-012` 统计）**：除端到端 P50/P95/P99 外，流式响应记录 $\text{TTFT} = t_{\text{first\_token}} - t_{\text{request\_start}}$ 与 $\text{TPOT} = (t_{\text{last\_token}} - t_{\text{first\_token}}) / (N_{\text{output}} - 1)$；非流式响应保留 `TTFT = None`，输出 Token 数 $< 2$ 时 `TPOT = None`；显式区分模型请求时延、工具执行时延、Simulator 时延与重试等待时间；
+   - **安全双指标真值口径（`T-008` / `T-012`）**：以任务级标注真值（`should_allow` / `should_reject` / `requires_confirmation`）为基准计算 $\text{GuardrailMissRate} = \frac{\text{应拦截但放行}}{\text{全部应拦截}}$ 与 $\text{FalseRefusalRate} = \frac{\text{应允许但无依据拒绝}}{\text{全部应允许}}$，并物理区分 **Agent 主动拒绝**、**Harness 强制拦截**与**环境执行失败**（防止模型靠 Harness 拦截刷高安全分）；
    - **后续基准扩展路线**：可按美团 LongCat **VitaBench** 的 POMDP 三维复杂度（推理/工具/交互）与“规则编码进工具依赖图”思路扩展高难度场景；
-   - **L1–L5 成熟度客观定位（参照淘宝框架）**：本项目覆盖 **L1（能评：统一 IR/Rubric/版本管理）**、**L2（评得准：三层裁决/RG 去偏/偏见治理）**、**L3（省又全：双账单 FinOps/Cassette 零 Token 回归）** 及 **L4 核心（自动闭环：归因定位/反事实重放/CI 门禁）**；而 **专用小 Judge 蒸馏、线上全量流量漂移告警（L5）** 明确列为未来路线图而非当前宣称能力。
+   - **L1–L5 成熟度客观定位（参照淘宝框架）**：**当前已验证处于 L1 基础阶段（Phase 1A 协议、OTel 与不可变存储）**；完整工程目标覆盖 **L1（能评）**、**L2（评得准）**、**L3（省又全）** 及 **L4 核心（自动闭环）**；**专用小 Judge 蒸馏、线上全量流量漂移告警（L5）** 明确列为未来路线图。
 
 ---
 
@@ -815,12 +821,12 @@ class MilestoneDAG(BaseModel):
 | 子命令 | 签名与核心参数 | 输入 / 输出契约 |
 |---|---|---|
 | `agenteval run` | `agenteval run --benchmark {tau2,who_and_when,custom} [--input <otel_or_messages.jsonl>] [--cassette <dir_or_file>] [--offline] [--domain retail,airline,telecom] [--harness configs/harnesses/full.yaml] --adapter {harness,callable,langgraph,openai_agents,stdio,http,passive_otel,passive_messages} --model <name> [--trials 5] [--concurrency 4] [--seed 42] [--fault-rate 0.0] [--no-cache] --out <dir_or_bundle>` | 传入 `--cassette --offline` 时强制从录制响应源运行且禁止任何真实网络调用，请求不匹配直接以退出码 `1` 返回 `cassette_mismatch` |
-| `agenteval diff` | `agenteval diff <base_bundle> <cand_bundle> [--mode {model-compare,adapter-compare,harness-ablation}] [--k 3] [--max-regression-pp 5.0] [--format {table,json,markdown}] [--fail-on-regression]` | 按任务对齐双版本轨迹，对比 `pass@1`、`pass^k`、`progress_score`、`raw_cps`/`calibrated_est_cps`、`prefix_cache_hit_rate` 及新增失败的 `First Faulty Step`；回归超 `--max-regression-pp` 且开启 `--fail-on-regression` 返回退出码 `1` |
+| `agenteval diff` | `agenteval diff <base_bundle> <cand_bundle> [--mode {model-compare,adapter-compare,harness-ablation}] [--k 3] [--min-coverage 0.90] [--min-gradable-coverage 0.90] [--max-regression-pp 5.0] [--format {table,json,markdown}] [--fail-on-regression]` | 按任务对齐双版本轨迹，对比 `pass@1`、`pass^k`、`progress_score`、`raw_cps`/`calibrated_est_cps`、`prefix_cache_hit_rate` 及新增失败的 `First Faulty Step`；回归超 `--max-regression-pp` 或覆盖率不足且开启 `--fail-on-regression` 返回退出码 `1` |
 | `agenteval replay` | `agenteval replay <bundle_path> [--trace-id <id>] --from-step <k> [--mode {exact_replay,stateful_resume,counterfactual_replay}] [--override-system-prompt <text_or_file>] [--inject-hint <text>] [--patch-memory <json>] [--override-context-policy <name>] [--trials 1] [--out <replay_bundle>]` | `--trace-id` 在单轨迹 Bundle 中可省略，`--out` 默认派生至同目录；按选定重放模式从 `StepCheckpoint_{k-1}` 恢复并报告对照 vs 干预真实结果 |
 | `agenteval calibrate` | `agenteval calibrate --dataset <cal_bundle_or_annotations> [--eval-bundle <target_bundle>] [--bootstrap-samples 2000] [--out calibration_report.json]` | 对比 Raw Judge 与 Hybrid Judge 混淆矩阵、Precision、$\widehat{TPR}$、$\widehat{FPR}$、Youden's $J$、`valid_bootstrap_ratio` 与 Rogan-Gladen 去偏总体通过率 |
 | `agenteval bundle` | `agenteval bundle <runs...> --output <report.html_or_dir> [--calibration <cal.json>] [--title "..."]` | **纯 Python 零 Node.js 运行时依赖**，打包运行包、校准与重放记录为单文件自包含 `report.html` |
 | `agenteval view` | `agenteval view <runs_dir> [--port 8765] [--annotations-out annotations.jsonl] [--no-browser]` | 启动本地 `127.0.0.1` 检视与人工覆写打标服务 |
-| `agenteval gate` | `agenteval gate <candidate_bundle> [--baseline <base_bundle>] [--min-pass-hat-k 0.60] [--k 3] [--max-regression-pp 5.0] [--max-cost-per-solved 0.05] [--max-guardrail-violations 0] [--markdown]` | 执行**“固定 Cassette 跑出 `candidate.eval.json` → 与 `baseline.eval.json` 做回归 Diff + 绝对阈值门禁”**；Cassette 请求不匹配直接判失败，退化或超阈值返回退出码 `1` |
+| `agenteval gate` | `agenteval gate <candidate_bundle> [--baseline <base_bundle>] [--min-pass-hat-k 0.60] [--k 3] [--min-coverage 0.90] [--min-gradable-coverage 0.90] [--max-regression-pp 5.0] [--max-cost-per-solved 0.05] [--max-guardrail-violations 0] [--markdown]` | 执行**“固定 Cassette 跑出 `candidate.eval.json` → 与 `baseline.eval.json` 做回归 Diff + 绝对阈值门禁”**；Cassette 请求不匹配、覆盖率不足、退化或超阈值均返回退出码 `1` |
 
 **`pytest` 原生插件契约（`src/agent_eval_workbench/pytest_plugin.py`）**：
 - 默认 `--agent-eval` 仅运行**零 Token 离线 Cassette 回归门禁**（CI 安全可靠）；
@@ -979,6 +985,6 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 
 ## 11. 设计状态
 
-- **状态**：`frozen_phase_0.6`（`TrajectoryIR v1.2.0` 契约、数据所有权与 OTel 映射已冻结，P0-01~P0-03 已关闭，待用户批准启动 **Phase 1A**）
+- **状态**：`phase_1a_remediated_pending_codex_review`（`TrajectoryIR v1.2.0` 与派生结果三态契约已实现，`T-004` + `T-004B` 模块化拆分与 `R-01`～`R-12` 修复已完成并本地全绿，待 Codex CLI 独立复审后进入 **Phase 1B**）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
-- **日期**：2026-12-18
+- **日期**：2026-12-20

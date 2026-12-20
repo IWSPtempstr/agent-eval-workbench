@@ -34,7 +34,7 @@
 
 ---
 
-## Phase 0.5 — 审核问题关闭：解耦协议、数学口径、重放语义与任务重拆分（当前阶段）
+## Phase 0.5 / 0.6 — 审核问题关闭：解耦协议、数学口径、重放语义与任务重拆分
 
 ### T-003B — 第一轮审核修订：解耦模型与任务重拆分
 
@@ -57,7 +57,7 @@
 ### T-004 — 实现 `TrajectoryIR v1.2.0`、派生结果 Schema、OTel 双向桥、`CassetteStore` 与 `tests/test_security.py`
 
 - 状态：`done`
-- 前置依赖：`T-003B`（且 Phase 0.5 获用户批准）
+- 前置依赖：`T-003C`（且 Phase 0.6 冻结通过）
 - 涉及文件：
   - `src/agent_eval_workbench/schemas/__init__.py`
   - `src/agent_eval_workbench/schemas/trajectory.py`
@@ -70,7 +70,20 @@
   - `tests/test_security.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q && /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_trajectory_ir.py tests/test_security.py -q`
 - 预期证据：主动/被动轨迹（含官方 OTel `gen_ai.usage.cache_read.input_tokens` 与 `gen_ai.usage.reasoning.output_tokens`）均通过校验，同一轨迹支持挂载多次独立 Judge/重定价派生结果，`CassetteStore` 内容寻址可离线读取，独立安全测试套件通过。
-- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`15 files already formatted`）、`pytest -q`（**`76 passed in 1.19s`**）、targeted `pytest tests/test_trajectory_ir.py tests/test_security.py -q`（**`58 passed in 0.91s`**）；覆盖 `TrajectoryIR v1.2.0` P0-01/P0-02/P0-03 全部反例与能力门控、`steps[*].step_index` 唯一递增与 `tool_calls[*].call_id` 唯一、Draft 2020-12 Schema 导出、官方/legacy OTel 属性名无损 round-trip 与缺失字段保持 `None`、同一 trace 多版本独立派生结果、`CassetteStore` JSON/SQLite 双后端内容寻址与篡改检测及不可变冲突拒绝、`SecretRedactor` 脱敏与全仓零密钥扫描。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`15 files already formatted`）、`pytest -q`（**`76 passed in 1.19s`**）、targeted `pytest tests/test_trajectory_ir.py tests/test_security.py -q`（**`58 passed in 0.91s`**）；Commit `09b94b3`，经 Codex CLI 独立审核发现 `R-01`～`R-12`，已转入 `T-004B` 闭环修复。
+
+### T-004B — Phase 1A 模块化重构、`R-01`～`R-12` 闭环修复与三态裁决契约对齐（待 Codex 独立复审）
+
+- 状态：`done`
+- 前置依赖：`T-004`
+- 涉及文件：
+  - `AGENTS.md`
+  - `src/agent_eval_workbench/schemas/{__init__,primitives,trajectory,trajectory_schema,bundle,results}.py`
+  - `src/agent_eval_workbench/otel/{__init__,attributes,common,exporter,importer,messages}.py`（删除 `bridge.py`）
+  - `src/agent_eval_workbench/sandbox/{__init__,cassette,cassette_common,cassette_json,cassette_sqlite}.py`
+  - `tests/{_support,test_trajectory_ir,test_result_schemas,test_execution_identity,test_otel_bridge,test_cassette_store,test_cassette_integrity}.py`
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 实际证据：Commit `89ddc6d` + 三态裁决/文档收口提交；全部 21 个源文件 ≤400 行、全部 10 个测试文件 ≤450 行；`R-01`～`R-12` 全部闭环并补齐回归单测；`EvaluationResult` 新增 `verdict`（`pass`/`fail`/`ungradable`）与 `ungradable_reason` 一致性校验，`MetricsResult` 新增 `gradable_rate`/`ungradable_rate`/`score_label_source`/`cps_status`；待 Codex CLI 独立复审通过后解锁 `T-005`。
 
 ---
 
@@ -79,7 +92,7 @@
 ### T-005 — 实现 `GatewayLLMClient`、`tau2-bench` `retail` 确定性环境与 `DeterministicUserSimulator`
 
 - 状态：`pending`
-- 前置依赖：`T-004`
+- 前置依赖：`T-004B`（且 Codex 独立复审通过）
 - 涉及文件：
   - `src/agent_eval_workbench/gateway/client.py`
   - `src/agent_eval_workbench/sandbox/state_machine.py`
@@ -89,7 +102,7 @@
   - `tests/fixtures/tau2_retail_sample.json`
   - `tests/test_sandbox_core.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_sandbox_core.py -q`
-- 预期证据：网关客户端剥离 `reasoning_effort`；`Before/AfterToolCall` 钩子同 seed 确定性注入故障；`retail` 单域任务可从执行跑到 `get_data_hash()` + 行级 Diff 验证；`simulator_cost` 与 `agent_cost` 物理分账。
+- 预期证据：网关客户端剥离 `reasoning_effort` 并在流式模式下采集 `TTFT`/`TPOT`（非流式/短输出保留 `None`）；`Before/AfterToolCall` 钩子同 seed 确定性注入故障；`retail` 单域任务（含 `suite_type` base/stress 元数据）可从执行跑到按 `reward_basis` 调度的 `get_data_hash()` + 行级 Diff 验证；`simulator_cost` 与 `agent_cost` 物理分账。
 
 ---
 
@@ -117,7 +130,7 @@
 - 前置依赖：`T-006`
 - 涉及文件：`src/agent_eval_workbench/harness/tools.py`, `tests/test_harness_tools.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_harness_tools.py -q`
-- 预期证据：Schema 预校验、风险权限门禁、`idempotency_key`（`pending -> committed | failed_retryable | failed_terminal`）、混沌钩子与脱敏落盘全部通过独立测试。
+- 预期证据：Schema 预校验、风险权限门禁（区分 Agent 主动拒绝、Harness 强制拦截与环境执行失败以支撑 `guardrail_miss_rate`/`false_refusal_rate`）、`idempotency_key`（含并发 `pending` 互斥与 `commit_unknown`）、混沌钩子与脱敏落盘全部通过独立测试。
 
 ### T-009 — 实现 `HarnessRuntime`（并发预算预留/结算、多维熔断、完整 `StepCheckpoint` 与 `exact_replay`/`stateful_resume`）
 
@@ -153,7 +166,7 @@
 - 前置依赖：`T-011`
 - 涉及文件：`configs/pricing.v1.yaml`, `src/agent_eval_workbench/metrics/{stability,finops}.py`, `tests/test_metrics_and_finops.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_metrics_and_finops.py -q`
-- 预期证据：`infra_error`/`simulator_fault` 分母隔离与 `task_coverage_k` 精确，`reasoning_included_in_output` 防重复计价，输出 `valid_eval_spend`/`total_billed_spend`/`raw_cps`/`calibrated_est_cps` 与三视角帕累托前沿。
+- 预期证据：`infra_error`/`simulator_fault`/`ungradable` 分母隔离、`fixed_cohort` 按最大 $K$ 一次性冻结、`task_coverage_k`/`gradable_rate`/`ungradable_rate` 与 `score_label_source` 显式输出，`cached_included_in_input` 与 `reasoning_included_in_output` 防重复计价，零分母输出 `cps_status`（`unsolved`/`insufficient_data`），输出 `TTFT`/`TPOT`/P99、`guardrail_miss_rate`/`false_refusal_rate`、`valid_eval_spend`/`total_billed_spend`/`raw_cps`/`calibrated_est_cps` 与三视角帕累托前沿。
 
 ---
 
@@ -193,7 +206,7 @@
 - 前置依赖：`T-011`, `T-012`, `T-013`
 - 涉及文件：`ui/**`, `src/agent_eval_workbench/_web_assets/report_template.html`, `src/agent_eval_workbench/bundle/exporter.py`, `tests/test_ui_bundle.py`
 - 验收命令：`pnpm --dir ui run build && /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_ui_bundle.py -q`
-- 预期证据：零外部 CDN 请求、四大交互视图数据挂载完整、反 AI Slop CSS 与无障碍断言全部通过。
+- 预期证据：零外部 CDN 请求、四大交互视图完整支持“可比性前置校验 → 维度分布 → 代表请求 → 步骤/事件 → 原始证据”五层下钻与 base/stress 套件分列展示、反 AI Slop CSS 与无障碍断言全部通过。
 
 ### T-017 — 实现 7 大 Rich CLI 子命令、FastAPI 本地校准服务与 `pytest --agent-eval` / `--agent-eval-live`
 
@@ -225,7 +238,7 @@
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_security.py -q
   /root/anaconda3/envs/agent-learning/bin/python -c "import json; from pathlib import Path; m=json.loads(Path('examples/benchmarks/phase4_manifest.json').read_text()); assert m['execution_fingerprint'] and len(m['models'])>=2 and m['task_coverage']>=0.9 and m['redacted'] is True"
   ```
-- 预期证据：完整留存实验协议哈希、原始脱敏 Bundle、多模型/单变量消融结果、配对 Bootstrap `ΔPrecision` 与 McNemar 校准报告、`Who&When` 双子集结果及成对反事实重放日志（允许如实呈现未达研究预期项），零密钥泄露。
+- 预期证据：完整留存实验协议哈希、原始脱敏 Bundle、被动清洗 `IngestionReport`（满足记录守恒）、base vs stress 套件分列结果、多模型/单变量消融结果、配对 Bootstrap `ΔPrecision` 与 McNemar 校准报告、三分类/二分类 Cohen's κ 与 `position_consistency_rate`、`Who&When` 双子集结果及成对反事实重放日志（允许如实呈现未达研究预期项），零密钥泄露。
 
 ### T-020 — 生成 `docs/report.html`、Playwright 四视图高清截图与最终文档体系
 
@@ -238,9 +251,9 @@
 
 ## 进度摘要
 
-- 已完成：5（`T-001` ~ `T-003`, `T-003B`, `T-003C` — Phase 0 / 0.5 / 0.6 全部完成）
+- 已完成：7（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B` — Phase 0 / 0.5 / 0.6 / 1A 本地验证完成）
 - 进行中：0
 - 阻塞：0
-- 待执行：17（`T-004` ~ `T-020`，按 `1A -> 1B -> 1C -> 2A -> 2B -> 3 -> 4` 纵向切片拆分）
-- 下一步：等待用户确认 Phase 0.6 协议冻结后启动 **Phase 1A（`T-004`）**。
-- 最后更新：2026-12-19
+- 待执行：16（`T-005` ~ `T-020`，总任务数 23）
+- 下一步：由 Codex CLI 对 Phase 1A（`T-004` + `T-004B`）及规范一致性进行独立复审，通过后启动 **Phase 1B（`T-005` `retail` 纵向切片）**。
+- 最后更新：2026-12-20

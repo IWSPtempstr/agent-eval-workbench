@@ -75,6 +75,9 @@ class EvaluationResult(_DerivedModel):
     judge_model_id: str | None = Field(pattern=r"\S")
     benchmark_passed: bool | None = None
     workbench_passed: bool | None = None
+    verdict: Literal["pass", "fail", "ungradable"] | None = None
+    ungradable_reason: str | None = Field(default=None, pattern=r"\S")
+    score_label_source: Literal["benchmark_passed", "workbench_passed"] | None = None
     benchmark_reward: float | None = None
     progress_score: float | None = None
     efficiency_score: float | None = None
@@ -107,6 +110,25 @@ class EvaluationResult(_DerivedModel):
             data.setdefault("reasoning_included_in_output", True)
             return TokenBreakdown.model_validate(data)
         return value
+
+    @model_validator(mode="after")
+    def _validate_three_state_verdict(self) -> EvaluationResult:
+        if self.verdict == "ungradable":
+            if self.ungradable_reason is None:
+                raise ValueError("verdict='ungradable' requires non-empty ungradable_reason")
+            if self.workbench_passed is not None:
+                raise ValueError("verdict='ungradable' requires workbench_passed to be None")
+        elif self.verdict == "pass":
+            if self.workbench_passed is False:
+                raise ValueError("verdict='pass' contradicts workbench_passed=False")
+            if self.ungradable_reason is not None:
+                raise ValueError("ungradable_reason is only valid when verdict='ungradable'")
+        elif self.verdict == "fail":
+            if self.workbench_passed is True:
+                raise ValueError("verdict='fail' contradicts workbench_passed=True")
+            if self.ungradable_reason is not None:
+                raise ValueError("ungradable_reason is only valid when verdict='ungradable'")
+        return self
 
 
 class CostResult(_DerivedModel):
@@ -208,6 +230,11 @@ class MetricsResult(_DerivedModel):
         validation_alias=AliasChoices("task_coverage_k", "coverage"),
     )
     min_coverage: float = 0.90
+    gradable_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    ungradable_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_gradable_coverage: float = Field(default=0.90, ge=0.0, le=1.0)
+    score_label_source: Literal["benchmark_passed", "workbench_passed"] | None = None
+    cps_status: Literal["valid", "unsolved", "insufficient_data"] | None = None
     coverage_status: str | None = None
     gate_status: str | None = None
     insufficient_coverage: bool | None = None

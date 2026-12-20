@@ -126,3 +126,72 @@ def test_calibration_metrics_and_replay_models() -> None:
     assert replay.replay_mode == "counterfactual_replay"
     with pytest.raises(ValidationError):
         ReplayRun(replay_mode="teleport")
+
+
+def test_evaluation_result_three_state_verdict_and_metrics_gradable_fields() -> None:
+    passed = EvaluationResult(
+        source_trace_id="a" * 32,
+        evaluator_version="eval-v2",
+        judge_model_id="judge-alpha",
+        workbench_passed=True,
+        verdict="pass",
+        score_label_source="workbench_passed",
+    )
+    assert passed.verdict == "pass"
+
+    failed = EvaluationResult(
+        source_trace_id="a" * 32,
+        evaluator_version="eval-v2",
+        judge_model_id="judge-alpha",
+        workbench_passed=False,
+        verdict="fail",
+    )
+    assert failed.verdict == "fail"
+
+    ungradable = EvaluationResult(
+        source_trace_id="a" * 32,
+        evaluator_version="eval-v2",
+        judge_model_id="judge-alpha",
+        verdict="ungradable",
+        ungradable_reason="missing_tool_observation",
+    )
+    assert ungradable.verdict == "ungradable"
+    assert ungradable.workbench_passed is None
+
+    with pytest.raises(ValidationError, match="ungradable_reason"):
+        EvaluationResult(
+            source_trace_id="a" * 32,
+            evaluator_version="eval-v2",
+            judge_model_id="judge-alpha",
+            verdict="ungradable",
+        )
+    with pytest.raises(ValidationError, match="workbench_passed"):
+        EvaluationResult(
+            source_trace_id="a" * 32,
+            evaluator_version="eval-v2",
+            judge_model_id="judge-alpha",
+            verdict="ungradable",
+            ungradable_reason="judge_parse_error",
+            workbench_passed=False,
+        )
+    with pytest.raises(ValidationError, match="contradicts"):
+        EvaluationResult(
+            source_trace_id="a" * 32,
+            evaluator_version="eval-v2",
+            judge_model_id="judge-alpha",
+            verdict="pass",
+            workbench_passed=False,
+        )
+
+    metrics = MetricsResult(
+        eval_bundle_id="f" * 64,
+        cohort_id="cohort-3state",
+        cohort_mode="fixed_cohort",
+        k=3,
+        gradable_rate=0.92,
+        ungradable_rate=0.08,
+        score_label_source="workbench_passed",
+        cps_status="unsolved",
+    )
+    assert metrics.gradable_rate == 0.92
+    assert metrics.cps_status == "unsolved"

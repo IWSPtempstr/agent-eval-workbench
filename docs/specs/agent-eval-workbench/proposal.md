@@ -142,10 +142,10 @@
 
 ## 9. 决策状态
 
-- **状态**：`frozen_phase_0.6`（`TrajectoryIR v1.2.0` 契约、数据所有权与 OTel 官方字段映射已冻结，P0-01~P0-03 已关闭，待用户批准启动 **Phase 1A**）
-- **需用户审阅确认的关键决策**：
-  1. 是否批准 `TrajectoryIR v1.1.0`（含 `TraceCapabilities`、可空字段、`actor_id`）及“原始事实 vs 派生对象解耦”数据模型？
-  2. 是否批准新的纵向切片推进顺序（`Phase 1A -> 1B (retail) -> 1C -> 2A -> 2B -> 3 -> 4`）？
+- **状态**：`phase_1a_remediated_pending_codex_review`（`TrajectoryIR v1.2.0`、派生对象三态契约、OTel 官方字段映射、CassetteStore 与模块化拆分 `T-004`/`T-004B` 已完成，待 Codex CLI 独立复审通过后进入 **Phase 1B**）
+- **已确认关键决策**：
+  1. 已批准 `TrajectoryIR v1.2.0`（含 `TraceCapabilities`、可空字段、`actor_id`）及“原始事实 vs 派生对象解耦”数据模型；
+  2. 已批准纵向切片推进顺序（`Phase 1A -> 1B (retail) -> 1C -> 2A -> 2B -> 3 -> 4`），每阶段完成后由 Codex CLI 独立审核；
   3. Phase 4 启动前将冻结 `design.md` §10 列出的完整实验协议与预算上限。
-- **用户确认**：待确认（Phase 0.5 审批点）
-- **日期**：2026-12-19
+- **用户确认**：已批准进入 Phase 1A 实施与修复收口
+- **日期**：2026-12-20

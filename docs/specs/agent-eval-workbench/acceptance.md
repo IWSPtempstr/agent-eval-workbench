@@ -6,7 +6,7 @@
 
 ## 1. 需求与范围核查
 
-- [x] 每个 `proposal.md` 目标（`G-1` ~ `G-8`）均在 `design.md` 中有明确模块/公式/Schema 设计，并在 `tasks.md`（`T-001` ~ `T-020`，含 `T-003B`、`T-003C`）中有独立验收项
+- [x] 每个 `proposal.md` 目标（`G-1` ~ `G-8`）均在 `design.md` 中有明确模块/公式/Schema 设计，并在 `tasks.md`（`T-001` ~ `T-020`，含 `T-003B`、`T-003C`、`T-004B`）中有独立验收项
 - [x] 非目标（多租户 SaaS、通用编排框架替代、RLHF 训练器、污染同级项目目录）未被隐式引入
 - [x] 待用户确认的开放问题与阶段审批点已在 `proposal.md` §7/§9 记录
 
@@ -16,7 +16,7 @@
 - [x] Phase 0：`pyproject.toml` 可编辑安装、`agenteval --version` 与 `pytest` 冒烟单测（含密钥脱敏与 `.gitignore` 护栏断言）通过
 - [x] Phase 0.5：初版 `TrajectoryIR v1.1.0` 解耦与阶段重拆分（Commit `ffda37e`）
 - [x] Phase 0.6：Draft 2020-12 `TrajectoryIR v1.2.0` Schema 契约测试（覆盖全部 P0-01 反例、纯原始事实与派生结果解耦、OTel 官方属性映射）通过
-- [x] Phase 1A：`TrajectoryIR v1.2.0`、派生结果 Schema、`EvalBundle`、`CassetteStore`、OTel 双向桥与 `tests/test_security.py` 通过
+- [ ] Phase 1A：`TrajectoryIR v1.2.0`、派生结果 Schema（含三态裁决）、`EvalBundle`、`CassetteStore`、OTel 双向桥、`tests/test_security.py` 与 `T-004B`（`R-01`～`R-12` 修复及模块化拆分）通过本地验证并获 Codex CLI 独立复审通过（当前本地全绿，待 Codex 复审）
 - [ ] Phase 1B：`retail` 单域纵向切片（执行 → 记录 → `get_data_hash` + 行级 Diff）与 `Before/AfterToolCall` 同种子故障复现通过
 - [ ] Phase 1C：`ContextManager`、`MemoryManager`（`clean_room`）、五段式 `ToolRegistry`（幂等状态机）与 `HarnessRuntime`（并发预算预留/结算、完整 `StepCheckpoint`、`exact_replay`）独立单测通过
 - [ ] Phase 2A：独立 `TrajectoryMatchEvaluator` 与修复三大反例后的 `MilestoneDAGEvaluator`、三层混合裁决（分离逐次判分与 RG 总体去偏 + 退化重采样保护）、`pass@k`/`pass^k` 分母覆盖率与双账单互斥 FinOps 单测通过
@@ -40,7 +40,7 @@
 
 ## 5. 文档一致性与交接台账
 
-- [ ] `proposal.md`、`design.md`、`tasks.md`、`acceptance.md` 互相一致，无冲突定义（待 Phase 0.6 复核确认）
+- [x] `proposal.md`、`design.md`、`tasks.md`、`acceptance.md` 已完成 `P0-02`/`P0-03`/`P1-01`～`P1-06` 同步对齐（待 Codex CLI 独立复核）
 - [x] 重要架构取舍（Milestone DAG vs 序列匹配、三层校准裁判、零 Node 依赖预编译单文件报告、`pass@k` vs `pass^k`）已在 `design.md` §8 记录
 - [x] `tasks.md` 状态与实际代码及测试证据完全同步
 - [x] 新会话仅阅读 `docs/specs/agent-eval-workbench/` 四份文件即可无损接续开发
@@ -59,4 +59,5 @@
 | 2026-12-19 | Phase 0.5 / `T-003B` | `ruff check .` & `ruff format --check .` & `pytest -q` | 成功：`ruff` 0 告警、6 files formatted、`pytest` **14 passed in 1.02s**（含 Draft 2020-12 Schema 与能力门控反例测试、C-01/C-05/C-07 自动化一致性校验及全仓零密钥扫描） | `tests/test_schema_contract.py` |
 | 2026-12-19 | Phase 0.6 / `T-003C` | `ruff check .` & `ruff format --check .` & `pytest -q` | 成功：`ruff` 0 告警、6 files formatted、`pytest` **18 passed in 1.19s**（验证 `TrajectoryIR v1.2.0` P0-01 全部 Schema 反例、P0-02 派生字段剥离、P0-03 OTel 官方属性名、`T-004` 结构化所有权及零密钥扫描） | `tests/test_schema_contract.py`, `pyproject.toml` |
 | 2026-12-19 | Docs / `docs/ref/11 Agent评测.md` 吸收 | 增补 `design.md` §4.7 与 `README.md` 交叉引用 | 成功：补强六维元评测标准、基础集/专项集分离、四层清洗、三态 Mode A/B Judge、三大偏见治理、四层异常排查、`TTFT`/`TPOT`/`false_refusal_rate` 与 L1–L5 成熟度定位 | `design.md` §4.7, `README.md` |
-| 2026-12-19 | Phase 1A / `T-004` | `ruff check .` & `ruff format --check .` & `pytest -q` & `pytest tests/test_trajectory_ir.py tests/test_security.py -q` | 成功：`ruff` 0 告警、15 files formatted、`pytest` **76 passed in 1.19s**、targeted **58 passed in 0.91s**（覆盖 P0-01/P0-02/P0-03 反例、跨字段唯一性、官方 OTel 属性名无损 round-trip 与缺失字段保持 `None`、多版本独立派生对象、`CassetteStore` JSON/SQLite 存取与篡改检测、`SecretRedactor` 脱敏及全仓零密钥扫描） | `src/agent_eval_workbench/{schemas,otel,sandbox}/`, `tests/test_trajectory_ir.py`, `tests/test_security.py` |
+| 2026-12-19 | Phase 1A / `T-004` | `ruff check .` & `ruff format --check .` & `pytest -q` & `pytest tests/test_trajectory_ir.py tests/test_security.py -q` | 成功：`ruff` 0 告警、15 files formatted、`pytest` **76 passed in 1.19s**、targeted **58 passed in 0.91s**（初版 Commit `09b94b3`，Codex 审核指出 `R-01`～`R-12`，转入 `T-004B` 修复） | `src/agent_eval_workbench/{schemas,otel,sandbox}/`, `tests/test_trajectory_ir.py`, `tests/test_security.py` |
+| 2026-12-20 | Phase 1A / `T-004B` + 文档收口 | `ruff check .` & `ruff format --check .` & `pytest -q` & `wc -l` | 成功：`ruff` 0 告警、31 files formatted、`pytest` **97 passed**；全仓 21 个源文件 ≤400L、10 个测试文件 ≤450L；闭环 `R-01`～`R-12` 及 `P0-02`/`P0-03`/`P1-01`～`P1-06`（待 Codex 独立复审） | `AGENTS.md`, `src/agent_eval_workbench/{schemas,otel,sandbox}/`, `tests/`, `docs/specs/agent-eval-workbench/` |
