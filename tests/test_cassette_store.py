@@ -278,3 +278,90 @@ def test_checkpoint_refs_enforced_by_cassette_before_persistence(tmp_path: Path)
     ):
         wrong_index.put(bundle)
     assert wrong_index.list_ids() == []
+
+
+# ---------------------------------------------------------------------------
+# F-01 / F-06 regressions: aliases, normalized addressing, get_model parity
+# ---------------------------------------------------------------------------
+
+
+def _bundle_payload(trajectory_key: str = "trajectories") -> dict[str, object]:
+    ref = _active_trajectory().checkpoint_refs[0]
+    return {
+        trajectory_key: [_active_trajectory().model_dump(mode="json")],
+        "snapshots": {ref: {"step": 0}},
+        "execution_metadata": {"source": "test"},
+    }
+
+
+def test_f06_dict_and_model_payloads_share_content_address(tmp_path: Path) -> None:
+    payload = _bundle_payload()
+    model = EvalBundle.model_validate(payload)
+    dict_store = CassetteStore.json_store(tmp_path / "dict")
+    model_store = CassetteStore.json_store(tmp_path / "model")
+
+    assert dict_store.put(payload) == model.bundle_id
+    assert model_store.put(model) == model.bundle_id
+
+    with_explicit_id = {**payload, "bundle_id": model.bundle_id}
+    explicit_store = CassetteStore.json_store(tmp_path / "explicit")
+    assert explicit_store.put(with_explicit_id) == model.bundle_id
+
+    restored = dict_store.get_model(model.bundle_id)
+    assert restored == model
+    assert dict_store.verify_bundle(model.bundle_id) is True
+
+
+@pytest.mark.parametrize("alias", ["traces", "trajectory_irs"])
+def test_cassette_recognizes_all_eval_bundle_trajectory_aliases(tmp_path: Path, alias: str) -> None:
+    aliased = _bundle_payload(alias)
+    canonical = _bundle_payload("trajectories")
+    expected_id = EvalBundle.model_validate(aliased).bundle_id
+
+    alias_store = CassetteStore.json_store(tmp_path / "alias")
+    canonical_store = CassetteStore.json_store(tmp_path / "canonical")
+    assert alias_store.put(aliased) == expected_id
+    assert canonical_store.put(canonical) == expected_id
+    restored = alias_store.get_model(expected_id)
+    assert len(restored.trajectories) == 1
+
+    broken_store = CassetteStore.json_store(tmp_path / f"broken-{alias}")
+    with pytest.raises(CassetteIntegrityError, match="Stored payload is not a valid EvalBundle"):
+        broken_store.put({alias: "not-a-list"})
+    assert broken_store.list_ids() == []
+
+
+def test_f06_explicit_stale_bundle_id_and_null_snapshots_rejected(tmp_path: Path) -> None:
+    payload = _bundle_payload()
+    model = EvalBundle.model_validate(payload)
+    stale = {**payload, "bundle_id": model.bundle_id, "execution_metadata": {"source": "changed"}}
+    stale_store = CassetteStore.json_store(tmp_path / "stale")
+    with pytest.raises(
+        CassetteIntegrityError, match="Invalid EvalBundle payload rejected before persistence"
+    ):
+        stale_store.put(stale)
+    assert stale_store.list_ids() == []
+    assert not (tmp_path / "stale").exists()
+
+    ref = _active_trajectory().checkpoint_refs[0]
+    null_snapshots = {**payload, "snapshots": {ref: None}}
+    null_store = CassetteStore.json_store(tmp_path / "null")
+    with pytest.raises(CassetteIntegrityError, match="Stored payload is not a valid EvalBundle"):
+        null_store.put(null_snapshots)
+    assert null_store.list_ids() == []
+
+
+def test_get_model_asserts_restored_bundle_id_matches_storage_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = CassetteStore.json_store(tmp_path)
+    bundle = EvalBundle(
+        trajectories=[_active_trajectory()],
+        snapshots={"ckpt://retail-002/0": {"step": 0}},
+    )
+    address = store.put(bundle)
+    drifted = bundle.model_copy(update={"bundle_id": "0" * 64})
+    monkeypatch.setattr(store, "_validate_bundle_mapping", lambda data: drifted)
+
+    with pytest.raises(CassetteIntegrityError, match="bundle_id does not match its storage key"):
+        store.get_model(address)

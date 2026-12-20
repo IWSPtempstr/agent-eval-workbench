@@ -14,6 +14,7 @@ from agent_eval_workbench.sandbox import (
     CassetteReadOnlyError,
     CassetteStore,
 )
+from agent_eval_workbench.sandbox.cassette_common import canonical_text, sha256_text
 from agent_eval_workbench.sandbox.cassette_sqlite import _connect_readonly
 from agent_eval_workbench.schemas import EvalBundle
 
@@ -105,3 +106,21 @@ def test_dual_backend_disagreeing_replicas_raise_explicit_error(
 
     with pytest.raises(CassetteIntegrityError, match="JSON and SQLite copies disagree"):
         store.get(cassette_id)
+
+
+@pytest.mark.parametrize("alias", ["trajectories", "traces", "trajectory_irs"])
+def test_get_model_and_verify_bundle_share_validation_for_stored_corruption(
+    tmp_path: Path, alias: str
+) -> None:
+    store = CassetteStore.json_store(tmp_path)
+    body = {alias: "not-a-list"}
+    key = sha256_text(canonical_text(body))
+    corrupted = {**body, "bundle_id": key}
+    (tmp_path / f"{key}.eval.json").write_text(canonical_text(corrupted), encoding="utf-8")
+
+    assert store.verify_integrity(key) is True
+    assert store.verify_bundle(key) is False
+    with pytest.raises(CassetteIntegrityError, match="Stored payload is not a valid EvalBundle"):
+        store.get_model(key)
+    with pytest.raises(CassetteIntegrityError, match="Stored payload is not a valid EvalBundle"):
+        store.get(key)

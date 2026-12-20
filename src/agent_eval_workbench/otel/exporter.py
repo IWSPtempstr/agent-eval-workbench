@@ -20,6 +20,8 @@ from agent_eval_workbench.otel.attributes import (
     ATTR_STEP_ROLE,
     ATTR_TASK_ID,
     ATTR_TRACE_JSON,
+    ATTR_TRACE_STEP_COUNT,
+    ATTR_TRACE_STEP_IDS,
     ATTR_TRIAL_INDEX,
     OTEL_CACHE_READ_INPUT_TOKENS,
     OTEL_INPUT_TOKENS,
@@ -65,6 +67,22 @@ def _span_attributes(step: Mapping[str, Any]) -> dict[str, Any]:
     return attrs
 
 
+def _trace_identity_attributes(trace_data: Mapping[str, Any]) -> dict[str, Any]:
+    raw_steps = trace_data.get("steps")
+    steps = (
+        [step for step in raw_steps if isinstance(step, Mapping)]
+        if isinstance(raw_steps, list)
+        else []
+    )
+    identities = [
+        {"step_index": step.get("step_index"), "span_id": step.get("span_id")} for step in steps
+    ]
+    return {
+        ATTR_TRACE_STEP_COUNT: len(identities),
+        ATTR_TRACE_STEP_IDS: canonical_json(identities),
+    }
+
+
 def _span_record(
     trace_data: Mapping[str, Any],
     step: Mapping[str, Any],
@@ -86,6 +104,7 @@ def _span_record(
     attrs[ATTR_STATUS] = trace_data.get("status")
     if include_trace_metadata:
         attrs[ATTR_TRACE_JSON] = canonical_json(trace_data)
+        attrs.update(_trace_identity_attributes(trace_data))
 
     start = step.get("started_at_ms")
     duration = step.get("duration_ms")
@@ -149,8 +168,9 @@ def trajectory_to_otel_jsonl(
             ATTR_TRIAL_INDEX: trace_data.get("trial_index"),
             ATTR_SEED: trace_data.get("seed"),
             ATTR_STATUS: trace_data.get("status"),
-            ATTR_TRACE_JSON: canonical_json(trace_data),
         }
+        attrs[ATTR_TRACE_JSON] = canonical_json(trace_data)
+        attrs.update(_trace_identity_attributes(trace_data))
         spans.append(
             {
                 "trace_id": trace_data.get("trace_id"),

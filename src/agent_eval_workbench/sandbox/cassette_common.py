@@ -62,18 +62,25 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_TRAJECTORY_ALIASES = ("trajectories", "traces", "trajectory_irs")
+
+
+def _has_trajectory_field(data: Mapping[str, Any]) -> bool:
+    return any(alias in data for alias in _TRAJECTORY_ALIASES)
+
+
 def is_bundle_payload(data: Any) -> bool:
     """Return whether ``data`` is a stored EvalBundle-shaped JSON object."""
     return (
         isinstance(data, Mapping)
-        and "trajectories" in data
+        and _has_trajectory_field(data)
         and isinstance(data.get("bundle_id"), str)
     )
 
 
 def looks_like_bundle(data: Any) -> bool:
     """Return whether a payload explicitly identifies itself as an EvalBundle."""
-    return isinstance(data, Mapping) and "trajectories" in data
+    return isinstance(data, Mapping) and _has_trajectory_field(data)
 
 
 def canonical_text(data: Any) -> str:

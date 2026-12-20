@@ -13,6 +13,7 @@ from agent_eval_workbench.otel.common import (
     _as_int,
     _as_nonnegative_int,
     _is_nonblank_str,
+    _loads_if_json,
 )
 from agent_eval_workbench.schemas.trajectory import (
     StepRecord,
@@ -65,6 +66,8 @@ ATTR_STEP_CONTENT = "agenteval.step.content"
 ATTR_STEP_REASONING = "agenteval.step.reasoning_summary"
 ATTR_STEP_CHECKPOINT_REF = "agenteval.step.checkpoint_ref"
 ATTR_TRACE_JSON = "agenteval.trace.json"
+ATTR_TRACE_STEP_COUNT = "agenteval.trace.step_count"
+ATTR_TRACE_STEP_IDS = "agenteval.trace.step_ids"
 ATTR_TASK_ID = "agenteval.task_id"
 ATTR_BENCHMARK = "agenteval.benchmark"
 ATTR_DOMAIN = "agenteval.domain"
@@ -222,7 +225,9 @@ def _has_explicit_actor_identity(
         return True
     if isinstance(base, Mapping) and _is_nonblank_str(base.get("actor_id")):
         return True
-    return False
+    if _is_nonblank_str(attrs.get("gen_ai.agent.id")):
+        return True
+    return _is_nonblank_str(attrs.get("gen_ai.agent.name"))
 
 
 def _aggregate_group(
@@ -285,3 +290,95 @@ def _has_agent_usage(ledger: UsageLedgers | None) -> bool:
     if ledger is None:
         return False
     return ledger.agent.input_tokens is not None and ledger.agent.output_tokens is not None
+
+
+def _validate_trace_identity_attrs(
+    trace_attrs: Mapping[str, Any], steps: Sequence[StepRecord]
+) -> None:
+    if ATTR_TRACE_STEP_COUNT in trace_attrs:
+        declared_count = _as_int(trace_attrs.get(ATTR_TRACE_STEP_COUNT))
+        if declared_count is None or declared_count != len(steps):
+            raise ValueError(
+                f"Embedded trace step count {declared_count!r} is inconsistent with "
+                f"{len(steps)} reconstructed steps"
+            )
+    if ATTR_TRACE_STEP_IDS in trace_attrs:
+        raw_ids = _loads_if_json(trace_attrs.get(ATTR_TRACE_STEP_IDS))
+        if not isinstance(raw_ids, Sequence) or isinstance(raw_ids, (str, bytes)):
+            raise ValueError("Embedded trace step identity attribute is not a sequence")
+        if len(raw_ids) != len(steps):
+            raise ValueError(
+                f"Embedded trace declares {len(raw_ids)} step identities but "
+                f"{len(steps)} steps were reconstructed"
+            )
+        for position, (item, actual) in enumerate(zip(raw_ids, steps, strict=True)):
+            if not isinstance(item, Mapping):
+                raise ValueError(f"Embedded trace step identity {position} is malformed")
+            expected_index = _as_int(item.get("step_index"))
+            expected_span_id = item.get("span_id")
+            if expected_index != actual.step_index or expected_span_id != actual.span_id:
+                raise ValueError(
+                    f"Embedded trace step identity mismatch at position {position}: "
+                    f"expected ({expected_index}, {expected_span_id!r}), "
+                    f"got ({actual.step_index}, {actual.span_id!r})"
+                )
+
+
+def _validate_embedded_trace(
+    trace_metadata: Mapping[str, Any],
+    trace_attrs: Mapping[str, Any],
+    steps: Sequence[StepRecord],
+) -> None:
+    """Reject OTel traces whose spans disagree with embedded trace semantics."""
+    expected_steps = trace_metadata.get("steps")
+    if isinstance(expected_steps, Sequence) and not isinstance(expected_steps, (str, bytes)):
+        if len(expected_steps) != len(steps):
+            raise ValueError(
+                f"Embedded trace metadata declares {len(expected_steps)} steps but "
+                f"{len(steps)} span steps were reconstructed"
+            )
+        for position, (expected_raw, actual) in enumerate(zip(expected_steps, steps, strict=True)):
+            if not isinstance(expected_raw, Mapping):
+                raise ValueError(f"Embedded trace step {position} is malformed")
+            expected_index = _as_int(expected_raw.get("step_index"))
+            expected_span_id = expected_raw.get("span_id")
+            if expected_index != actual.step_index or expected_span_id != actual.span_id:
+                raise ValueError(
+                    f"Embedded trace step identity mismatch at position {position}: "
+                    f"expected ({expected_index}, {expected_span_id!r}), "
+                    f"got ({actual.step_index}, {actual.span_id!r})"
+                )
+            expected_tokens = _embedded_tokens(expected_raw.get("tokens"))
+            if expected_tokens != actual.tokens:
+                raise ValueError(
+                    f"Official span metering attributes for step {actual.step_index} "
+                    "are inconsistent with embedded trace tokens"
+                )
+    _validate_trace_identity_attrs(trace_attrs, steps)
+
+    embedded_usage = trace_metadata.get("usage_ledgers")
+    if not isinstance(embedded_usage, Mapping):
+        return
+    computed = _aggregate_usage(steps)
+    if computed is None:
+        return
+    for actor_name in ("agent", "simulator"):
+        computed_actor = getattr(computed, actor_name)
+        embedded_actor = embedded_usage.get(actor_name)
+        if not isinstance(embedded_actor, Mapping):
+            continue
+        for field in (
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "reasoning_tokens",
+        ):
+            computed_value = getattr(computed_actor, field)
+            if computed_value is None:
+                continue
+            embedded_value = _as_int(embedded_actor.get(field))
+            if embedded_value != computed_value:
+                raise ValueError(
+                    f"Official span token usage {actor_name}.{field}={computed_value} "
+                    f"is inconsistent with embedded usage ledger value {embedded_value!r}"
+                )

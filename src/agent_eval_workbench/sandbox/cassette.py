@@ -1,9 +1,4 @@
-"""Content-addressed immutable cassette storage facade.
-
-Persists redacted JSON snapshots as ``<sha256>.eval.json`` files and/or rows in
-a SQLite database. Backend modules handle storage mechanics while this facade
-coordinates redaction, addressing, bundle validation and replica consistency.
-"""
+"""Content-addressed immutable cassette storage facade for JSON and SQLite snapshots."""
 
 from __future__ import annotations
 
@@ -46,6 +41,8 @@ from agent_eval_workbench.security import REDACTED_TOKEN, SecretLeakError, Secre
 
 _BACKENDS = {"json", "sqlite", "both"}
 _Key = str | os.PathLike[str] | BaseModel | Mapping[str, Any]
+_INVALID_BUNDLE_ID = "Invalid EvalBundle payload rejected before persistence"
+_INVALID_BUNDLE = "Stored payload is not a valid EvalBundle"
 
 
 class CassetteStore:
@@ -217,15 +214,15 @@ class CassetteStore:
         data = to_jsonable(payload)
         if not isinstance(data, Mapping):
             raise CassetteIntegrityError("Cassette payload root must be a JSON object")
-        if bundle_input and "bundle_id" in data:
+        if bundle_input:
+            has_id = "bundle_id" in data
             try:
-                EvalBundle.model_validate(data)
+                data = EvalBundle.model_validate(data).model_dump(mode="json")
             except (ValidationError, ValueError, TypeError):
-                raise CassetteIntegrityError(
-                    "Invalid EvalBundle payload rejected before persistence"
-                ) from None
-        data = self.redactor.redact_obj(data)
-        data = copy.deepcopy(data)
+                if has_id:
+                    raise CassetteIntegrityError(_INVALID_BUNDLE_ID) from None
+                raise CassetteIntegrityError(_INVALID_BUNDLE) from None
+        data = copy.deepcopy(self.redactor.redact_obj(data))
         if bundle_input:
             without_id = {key: value for key, value in data.items() if key != "bundle_id"}
             data["bundle_id"] = sha256_text(canonical_text(without_id))
@@ -304,11 +301,14 @@ class CassetteStore:
 
     def get_model(self, key: _Key) -> EvalBundle:
         """Load a payload and validate it as an :class:`EvalBundle`."""
-        data = self.get(key)
-        try:
-            return EvalBundle.model_validate(data)
-        except (ValidationError, ValueError, TypeError):
-            raise CassetteIntegrityError("Stored payload is not a valid EvalBundle") from None
+        normalized = self._normalize_key(key)
+        data = self._read_stored_raw(normalized)
+        if not looks_like_bundle(data):
+            raise CassetteIntegrityError(_INVALID_BUNDLE)
+        model = self._validate_bundle_mapping(data)
+        if model.bundle_id != normalized:
+            raise CassetteIntegrityError("EvalBundle bundle_id does not match its storage key")
+        return model
 
     def exists(self, key: _Key) -> bool:
         normalized = self._normalize_key(key)

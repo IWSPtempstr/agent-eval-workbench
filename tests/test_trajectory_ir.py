@@ -18,6 +18,8 @@ from _support import (
 )
 from agent_eval_workbench.schemas import (
     SCHEMA_VERSION,
+    EvalBundle,
+    HarnessTelemetry,
     TrajectoryIR,
     canonical_json,
     export_trajectory_ir_json_schema,
@@ -31,6 +33,9 @@ def test_schema_version_and_draft_2020_12_schema_export() -> None:
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert schema["title"] == "TrajectoryIR"
     assert schema["properties"]["schema_version"]["const"] == "1.2.0"
+    telemetry_schema = schema["properties"]["harness_telemetry"]["properties"]
+    assert telemetry_schema["compaction_events"]["type"] == ["integer", "null"]
+    assert telemetry_schema["offloaded_artifacts"]["type"] == ["integer", "null"]
     for forbidden in (
         "terminal_state_diff",
         "cost_ledgers",
@@ -209,6 +214,33 @@ def test_checkpoint_ref_lookup_and_missing_detection() -> None:
             return ref == "ckpt://retail-002/0"
 
     assert trajectory.check_checkpoint_refs(_Index())
+    assert trajectory.missing_checkpoint_refs({"ckpt://retail-002/0": {"step": 0}}) == []
+    assert trajectory.check_checkpoint_refs({"ckpt://retail-002/0": None}) is False
+    assert trajectory.missing_checkpoint_refs({"ckpt://retail-002/0": None}) == [
+        "ckpt://retail-002/0"
+    ]
+    with pytest.raises(ValueError, match="Missing checkpoint_ref entries"):
+        trajectory.verify_checkpoint_refs({"ckpt://retail-002/0": None})
+
+
+def test_eval_bundle_rejects_none_snapshot_entities() -> None:
+    ref = _active_trajectory().checkpoint_refs[0]
+    with pytest.raises(ValidationError, match="snapshots entries must be non-None"):
+        EvalBundle(trajectories=[_active_trajectory()], snapshots={ref: None})
+    bundle = EvalBundle(trajectories=[_active_trajectory()], snapshots={ref: {"step": 0}})
+    assert bundle.snapshots == {ref: {"step": 0}}
+    assert bundle.bundle_id is not None
+
+
+def test_harness_telemetry_counters_default_to_none() -> None:
+    telemetry = HarnessTelemetry()
+    assert telemetry.compaction_events is None
+    assert telemetry.offloaded_artifacts is None
+    explicit = HarnessTelemetry(compaction_events=0, offloaded_artifacts=2)
+    assert explicit.compaction_events == 0
+    assert explicit.offloaded_artifacts == 2
+    with pytest.raises(ValidationError):
+        HarnessTelemetry(compaction_events=-1)
 
 
 def test_p0_02_derived_fields_are_forbidden_on_raw_trajectory() -> None:

@@ -118,16 +118,21 @@ class EvaluationResult(_DerivedModel):
                 raise ValueError("verdict='ungradable' requires non-empty ungradable_reason")
             if self.workbench_passed is not None:
                 raise ValueError("verdict='ungradable' requires workbench_passed to be None")
-        elif self.verdict == "pass":
-            if self.workbench_passed is False:
-                raise ValueError("verdict='pass' contradicts workbench_passed=False")
-            if self.ungradable_reason is not None:
-                raise ValueError("ungradable_reason is only valid when verdict='ungradable'")
-        elif self.verdict == "fail":
-            if self.workbench_passed is True:
-                raise ValueError("verdict='fail' contradicts workbench_passed=True")
-            if self.ungradable_reason is not None:
-                raise ValueError("ungradable_reason is only valid when verdict='ungradable'")
+            return self
+        if self.ungradable_reason is not None:
+            raise ValueError("ungradable_reason is only valid when verdict='ungradable'")
+        if self.verdict == "pass" and self.workbench_passed is False:
+            raise ValueError("verdict='pass' contradicts workbench_passed=False")
+        if self.verdict == "fail" and self.workbench_passed is True:
+            raise ValueError("verdict='fail' contradicts workbench_passed=True")
+        if self.verdict in ("pass", "fail") and self.score_label_source is not None:
+            expected = self.verdict == "pass"
+            label = getattr(self, self.score_label_source)
+            if label is not expected:
+                raise ValueError(
+                    f"verdict={self.verdict!r} requires {self.score_label_source}={expected} "
+                    "when score_label_source is specified"
+                )
         return self
 
 
@@ -159,6 +164,17 @@ class CostResult(_DerivedModel):
     def _normalize_currency(cls, value: Any) -> Any:
         return value.upper() if isinstance(value, str) else value
 
+    @model_validator(mode="after")
+    def _require_eval_id_for_eval_costs(self) -> CostResult:
+        if self.eval_id is None and any(
+            value is not None
+            for value in (self.eval_cost_usd, self.judge_cost_usd, self.judge_cost)
+        ):
+            raise ValueError(
+                "eval_id is required when eval_cost_usd, judge_cost_usd, or judge_cost is set"
+            )
+        return self
+
 
 class AttributionResult(_DerivedModel):
     source_trace_id: str = _ID
@@ -180,6 +196,14 @@ class AttributionResult(_DerivedModel):
     agent_rx_category: str | None = None
     attributor_model_id: str | None = None
     validation_log: list[Any] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _require_attributor_version(self) -> AttributionResult:
+        if self.verification_status != "inconclusive" and self.attributor_version is None:
+            raise ValueError(
+                "attributor_version is required when verification_status is not 'inconclusive'"
+            )
+        return self
 
 
 class CalibrationResult(_DerivedModel):
@@ -220,13 +244,17 @@ class MetricsResult(_DerivedModel):
     metric_version: str | None = Field(default=None, pattern=r"\S")
     cohort_mode: Literal["fixed_cohort", "available_case"]
     k: int | None = Field(default=None, ge=1)
-    pass_at_k: float | None = None
+    pass_at_k: float | None = Field(default=None, ge=0.0, le=1.0)
     pass_pow_k: float | None = Field(
         default=None,
+        ge=0.0,
+        le=1.0,
         validation_alias=AliasChoices("pass_pow_k", "pass_hat_k", "pass_k"),
     )
     task_coverage_k: float | None = Field(
         default=None,
+        ge=0.0,
+        le=1.0,
         validation_alias=AliasChoices("task_coverage_k", "coverage"),
     )
     min_coverage: float = 0.90
@@ -250,8 +278,40 @@ class MetricsResult(_DerivedModel):
     wasted_spend_pct: float | None = None
     cost_per_run: float | None = None
     task_latency_ms: Any = None
-    progress_score: float | None = None
-    efficiency_score: float | None = None
+    progress_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    efficiency_score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _validate_metrics(self) -> MetricsResult:
+        if self.gradable_rate is not None and self.ungradable_rate is not None:
+            if abs(self.gradable_rate + self.ungradable_rate - 1.0) > 1e-6:
+                raise ValueError("gradable_rate + ungradable_rate must equal 1.0")
+        if self.cps_status in {"unsolved", "insufficient_data"} and self.raw_cps is not None:
+            raise ValueError(
+                "raw_cps must be None when cps_status is 'unsolved' or 'insufficient_data'"
+            )
+        metric_values = (
+            self.pass_at_k,
+            self.pass_pow_k,
+            self.task_coverage_k,
+            self.gradable_rate,
+            self.ungradable_rate,
+            self.raw_cps,
+            self.calibrated_est_cps,
+            self.infra_error_rate,
+            self.simulator_fault_rate,
+            self.wasted_spend_pct,
+            self.cost_per_run,
+            self.task_latency_ms,
+            self.progress_score,
+            self.efficiency_score,
+            self.ci_lower,
+            self.ci_upper,
+            self.confidence_interval,
+        )
+        if self.metric_version is None and any(value is not None for value in metric_values):
+            raise ValueError("metric_version is required when any metric value is present")
+        return self
 
     @property
     def pass_hat_k(self) -> float | None:
@@ -302,6 +362,16 @@ class ReplayRun(_DerivedModel):
         if "source_trace_id" not in data and data.get("parent_trace_id") is not None:
             data["source_trace_id"] = data["parent_trace_id"]
         return data
+
+    @model_validator(mode="after")
+    def _validate_replay_parent_trace(self) -> ReplayRun:
+        if (
+            self.source_trace_id is not None
+            and self.parent_trace_id is not None
+            and self.source_trace_id != self.parent_trace_id
+        ):
+            raise ValueError("source_trace_id and parent_trace_id must be equal when both are set")
+        return self
 
 
 __all__ = [

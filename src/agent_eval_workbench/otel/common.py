@@ -45,6 +45,7 @@ _STATUSES = frozenset(
 _ACTOR_TYPES = frozenset({"system", "user_simulator", "human_user", "agent", "tool_env"})
 _ROLES = frozenset({"system", "user", "assistant", "tool"})
 _OUTPUT_STATUSES = frozenset({"ok", "tool_error", "injected_fault"})
+_FAILURE_OUTPUT_STATUSES = frozenset({"failed", "failure", "error", "fault", "exception"})
 _COMMIT_STATUSES = frozenset({None, "not_mutating", "committed", "commit_unknown", "not_committed"})
 _FAULT_TYPES = frozenset({None, "timeout", "http_503", "corrupted_payload", "rate_limit_429"})
 _ERROR_CATEGORIES = frozenset(
@@ -201,9 +202,7 @@ def _parse_tool_outputs(raw: Any) -> list[ToolOutputRecord]:
     for item in data:
         if not isinstance(item, Mapping):
             continue
-        status = item.get("status")
-        if status not in _OUTPUT_STATUSES:
-            status = "ok"
+        status = _normalize_output_status(item.get("status"))
         commit_status = item.get("commit_status")
         if commit_status not in _COMMIT_STATUSES:
             commit_status = None
@@ -281,6 +280,21 @@ def _normalize_match(value: Any, allowed: frozenset[str], default: str) -> str:
     if isinstance(value, str) and value in allowed:
         return value
     return default
+
+
+def _normalize_output_status(value: Any) -> str:
+    """Preserve tool failure semantics; reject unknown nonblank statuses."""
+    if value is None:
+        return "ok"
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if not normalized:
+            return "ok"
+        if normalized in _OUTPUT_STATUSES:
+            return normalized
+        if normalized in _FAILURE_OUTPUT_STATUSES:
+            return "tool_error"
+    raise ValueError(f"Unsupported tool output status: {value!r}")
 
 
 def _extract_otlp_spans(payload: Mapping[str, Any]) -> list[dict[str, Any]]:

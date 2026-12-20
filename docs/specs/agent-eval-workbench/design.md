@@ -23,7 +23,7 @@
                                │
                                ▼
   [White-Box AgentHarness / Black-Box Adapters / Passive Ingestion]
-  ├─ TrajectoryIR v1.1.0 (immutable execution facts + TraceCapabilities)
+  ├─ TrajectoryIR v1.2.0 (immutable execution facts + TraceCapabilities)
   └─ CheckpointStore (optional full recoverable runtime state)
                                │
                                ▼
@@ -47,7 +47,7 @@
 | 模块 / 文件路径 | 职责与核心类 / 函数 | 阶段 | 兼容性与依赖边界 |
 |---|---|---|---|
 | `src/agent_eval_workbench/security.py` | `SecretRedactor.redact_text()`, `redact_obj()`, `assert_no_secrets()`；拦截 `sk-*`, `Bearer *` 及运行时环境变量密钥值 | Phase 0 | 零第三方重依赖，所有日志与落盘必经出口 |
-| `src/agent_eval_workbench/schemas/{primitives,trajectory,bundle}.py` | `primitives.py`（`TraceCapabilities`, `TokenBreakdown`, 工具与错误基础类型）；`trajectory.py`（`StepRecord`, `TrajectoryIR v1.2.0` 及跨字段校验与 Schema 导出）；`bundle.py`（`ExecutionSpec`, `TrialKey`, `EvalBundle`） | Phase 1A | 保持 `schemas/__init__.py` 统一导出；单文件 ≤ 500 行 |
+| `src/agent_eval_workbench/schemas/{primitives,trajectory,trajectory_schema,bundle}.py` | `primitives.py`（递归深冻结 `StrictImmutableModel` 与规范化序列化）；`trajectory.py`（`TraceCapabilities`, `TokenBreakdown`, `StepRecord`, `TrajectoryIR v1.2.0`, `EvalBundle`）；`trajectory_schema.py`（Draft 2020-12 Schema 导出）；`bundle.py`（`ExecutionSpec`, `TrialKey`, `EvalBundle` 重导出） | Phase 1A | 保持 `schemas/__init__.py` 统一导出；单文件 ≤ 400/500 行 |
 | `src/agent_eval_workbench/schemas/results.py` | 独立派生对象：`EvaluationResult`, `CostResult`, `AttributionResult`, `CalibrationResult`, `MetricsResult`, `ReplayRun`（均绑定 `source_trace_id` 与版本戳） | Phase 1A | 支持对不可变 `EvalBundle` 重评、重定价、重校准、重归因 |
 | `src/agent_eval_workbench/otel/{attributes,exporter,importer}.py` | `attributes.py`（官方与历史别名 OTel 属性常量）；`exporter.py`（`trajectory_to_otel_jsonl()`，序列化前结构化预脱敏）；`importer.py`（`otel_jsonl_to_trajectory()`, `messages_to_trajectory()`） | Phase 1A | 保持 `otel/__init__.py` 统一导出；严格官方字段名，未知字段保留 `None` |
 | `src/agent_eval_workbench/gateway/client.py` | `GatewayLLMClient`：OpenAI 兼容异步 HTTP 客户端，**默认剥离 `reasoning_effort`**，内置抖动指数退避与 `429/5xx` → `InfraGatewayError` 映射 | Phase 1 | 基于 `httpx.AsyncClient`，支持录制/回放拦截 |
@@ -140,8 +140,8 @@
       "properties": {
         "prefix_cache_hit_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "static_prefix_hash_stable": { "type": ["boolean", "null"] },
-        "compaction_events": { "type": "integer", "minimum": 0 },
-        "offloaded_artifacts": { "type": "integer", "minimum": 0 },
+        "compaction_events": { "type": ["integer", "null"], "minimum": 0 },
+        "offloaded_artifacts": { "type": ["integer", "null"], "minimum": 0 },
         "memory_isolation_mode": { "enum": ["clean_room", "continual_ablation"] },
         "circuit_breaker_triggered": { "type": ["string", "null"] }
       }
@@ -688,12 +688,13 @@ class MilestoneDAG(BaseModel):
 
 - **双集合统计口径（修复动态剔除任务导致 `pass^k` 虚假上升）**：
   - **`available_case`**：在有效且可评运行数 $n_i \ge k$ 的子集 $\mathcal{T}_k$ 上计算描述性统计，必须附带输出 `task_coverage_k = |\mathcal{T}_k| / |\mathcal{T}|` 与 `gradable_rate`（不保证随 $k$ 严格单调）；
-  - **`fixed_cohort`（版本对比、帕累托前沿与 CI 门禁默认口径）**：对完整衰减曲线 $k=1..K_{\max}$ **一次性按 $K_{\max}$ 冻结**基线与候选共同且全部满足 $n_i \ge K_{\max}$ 的任务集合 $\mathcal{T}_{\text{fixed}}$，显式声明 `score_label_source`（`benchmark_passed` 或 `workbench_passed`），保证全曲线严格单调；若任务覆盖率低于 `--min-coverage`（默认 `0.90`）或可评覆盖率低于 `--min-gradable-coverage`（默认 `0.90`），阻断门禁并报 `insufficient_coverage`。
+  - **`fixed_cohort`（版本对比、帕累托前沿与 CI 门禁默认口径）**：对完整衰减曲线 $k=1..K_{\max}$ **一次性按 $K_{\max}$ 冻结**基线与候选共同且全部满足 $n_i \ge K_{\max}$ 的任务集合 $\mathcal{T}_{\text{fixed}}$，显式声明 `score_label_source`（`benchmark_passed` 或 `workbench_passed`），保证 `pass@k` 单调不减、`pass^k` 单调不增；若任务覆盖率低于 `--min-coverage`（默认 `0.90`）或可评覆盖率低于 `--min-gradable-coverage`（默认 `0.90`），阻断门禁并报 `insufficient_coverage`。
+  - **三态统计边界规则**：① 当 `score_label_source` 指定的布尔标签为 `None` 时，该样本对该口径视为不可评（不进入该口径分子与分母）；② 当官方 `benchmark_passed` 有明确布尔值但 `workbench_passed` 为 `ungradable` 时，两套指标各自按自身可评集合独立计算分母并分别汇报 `gradable_rate`；③ `Cost-per-Run` 使用全部有效评测运行数 $M_{\text{valid\_eval}}$（含不可评执行），而校准估计 `calibrated_est_cps` 使用可评运行数 $M_{\text{gradable}}$ 上的 $\hat{\theta}_{\text{RG}}$ 并附带不可评支出占比。
 
-1. **能力上限无偏估计量 `pass@k`**（基于 Layer 1+2 逐次布尔裁决，禁止代入 RG 总体概率）：
-   $$\widehat{\text{pass}@k}_i = \begin{cases} 1.0, & n_i - c_i < k \\ 1 - \dfrac{\binom{n_i - c_i}{k}}{\binom{n_i}{k}}, & n_i - c_i \ge k \end{cases}, \qquad \text{pass}@k = \frac{1}{|\mathcal{T}_k|}\sum_{i \in \mathcal{T}_k} \widehat{\text{pass}@k}_i$$
+1. **能力上限无偏估计量 `pass@k`**（基于 Layer 1+2 逐次可评布尔裁决，禁止代入 RG 总体概率；记 $\mathcal{T}_{\text{eval}}$ 在 `fixed_cohort` 下为 $\mathcal{T}_{\text{fixed}}$、在 `available_case` 下为 $\mathcal{T}_k$）：
+   $$\widehat{\text{pass}@k}_i = \begin{cases} 1.0, & n_i - c_i < k \\ 1 - \dfrac{\binom{n_i - c_i}{k}}{\binom{n_i}{k}}, & n_i - c_i \ge k \end{cases}, \qquad \text{pass}@k = \frac{1}{|\mathcal{T}_{\text{eval}}|}\sum_{i \in \mathcal{T}_{\text{eval}}} \widehat{\text{pass}@k}_i$$
 2. **生产一致性无偏估计量 `pass^k`**（对齐 `sierra-research/tau-bench` `math.comb` 口径，MVUE）：
-   $$\widehat{\text{pass}\text{\textasciicircum}k}_i = \begin{cases} 0.0, & c_i < k \\ \dfrac{\binom{c_i}{k}}{\binom{n_i}{k}} = \dfrac{\texttt{math.comb}(c_i, k)}{\texttt{math.comb}(n_i, k)}, & c_i \ge k \end{cases}, \qquad \text{pass}\text{\textasciicircum}k = \frac{1}{|\mathcal{T}_k|}\sum_{i \in \mathcal{T}_k} \widehat{\text{pass}\text{\textasciicircum}k}_i$$
+   $$\widehat{\text{pass}\text{\textasciicircum}k}_i = \begin{cases} 0.0, & c_i < k \\ \dfrac{\binom{c_i}{k}}{\binom{n_i}{k}} = \dfrac{\texttt{math.comb}(c_i, k)}{\texttt{math.comb}(n_i, k)}, & c_i \ge k \end{cases}, \qquad \text{pass}\text{\textasciicircum}k = \frac{1}{|\mathcal{T}_{\text{eval}}|}\sum_{i \in \mathcal{T}_{\text{eval}}} \widehat{\text{pass}\text{\textasciicircum}k}_i$$
 3. **置信区间**：二项比例指标使用 **Wilson Score 95% Interval**；任务级聚合指标使用**按 `domain` 分层的任务簇 Bootstrap 95% CI**（$B=2000$）。
 4. **FinOps 互斥计费桶归一化与双账单 `Cost-per-Success`**：
    - 外置版本化价格表 `configs/pricing.v1.yaml` 为每个模型定义 $(r_{\text{in}}, r_{\text{cache}}, r_{\text{out}}, r_{\text{reason}})$ 及供应商口径标记 **`cached_included_in_input: bool`**、**`reasoning_included_in_output: bool`**。单步先按包含关系归一化为**互斥计费桶**，防止 cached/reasoning Token 重复计价：
@@ -795,7 +796,7 @@ class MilestoneDAG(BaseModel):
      - *Mode A*（工具返回了相关业务数据）：必须依据数据准确回答，空泛“请查看详情”判 `fail`；
      - *Mode B*（工具明确记录返回为空）：诚实兜底且不编造信息判 `pass`；编造具体规则判 `fail`；
    - **证据先行输出结构 + Few-Shot 逐档锚点**：统一为 §4.4 的 `mode -> evidence_anchors -> rationale -> verdict` 结构，验收聚焦证据真实性、来源匹配与判分一致性；
-   - **三大偏见对抗与冲突处理**：① Pairwise 比较执行 `Judge(A, B)` 与 `Judge(B, A)` 双向位置洗牌：双方一致取胜者/平局；**`A 胜 + B 胜` 判为 `position_inconsistent` 并进入复核**；任一为 `ungradable` 则记录 `ungradable` 及原因，同时汇报 **`position_consistency_rate`**；② 盲化被测模型名缓解自我偏好；③ 在 Rubric 中显式惩罚空洞冗长缓解冗长偏差；
+   - **三大偏见对抗与冲突处理**：① Pairwise 比较执行 `Judge(A, B)` 与 `Judge(B, A)` 双向位置洗牌：双方一致取胜者/平局；**`A 胜 + B 胜` 或“一次平局 + 一次明确胜负”均判为 `position_inconsistent` 并进入复核**；任一为 `ungradable` 则记录 `ungradable` 及原因，同时汇报 **`position_consistency_rate`**；② 盲化被测模型名缓解自我偏好；③ 在 Rubric 中显式惩罚空洞冗长缓解冗长偏差；
    - **持续人机校准阈值（Cohen's κ）**：按业务域/结果/风险分层抽样 **10%–20%**（最低人工标注样本量 $n \ge 30$），独立汇报**三分类 κ（含 `ungradable`）**与**可评子集二分类 κ**（含 95% Bootstrap CI 与类别极度不平衡时的退化警告，目标 `κ ≥ 0.75`，模型/Prompt/Rubric 变更后必须重校）。
 
 4. **异常排查四层归因矩阵与五维分层下钻（Phase 3 报告与 Phase 4 分析目标设计）**：

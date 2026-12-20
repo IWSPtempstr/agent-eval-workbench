@@ -8,13 +8,8 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import AliasChoices, Field, model_serializer, model_validator
 
-from agent_eval_workbench.schemas.primitives import (
-    StrictImmutableModel,
-    content_id,
-)
-from agent_eval_workbench.schemas.primitives import (
-    canonical_json as canonical_json,
-)
+from agent_eval_workbench.schemas.primitives import StrictImmutableModel, content_id
+from agent_eval_workbench.schemas.primitives import canonical_json as canonical_json
 from agent_eval_workbench.schemas.trajectory_schema import (
     TRAJECTORY_IR_JSON_SCHEMA,
     TRAJECTORY_IR_SCHEMA,
@@ -130,8 +125,8 @@ class HarnessTelemetry(StrictImmutableModel):
 
     prefix_cache_hit_rate: float | None = Field(default=None, ge=0, le=1)
     static_prefix_hash_stable: bool | None = None
-    compaction_events: int = Field(default=0, ge=0)
-    offloaded_artifacts: int = Field(default=0, ge=0)
+    compaction_events: int | None = Field(default=None, ge=0)
+    offloaded_artifacts: int | None = Field(default=None, ge=0)
     memory_isolation_mode: Literal["clean_room", "continual_ablation"] | None = None
     circuit_breaker_triggered: str | None = None
 
@@ -347,6 +342,8 @@ class EvalBundle(StrictImmutableModel):
         elif self.bundle_id != computed:
             raise ValueError("bundle_id must equal the SHA-256 content address of the bundle")
         if "snapshots" in self.model_fields_set:
+            if any(value is None for value in self.snapshots.values()):
+                raise ValueError("snapshots entries must be non-None")
             for trajectory in self.trajectories:
                 trajectory.verify_checkpoint_refs(self.snapshots)
         return self
@@ -371,7 +368,7 @@ def _index_contains(checkpoint_index: Any, ref: str) -> bool:
         if callable(method):
             return bool(method(ref))
     if isinstance(checkpoint_index, Mapping):
-        return ref in checkpoint_index
+        return checkpoint_index.get(ref) is not None
     if isinstance(checkpoint_index, Iterable) and not isinstance(checkpoint_index, (str, bytes)):
         return ref in checkpoint_index
     return False

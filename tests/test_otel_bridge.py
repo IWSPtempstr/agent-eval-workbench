@@ -142,7 +142,7 @@ def test_otel_import_supports_otlp_wrapped_attributes_and_exact_capabilities() -
     assert caps.has_step_checkpoints is False
     assert caps.has_cost_ledger is False
     assert caps.supports_replay is False
-    assert caps.supports_actor_attribution is False
+    assert caps.supports_actor_attribution is True
     tokens = trajectory.steps[0].tokens
     assert tokens is not None
     assert tokens.input_tokens == 33

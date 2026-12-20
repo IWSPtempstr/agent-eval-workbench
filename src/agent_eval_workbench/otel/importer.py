@@ -27,6 +27,7 @@ from agent_eval_workbench.otel.attributes import (
     _has_explicit_actor_identity,
     _stable_hex,
     _tokens_from_attrs,
+    _validate_embedded_trace,
 )
 from agent_eval_workbench.otel.common import (
     _ADAPTER_TYPES,
@@ -205,10 +206,12 @@ def otel_jsonl_to_trajectory(
         )
 
     trace_metadata: dict[str, Any] | None = None
+    trace_attrs: dict[str, Any] | None = None
     for _, attrs in spans:
         candidate = _loads_if_json(attrs.get(ATTR_TRACE_JSON))
         if isinstance(candidate, Mapping):
             trace_metadata = dict(candidate)
+            trace_attrs = attrs
             break
 
     first_span, first_attrs = spans[0]
@@ -262,6 +265,7 @@ def otel_jsonl_to_trajectory(
         steps.append(step)
 
     if trace_metadata is not None:
+        _validate_embedded_trace(trace_metadata, trace_attrs or {}, steps)
         base = dict(trace_metadata)
         base["trace_id"] = inferred_trace_id
         base["steps"] = [step.model_dump(mode="json") for step in steps]

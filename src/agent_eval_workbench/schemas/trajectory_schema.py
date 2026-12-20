@@ -66,8 +66,8 @@ _RAW_TRAJECTORY_IR_SCHEMA = r"""{
       "properties": {
         "prefix_cache_hit_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "static_prefix_hash_stable": { "type": ["boolean", "null"] },
-        "compaction_events": { "type": "integer", "minimum": 0 },
-        "offloaded_artifacts": { "type": "integer", "minimum": 0 },
+        "compaction_events": { "type": ["integer", "null"], "minimum": 0 },
+        "offloaded_artifacts": { "type": ["integer", "null"], "minimum": 0 },
         "memory_isolation_mode": { "enum": ["clean_room", "continual_ablation"] },
         "circuit_breaker_triggered": { "type": ["string", "null"] }
       }

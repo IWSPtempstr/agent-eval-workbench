@@ -16,13 +16,13 @@ from agent_eval_workbench.otel.attributes import (
 from agent_eval_workbench.otel.common import (
     _ADAPTER_TYPES,
     _BENCHMARKS,
-    _OUTPUT_STATUSES,
     _STATUSES,
     _as_float,
     _as_nonnegative_int,
     _is_nonblank_str,
     _normalize_actor_type,
     _normalize_match,
+    _normalize_output_status,
     _parse_error,
     _parse_tool_calls,
 )
@@ -108,10 +108,15 @@ def _messages_explicit_identity(
         return False
     if _is_nonblank_str(agent_id) or _is_nonblank_str(metadata.get("agent_id")):
         return True
-    return any(
-        _is_nonblank_str(entry.get("actor_id")) or _is_nonblank_str(entry.get("name"))
-        for entry in entries
-    )
+    for entry in entries:
+        raw_role = str(entry.get("role") or entry.get("actor_type") or "assistant")
+        role = _MESSAGE_ROLE_MAP.get(raw_role, "assistant")
+        actor_type = _normalize_actor_type(entry.get("actor_type"), role)
+        if role == "tool" or actor_type != "agent":
+            continue
+        if _is_nonblank_str(entry.get("actor_id")) or _is_nonblank_str(entry.get("name")):
+            return True
+    return False
 
 
 def messages_to_trajectory(
@@ -178,7 +183,7 @@ def messages_to_trajectory(
                 or pending_call_names.get(call_id)
                 or "tool"
             )
-            output_status = _normalize_match(entry.get("status"), _OUTPUT_STATUSES, "ok")
+            output_status = _normalize_output_status(entry.get("status"))
             tool_outputs.append(
                 ToolOutputRecord(
                     call_id=call_id,
