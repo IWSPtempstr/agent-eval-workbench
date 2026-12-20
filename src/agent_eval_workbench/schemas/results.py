@@ -257,7 +257,7 @@ class MetricsResult(_DerivedModel):
         le=1.0,
         validation_alias=AliasChoices("task_coverage_k", "coverage"),
     )
-    min_coverage: float = 0.90
+    min_coverage: float = Field(default=0.90, ge=0.0, le=1.0)
     gradable_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     ungradable_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     min_gradable_coverage: float = Field(default=0.90, ge=0.0, le=1.0)
@@ -269,14 +269,14 @@ class MetricsResult(_DerivedModel):
     ci_lower: float | None = None
     ci_upper: float | None = None
     confidence_interval: Any = None
-    raw_cps: float | None = None
-    calibrated_est_cps: float | None = None
+    raw_cps: float | None = Field(default=None, ge=0.0)
+    calibrated_est_cps: float | None = Field(default=None, ge=0.0)
     bootstrap_samples: int | None = None
     bootstrap_seed: int | None = None
-    infra_error_rate: float | None = None
-    simulator_fault_rate: float | None = None
-    wasted_spend_pct: float | None = None
-    cost_per_run: float | None = None
+    infra_error_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    simulator_fault_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    wasted_spend_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    cost_per_run: float | None = Field(default=None, ge=0.0)
     task_latency_ms: Any = None
     progress_score: float | None = Field(default=None, ge=0.0, le=1.0)
     efficiency_score: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -290,6 +290,10 @@ class MetricsResult(_DerivedModel):
             raise ValueError(
                 "raw_cps must be None when cps_status is 'unsolved' or 'insufficient_data'"
             )
+        if self.cps_status == "valid" and self.raw_cps is None:
+            raise ValueError("raw_cps is required when cps_status is 'valid'")
+        if self.raw_cps is not None and self.cps_status != "valid":
+            raise ValueError("cps_status must be 'valid' when raw_cps is provided")
         metric_values = (
             self.pass_at_k,
             self.pass_pow_k,

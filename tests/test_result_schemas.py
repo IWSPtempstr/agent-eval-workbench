@@ -312,6 +312,33 @@ def test_metrics_result_non_valid_cps_status_forbids_raw_cps(status: str) -> Non
 def test_metrics_result_valid_cps_status_allows_raw_cps() -> None:
     accepted = MetricsResult(**_METRICS_BASE, cps_status="valid", raw_cps=0.42)
     assert accepted.raw_cps == 0.42
+    with pytest.raises(ValidationError, match="cps_status must be 'valid'"):
+        MetricsResult(**_METRICS_BASE, raw_cps=2.0)
+    with pytest.raises(ValidationError, match="raw_cps is required"):
+        MetricsResult(**_METRICS_BASE, cps_status="valid")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("min_coverage", -0.1),
+        ("min_coverage", 2.0),
+        ("infra_error_rate", -0.1),
+        ("infra_error_rate", 4.0),
+        ("simulator_fault_rate", -1.0),
+        ("simulator_fault_rate", 1.1),
+        ("wasted_spend_pct", -1.0),
+        ("wasted_spend_pct", 120.0),
+        ("raw_cps", -0.5),
+        ("cost_per_run", -0.1),
+    ],
+)
+def test_metrics_result_rate_and_threshold_bounds(field: str, value: float) -> None:
+    kwargs: dict[str, object] = {field: value}
+    if field == "raw_cps":
+        kwargs["cps_status"] = "valid"
+    with pytest.raises(ValidationError):
+        MetricsResult(**_METRICS_BASE, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -332,8 +359,9 @@ def test_metrics_result_valid_cps_status_allows_raw_cps() -> None:
 )
 def test_metrics_result_metric_values_require_metric_version(field: str, value: float) -> None:
     base = {key: item for key, item in _METRICS_BASE.items() if key != "metric_version"}
+    extra = {"cps_status": "valid"} if field == "raw_cps" else {}
     with pytest.raises(ValidationError, match="metric_version"):
-        MetricsResult(**base, **{field: value})
+        MetricsResult(**base, **extra, **{field: value})
 
 
 @pytest.mark.parametrize("field", ["eval_cost_usd", "judge_cost_usd", "judge_cost"])
