@@ -91,18 +91,18 @@
 
 ### T-005 — 实现 `GatewayLLMClient`、`tau2-bench` `retail` 确定性环境与 `DeterministicUserSimulator`
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-004B`（且 Codex 独立复审通过）
 - 涉及文件：
-  - `src/agent_eval_workbench/gateway/client.py`
-  - `src/agent_eval_workbench/sandbox/state_machine.py`
-  - `src/agent_eval_workbench/sandbox/fault_injector.py`
-  - `src/agent_eval_workbench/sandbox/user_simulator.py`
-  - `src/agent_eval_workbench/datasets/tau2.py`
+  - `src/agent_eval_workbench/gateway/{__init__,client}.py`
+  - `src/agent_eval_workbench/sandbox/{__init__,state_machine,fault_injector,user_simulator}.py`
+  - `src/agent_eval_workbench/datasets/{__init__,tau2,tau2_retail}.py`
   - `tests/fixtures/tau2_retail_sample.json`
+  - `tests/test_gateway_and_faults.py`
   - `tests/test_sandbox_core.py`
-- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_sandbox_core.py -q`
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_gateway_and_faults.py tests/test_sandbox_core.py -q`
 - 预期证据：网关客户端剥离 `reasoning_effort` 并在流式模式下采集 `TTFT`/`TPOT`（非流式/短输出保留 `None`）；`Before/AfterToolCall` 钩子同 seed 确定性注入故障；`retail` 单域任务（含 `suite_type` base/stress 元数据）可从执行跑到按 `reward_basis` 调度的 `get_data_hash()` + 行级 Diff 验证；`simulator_cost` 与 `agent_cost` 物理分账。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`42 files already formatted`）、`pytest -q`（**`187 passed in 1.80s`**）；所有新增源文件 ≤400L、测试文件 ≤450L；待 Codex CLI 独立审核通过后解锁 Phase 1C（`T-006`）。
 
 ---
 
@@ -251,9 +251,9 @@
 
 ## 进度摘要
 
-- 已完成：7（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B` — Phase 0 / 0.5 / 0.6 / 1A 本地验证完成）
+- 已完成：8（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005` — Phase 1A 已批准，Phase 1B `T-005` 本地验证完成待 Codex 审核）
 - 进行中：0
 - 阻塞：0
-- 待执行：16（`T-005` ~ `T-020`，总任务数 23）
-- 下一步：Phase 1A（`T-004`/`T-004B`，Commit `8c69785`，`171 passed`）已获 Codex CLI 独立复审批准，启动 **Phase 1B（`T-005` `retail` 纵向切片）**。
+- 待执行：15（`T-006` ~ `T-020`，总任务数 23）
+- 下一步：由 Codex CLI 对 Phase 1B（`T-005` `retail` 纵向切片）执行独立审核，通过后启动 **Phase 1C（`T-006`～`T-009` 白盒 `AgentHarness`）**。
 - 最后更新：2026-12-20

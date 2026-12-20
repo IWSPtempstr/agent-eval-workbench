@@ -9,6 +9,28 @@ from agent_eval_workbench.sandbox.cassette import (
     CassetteStore,
     compute_cassette_id,
 )
+from agent_eval_workbench.sandbox.fault_injector import (
+    AfterToolCallHook,
+    BeforeToolCallHook,
+    ChaosCase,
+    DeterministicFaultInjector,
+    FaultInjectionEvent,
+    FaultType,
+)
+from agent_eval_workbench.sandbox.state_machine import (
+    SnapshotRecord,
+    SnapshotStore,
+    StateDiff,
+    StateDiffEntry,
+    StatefulSandbox,
+    compute_state_diff,
+)
+from agent_eval_workbench.sandbox.user_simulator import (
+    DEFAULT_DERAILMENT_MARKERS,
+    DeterministicUserSimulator,
+    SimulatorConfig,
+    SimulatorTurnResult,
+)
 
 __all__ = [
     "CassetteError",
@@ -18,4 +40,20 @@ __all__ = [
     "CassetteReadOnlyError",
     "CassetteStore",
     "compute_cassette_id",
+    "AfterToolCallHook",
+    "BeforeToolCallHook",
+    "ChaosCase",
+    "DeterministicFaultInjector",
+    "FaultInjectionEvent",
+    "FaultType",
+    "SnapshotRecord",
+    "SnapshotStore",
+    "StateDiff",
+    "StateDiffEntry",
+    "StatefulSandbox",
+    "compute_state_diff",
+    "DEFAULT_DERAILMENT_MARKERS",
+    "DeterministicUserSimulator",
+    "SimulatorConfig",
+    "SimulatorTurnResult",
 ]
