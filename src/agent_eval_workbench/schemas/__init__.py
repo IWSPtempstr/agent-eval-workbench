@@ -1,5 +1,13 @@
 """Pydantic schemas for immutable trajectories and independent derived results."""
 
+from agent_eval_workbench.schemas.bundle import (
+    EvalBundle,
+    ExecutionSpec,
+    ExperimentSpec,
+    TrialKey,
+    compute_execution_fingerprint,
+)
+from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.schemas.results import (
     AttributionResult,
     CalibrationResult,
@@ -16,9 +24,6 @@ from agent_eval_workbench.schemas.trajectory import (
     TRAJECTORY_IR_SCHEMA,
     AgentMeta,
     EnvStateSnapshotRef,
-    EvalBundle,
-    ExecutionSpec,
-    ExperimentSpec,
     HarnessTelemetry,
     RuntimeCostSnapshot,
     SimulatorMeta,
@@ -29,10 +34,7 @@ from agent_eval_workbench.schemas.trajectory import (
     ToolOutputRecord,
     TraceCapabilities,
     TrajectoryIR,
-    TrialKey,
     UsageLedgers,
-    canonical_json,
-    compute_execution_fingerprint,
     export_trajectory_ir_json_schema,
 )
 

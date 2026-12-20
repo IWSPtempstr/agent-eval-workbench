@@ -1,9 +1,9 @@
 """Independent, recomputable derived result schemas.
 
-Every derived object is bound to its immutable source via ``source_trace_id``
-(or the relevant bundle/cohort identifier) plus version stamps.  None of these
-objects are embedded in :class:`TrajectoryIR`; multiple instances (for example
-two judges, or two pricing versions) may be attached to the same trace.
+Every derived object is bound to its immutable source via required trace,
+bundle, cohort, or dataset identifiers plus explicit version stamps.  Results
+never live inside :class:`TrajectoryIR`; multiple versions can coexist for the
+same source and are distinguished by their deterministic result fingerprint.
 """
 
 from __future__ import annotations
@@ -11,17 +11,25 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 
+from agent_eval_workbench.schemas.primitives import StrictImmutableModel, content_id
 from agent_eval_workbench.schemas.trajectory import TokenBreakdown
 
+_ID = Field(min_length=1, pattern=r"\S")
 
-class _DerivedModel(BaseModel):
-    model_config = ConfigDict(
-        extra="allow",
-        populate_by_name=True,
-        validate_assignment=False,
-    )
+
+class _DerivedModel(StrictImmutableModel):
+    """Strict, frozen, content-fingerprinted base for derived results."""
+
+    def compute_result_fingerprint(self) -> str:
+        """Return the stable SHA-256 content address of this derived result."""
+
+        return content_id(self.model_dump(mode="json"))
+
+    @property
+    def result_fingerprint(self) -> str:
+        return self.compute_result_fingerprint()
 
 
 class RootCauseCandidate(_DerivedModel):
@@ -61,22 +69,22 @@ class EvidenceReference(_DerivedModel):
 
 
 class EvaluationResult(_DerivedModel):
-    source_trace_id: str = Field(min_length=1)
-    evaluator_version: str | None = None
-    judge_model_id: str | None = None
-    eval_id: str | None = None
-    benchmark_passed: bool = False
-    workbench_passed: bool = False
+    source_trace_id: str = _ID
+    eval_id: str | None = Field(default=None, pattern=r"\S")
+    evaluator_version: str = _ID
+    judge_model_id: str | None = Field(pattern=r"\S")
+    benchmark_passed: bool | None = None
+    workbench_passed: bool | None = None
     benchmark_reward: float | None = None
     progress_score: float | None = None
     efficiency_score: float | None = None
-    guardrail_violated: bool = False
+    guardrail_violated: bool | None = None
     milestone_dag_passed: bool | None = None
     terminal_state_diff: Any = None
     rubric_results: list[Any] = Field(default_factory=list)
     overall_semantic_pass: bool | None = None
-    invalid_unanchored_verdict: bool = False
-    judge_usage: TokenBreakdown | dict[str, Any] | None = None
+    invalid_unanchored_verdict: bool | None = None
+    judge_usage: TokenBreakdown | None = None
     judge_cost_usd: float | None = None
     judge_cost: float | None = None
     layer1_passed: bool | None = None
@@ -85,24 +93,31 @@ class EvaluationResult(_DerivedModel):
 
     @field_validator("judge_usage", mode="before")
     @classmethod
-    def _dict_usage_to_token_breakdown(cls, value: Any) -> Any:
+    def _normalize_judge_usage(cls, value: Any) -> Any:
         if isinstance(value, Mapping):
-            try:
-                return TokenBreakdown.model_validate(dict(value))
-            except Exception:  # noqa: BLE001 - keep permissive derived payload
-                return dict(value)
+            data = dict(value)
+            for key in (
+                "input_tokens",
+                "output_tokens",
+                "cached_input_tokens",
+                "reasoning_tokens",
+            ):
+                data.setdefault(key, None)
+            data.setdefault("cached_included_in_input", True)
+            data.setdefault("reasoning_included_in_output", True)
+            return TokenBreakdown.model_validate(data)
         return value
 
 
 class CostResult(_DerivedModel):
-    source_trace_id: str = Field(min_length=1)
-    eval_id: str | None = None
-    pricing_version: str = Field(min_length=1)
+    source_trace_id: str = _ID
+    eval_id: str | None = Field(default=None, pattern=r"\S")
+    pricing_version: str = _ID
     currency: Literal["USD"] = "USD"
-    execution_cost_usd: float = 0.0
-    eval_cost_usd: float = 0.0
-    total_billed_spend: float = 0.0
-    valid_eval_spend: float = 0.0
+    execution_cost_usd: float | None = None
+    eval_cost_usd: float | None = None
+    total_billed_spend: float | None = None
+    valid_eval_spend: float | None = None
     agent_cost_usd: float | None = None
     simulator_cost_usd: float | None = None
     infra_retry_cost_usd: float | None = None
@@ -120,14 +135,12 @@ class CostResult(_DerivedModel):
     @field_validator("currency", mode="before")
     @classmethod
     def _normalize_currency(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return value.upper()
-        return value
+        return value.upper() if isinstance(value, str) else value
 
 
 class AttributionResult(_DerivedModel):
-    source_trace_id: str = Field(min_length=1)
-    attributor_version: str | None = None
+    source_trace_id: str = _ID
+    attributor_version: str | None = Field(default=None, pattern=r"\S")
     first_faulty_step: int | None = None
     faulty_actor_id: str | None = None
     root_cause_candidates: list[RootCauseCandidate] = Field(default_factory=list)
@@ -148,9 +161,9 @@ class AttributionResult(_DerivedModel):
 
 
 class CalibrationResult(_DerivedModel):
-    calibration_dataset_id: str = Field(min_length=1)
-    eval_bundle_id: str = Field(min_length=1)
-    judge_version: str | None = None
+    calibration_dataset_id: str = _ID
+    eval_bundle_id: str = _ID
+    judge_version: str = _ID
     calibration_status: str | None = None
     confusion_matrix: Any = None
     n_pos: int | None = None
@@ -180,9 +193,9 @@ class CalibrationResult(_DerivedModel):
 
 
 class MetricsResult(_DerivedModel):
-    eval_bundle_id: str = Field(min_length=1)
-    cohort_id: str = Field(min_length=1)
-    metric_version: str | None = None
+    eval_bundle_id: str = _ID
+    cohort_id: str = _ID
+    metric_version: str | None = Field(default=None, pattern=r"\S")
     cohort_mode: Literal["fixed_cohort", "available_case"]
     k: int | None = Field(default=None, ge=1)
     pass_at_k: float | None = None
@@ -227,9 +240,9 @@ class MetricsResult(_DerivedModel):
 
 
 class ReplayRun(_DerivedModel):
-    source_trace_id: str | None = None
-    replay_trace_id: str | None = None
-    replay_mode: Literal["exact_replay", "stateful_resume", "counterfactual_replay"] | None = None
+    source_trace_id: str = _ID
+    replay_trace_id: str = _ID
+    replay_mode: Literal["exact_replay", "stateful_resume", "counterfactual_replay"]
     parent_trace_id: str | None = None
     replay_from_step: int | None = Field(default=None, ge=0)
     checkpoint_ref: str | None = None
@@ -252,18 +265,16 @@ class ReplayRun(_DerivedModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_replay_aliases(cls, value: Any) -> Any:
-        if isinstance(value, Mapping):
-            data = dict(value)
-            if "replay_mode" not in data and "mode" in data:
-                data["replay_mode"] = data.pop("mode")
-            if "replay_trace_id" not in data and "trace_id" in data:
-                data["replay_trace_id"] = data.pop("trace_id")
-            if "source_trace_id" not in data and "parent_trace_id" in data:
-                parent = data.get("parent_trace_id")
-                if parent is not None:
-                    data["source_trace_id"] = parent
-            return data
-        return value
+        if not isinstance(value, Mapping):
+            return value
+        data = dict(value)
+        if "replay_mode" not in data and "mode" in data:
+            data["replay_mode"] = data.pop("mode")
+        if "replay_trace_id" not in data and "trace_id" in data:
+            data["replay_trace_id"] = data.pop("trace_id")
+        if "source_trace_id" not in data and data.get("parent_trace_id") is not None:
+            data["source_trace_id"] = data["parent_trace_id"]
+        return data
 
 
 __all__ = [
