@@ -986,6 +986,6 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 
 ## 11. 设计状态
 
-- **状态**：`phase_1c_approved_ready_for_phase_2a`（Phase 1C `T-006`～`T-009` 已获 Codex CLI 正式批准，Commit `9f73908`，`290 passed`，已解锁 **Phase 2A `T-010`～`T-012`**）
+- **状态**：`phase_2a_approved_ready_for_phase_2b`（Phase 2A `T-010`～`T-012` 已获 Codex CLI 正式批准，Commit `ae17183`，`364 passed`，已解锁 **Phase 2B `T-013`～`T-014`**）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
 - **日期**：2026-12-21
