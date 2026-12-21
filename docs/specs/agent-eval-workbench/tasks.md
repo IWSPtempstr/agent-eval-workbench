@@ -136,11 +136,12 @@
 
 ### T-009 — 实现 `HarnessRuntime`（并发预算预留/结算、多维熔断、完整 `StepCheckpoint` 与 `exact_replay`/`stateful_resume`）
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-006`, `T-007`, `T-008`
-- 涉及文件：`src/agent_eval_workbench/harness/runtime.py`, `src/agent_eval_workbench/replay/engine.py`, `tests/test_harness_runtime_and_replay.py`
+- 涉及文件：`src/agent_eval_workbench/harness/{__init__,checkpoint,runtime}.py`, `src/agent_eval_workbench/replay/{__init__,engine}.py`, `tests/test_harness_runtime_and_replay.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_harness_runtime_and_replay.py -q`
 - 预期证据：并发请求下预算预留不穿透；四类熔断产出正确 `status` 枚举；无干预 `exact_replay` 逐步一致。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`64 files already formatted`）、`pytest -q`（**`279 passed in 1.83s`**）；Phase 1C 全部源文件 ≤400L、测试文件 ≤450L（待 Codex CLI 独立审核通过后解锁 Phase 2A `T-010`）。
 
 ---
 
@@ -253,9 +254,9 @@
 
 ## 进度摘要
 
-- 已完成：8（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005` — Phase 0 / 0.5 / 0.6 / 1A / 1B 全部获 Codex CLI 正式批准）
+- 已完成：12（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009` — Phase 0 / 0.5 / 0.6 / 1A / 1B 已批准，Phase 1C 本地验证完成待 Codex 审核）
 - 进行中：0
 - 阻塞：0
-- 待执行：15（`T-006` ~ `T-020`，总任务数 23）
-- 下一步：启动 **Phase 1C**，首先执行 **`T-006`**（实现 `HarnessSpec`、`ContextManager`、KV 前缀守卫与 `ArtifactStore`）。
+- 待执行：11（`T-010` ~ `T-020`，总任务数 23）
+- 下一步：由 Codex CLI 对 **Phase 1C（`T-006`～`T-009` 白盒 `AgentHarness` 控制面与 `ReplayEngine`）** 执行只读独立审核，通过后启动 **Phase 2A（`T-010`～`T-012`）**。
 - 最后更新：2026-12-21

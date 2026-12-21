@@ -1,6 +1,18 @@
 """Declarative harness specs, context management, artifact offloading, and tools."""
 
 from agent_eval_workbench.harness.artifacts import ArtifactHandle, ArtifactStore
+from agent_eval_workbench.harness.checkpoint import (
+    BudgetExceededError,
+    CheckpointError,
+    CheckpointIntegrityError,
+    CheckpointNotFoundError,
+    CheckpointStore,
+    CircuitBreaker,
+    CircuitBreakerTrippedError,
+    ConcurrentBudgetGuard,
+    RuntimeHooks,
+    StepCheckpoint,
+)
 from agent_eval_workbench.harness.context import (
     CompactionEvent,
     ContextManager,
@@ -35,6 +47,7 @@ from agent_eval_workbench.harness.memory import (
     SemanticPolicyStore,
     WorkingMemory,
 )
+from agent_eval_workbench.harness.runtime import HarnessRunResult, HarnessRuntime
 from agent_eval_workbench.harness.spec import (
     DEFAULT_PROTECTED_ENTITY_PATTERNS,
     ContextPolicySpec,
@@ -60,7 +73,15 @@ from agent_eval_workbench.harness.tools import (
 __all__ = [
     "ArtifactHandle",
     "ArtifactStore",
+    "BudgetExceededError",
+    "CheckpointError",
+    "CheckpointIntegrityError",
+    "CheckpointNotFoundError",
+    "CheckpointStore",
+    "CircuitBreaker",
+    "CircuitBreakerTrippedError",
     "CompactionEvent",
+    "ConcurrentBudgetGuard",
     "ContextManager",
     "ContextMessage",
     "ContextPolicySpec",
@@ -69,6 +90,8 @@ __all__ = [
     "DEFAULT_PROTECTED_ENTITY_PATTERNS",
     "DecisionSource",
     "DeferredToolDiscovery",
+    "HarnessRunResult",
+    "HarnessRuntime",
     "HarnessSpec",
     "IdempotencyConflictError",
     "IdempotencyError",
@@ -92,10 +115,12 @@ __all__ = [
     "ProceduralEntry",
     "ProceduralMemory",
     "RiskLevel",
+    "RuntimeHooks",
     "RuntimePolicySpec",
     "SemanticDocument",
     "SemanticPolicyStore",
     "StaticPrefix",
+    "StepCheckpoint",
     "ToolCallOutcome",
     "ToolCallStatus",
     "ToolDefinition",
