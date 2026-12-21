@@ -1,4 +1,4 @@
-"""Tau2 dataset loading and benchmark reward policy with reward-basis dispatch."""
+"""Tau2 dataset loading, task models, and subset-aware metadata construction."""
 
 from __future__ import annotations
 
@@ -9,20 +9,14 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
 
-from agent_eval_workbench.datasets.tau2_retail import MUTATING_TOOLS, Tau2RetailEnv
-from agent_eval_workbench.sandbox.state_machine import StateDiff, compute_state_diff
+from agent_eval_workbench.datasets.tau2_reward import (
+    BenchmarkRewardEvaluation,
+    BenchmarkRewardPolicy,
+    RewardBasis,
+)
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel, canonical_json
-from agent_eval_workbench.schemas.results import EvaluationResult
-
-
-class RewardBasis(StrEnum):
-    DB = "DB"
-    ENV_ASSERTION = "ENV_ASSERTION"
-    COMMUNICATE = "COMMUNICATE"
-    NL_ASSERTION = "NL_ASSERTION"
-    ACTION = "ACTION"
 
 
 class SuiteType(StrEnum):
@@ -38,6 +32,13 @@ def _as_tuple(value: Any) -> tuple[Any, ...]:
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise TypeError("expected a sequence")
     return tuple(value)
+
+
+def _manifest_sha256(task_dicts: Sequence[Mapping[str, Any]]) -> str:
+    manifest = sorted(
+        (dict(item) for item in task_dicts), key=lambda item: str(item.get("task_id", ""))
+    )
+    return hashlib.sha256(canonical_json(manifest).encode("utf-8")).hexdigest()
 
 
 class DatasetMetadata(StrictImmutableModel):
@@ -120,12 +121,120 @@ class Tau2Task(StrictImmutableModel):
 class Tau2Dataset(StrictImmutableModel):
     metadata: DatasetMetadata
     tasks: tuple[Tau2Task, ...]
+    task_manifest: tuple[dict[str, Any], ...] = ()
+
+    @field_validator("tasks", mode="before")
+    @classmethod
+    def _coerce_tasks(cls, value: Any) -> Any:
+        return tuple(
+            Tau2Task.model_validate(dict(item)) if isinstance(item, Mapping) else item
+            for item in _as_tuple(value)
+        )
+
+    @field_validator("task_manifest", mode="before")
+    @classmethod
+    def _coerce_task_manifest(cls, value: Any) -> Any:
+        return tuple(dict(item) if isinstance(item, Mapping) else item for item in _as_tuple(value))
+
+    @model_validator(mode="after")
+    def _validate_manifest_consistency(self) -> Tau2Dataset:
+        actual_by_id: dict[str, Tau2Task] = {}
+        for task in self.tasks:
+            if task.task_id in actual_by_id:
+                raise ValueError(f"duplicate task_id: {task.task_id}")
+            actual_by_id[task.task_id] = task
+        if "task_manifest" not in self.model_fields_set:
+            return self
+        if len(self.task_manifest) != len(self.tasks):
+            raise ValueError("task_manifest count differs from tasks")
+        manifest_ids: set[str] = set()
+        for entry in self.task_manifest:
+            raw_task = Tau2Task.model_validate(dict(entry))
+            if raw_task.task_id in manifest_ids:
+                raise ValueError(f"duplicate task_manifest task_id: {raw_task.task_id}")
+            manifest_ids.add(raw_task.task_id)
+            actual = actual_by_id.get(raw_task.task_id)
+            if actual is None:
+                raise ValueError(f"task_manifest references unknown task: {raw_task.task_id}")
+            normalized_entry = canonical_json(raw_task.model_dump(mode="json"))
+            normalized_actual = canonical_json(actual.model_dump(mode="json"))
+            if normalized_entry != normalized_actual:
+                raise ValueError(f"task_manifest entry differs from task: {raw_task.task_id}")
+        if manifest_ids != set(actual_by_id):
+            raise ValueError("task_manifest task_id set differs from tasks")
+        if _manifest_sha256(self.task_manifest) != self.metadata.task_manifest_sha256:
+            raise ValueError("task_manifest_sha256 does not match task_manifest")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_dataset(self, handler: Any) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and "task_manifest" not in self.model_fields_set:
+            data.pop("task_manifest", None)
+        return data
 
     def get_task(self, task_id: str) -> Tau2Task:
         for task in self.tasks:
             if task.task_id == task_id:
                 return task
         raise KeyError(f"unknown task_id: {task_id}")
+
+    def select(
+        self,
+        *,
+        suite_type: SuiteType | str | None = None,
+        task_ids: Sequence[str] | None = None,
+    ) -> Tau2Dataset:
+        """Return a contiguous execution subset with metadata derived from that subset."""
+        suite = None if suite_type is None else SuiteType(suite_type)
+        selected_ids: set[str] | None = None
+        if task_ids is not None:
+            requested = tuple(task_ids)
+            if len(set(requested)) != len(requested):
+                raise ValueError("task_ids must not contain duplicates")
+            unknown = sorted(set(requested) - {task.task_id for task in self.tasks})
+            if unknown:
+                raise ValueError(f"unknown task_ids: {', '.join(unknown)}")
+            selected_ids = set(requested)
+        selected = tuple(
+            task
+            for task in self.tasks
+            if (suite is None or task.suite_type is suite)
+            and (selected_ids is None or task.task_id in selected_ids)
+        )
+        if not selected:
+            raise ValueError("selected task subset is empty")
+        suites = {task.suite_type for task in selected}
+        if len(suites) != 1:
+            raise ValueError(
+                "selected task subset spans multiple suite_types: "
+                + ", ".join(sorted(item.value for item in suites))
+            )
+        actual_suite = next(iter(suites))
+        manifest = self._manifest_entries(selected)
+        metadata = self.metadata.model_copy(
+            update={
+                "suite_type": actual_suite,
+                "task_manifest_sha256": _manifest_sha256(manifest),
+            }
+        )
+        subset = Tau2Dataset(metadata=metadata, tasks=selected, task_manifest=tuple(manifest))
+        return subset
+
+    def filter_by_suite(self, suite_type: SuiteType | str) -> Tau2Dataset:
+        return self.select(suite_type=suite_type)
+
+    def _manifest_entries(self, selected: Sequence[Tau2Task]) -> list[Any]:
+        if self.task_manifest:
+            selected_ids = {task.task_id for task in selected}
+            entries = [
+                dict(item)
+                for item in self.task_manifest
+                if isinstance(item, Mapping) and str(item.get("task_id", "")) in selected_ids
+            ]
+            if len(entries) == len(selected):
+                return entries
+        return [task.model_dump(mode="json") for task in selected]
 
 
 class Tau2DatasetLoader:
@@ -147,8 +256,11 @@ class Tau2DatasetLoader:
             raise ValueError("tau2 fixture tasks must be a non-empty list")
         task_dicts = [dict(item) for item in raw_tasks]
         tasks = tuple(Tau2Task.model_validate(item) for item in task_dicts)
-        manifest = sorted(task_dicts, key=lambda item: str(item.get("task_id", "")))
-        manifest_sha = hashlib.sha256(canonical_json(manifest).encode("utf-8")).hexdigest()
+        seen: set[str] = set()
+        for task in tasks:
+            if task.task_id in seen:
+                raise ValueError(f"duplicate task_id: {task.task_id}")
+            seen.add(task.task_id)
         metadata = DatasetMetadata.model_validate(
             {
                 "suite_type": payload["suite_type"],
@@ -156,231 +268,21 @@ class Tau2DatasetLoader:
                 "split": payload["split"],
                 "sampling_policy": payload["sampling_policy"],
                 "sampling_seed": payload.get("sampling_seed"),
-                "task_manifest_sha256": manifest_sha,
+                "task_manifest_sha256": _manifest_sha256(task_dicts),
             }
         )
-        return Tau2Dataset(metadata=metadata, tasks=tasks)
+        dataset = Tau2Dataset(metadata=metadata, tasks=tasks, task_manifest=tuple(task_dicts))
+        return dataset
 
-
-class BenchmarkRewardEvaluation(StrictImmutableModel):
-    benchmark_passed: bool | None
-    reward_basis: tuple[RewardBasis, ...]
-    component_results: dict[str, Any] = Field(default_factory=dict)
-    expected_state_hash: str | None = None
-    actual_state_hash: str | None = None
-    state_diff: StateDiff | None = None
-
-
-def _state_hash(state: Any) -> str:
-    return hashlib.sha256(canonical_json(state).encode("utf-8")).hexdigest()
-
-
-def _evaluate_env_assertions(
-    assertions: Sequence[Mapping[str, Any]], actual_state: Mapping[str, Any]
-) -> dict[str, Any]:
-    if not assertions:
-        return {"passed": None, "results": []}
-    results: list[dict[str, Any]] = []
-    all_passed = True
-    for assertion in assertions:
-        table = assertion.get("table")
-        row_id = assertion.get("row_id")
-        field = assertion.get("field")
-        rows = actual_state.get(table) if isinstance(actual_state, Mapping) else None
-        row = rows.get(row_id) if isinstance(rows, Mapping) else None
-        present = isinstance(row, Mapping)
-        if field is None:
-            actual = row if present else None
-            passed = present and ("equals" not in assertion or actual == assertion.get("equals"))
-        else:
-            actual = row.get(field) if present else None
-            passed = present and field in row and actual == assertion.get("equals")
-        results.append(
-            {
-                "table": table,
-                "row_id": row_id,
-                "field": field,
-                "expected": assertion.get("equals"),
-                "actual": actual,
-                "passed": passed,
-            }
-        )
-        all_passed = all_passed and passed
-    return {"passed": all_passed, "results": results}
-
-
-def _evaluate_text_criteria(
-    required: Sequence[str], forbidden: Sequence[str], agent_output: str | None
-) -> dict[str, Any]:
-    if not required and not forbidden:
-        return {"passed": None, "missing_required": [], "forbidden_present": []}
-    if agent_output is None:
-        return {
-            "passed": None,
-            "reason": "agent_output is required to evaluate text criteria",
-            "missing_required": list(required),
-            "forbidden_present": [],
-        }
-    lowered = agent_output.casefold()
-    missing = [item for item in required if item.casefold() not in lowered]
-    forbidden_hits = [item for item in forbidden if item.casefold() in lowered]
-    return {
-        "passed": not missing and not forbidden_hits,
-        "missing_required": missing,
-        "forbidden_present": forbidden_hits,
-    }
-
-
-def _call_signature(call: Any) -> tuple[str, str] | None:
-    if isinstance(call, Mapping):
-        name = call.get("tool_name", call.get("name"))
-        arguments = call.get("arguments", {})
-    else:
-        name = getattr(call, "tool_name", getattr(call, "name", None))
-        arguments = getattr(call, "arguments", {})
-    if not isinstance(name, str) or name not in MUTATING_TOOLS:
-        return None
-    if arguments is None:
-        arguments = {}
-    return (name, canonical_json(dict(arguments) if isinstance(arguments, Mapping) else arguments))
-
-
-def _evaluate_action_basis(task: Tau2Task, tool_calls: Sequence[Any] | None) -> dict[str, Any]:
-    reference = {
-        (action.tool_name, canonical_json(dict(action.arguments)))
-        for action in task.reference_actions
-        if action.tool_name in MUTATING_TOOLS
-    }
-    if tool_calls is None:
-        return {
-            "passed": None,
-            "reason": "tool_calls are required to evaluate ACTION basis",
-            "missing_actions": sorted(reference),
-        }
-    actual = {signature for call in tool_calls if (signature := _call_signature(call)) is not None}
-    missing = sorted(reference - actual)
-    unexpected = sorted(actual - reference)
-    return {
-        "passed": not missing and not unexpected,
-        "missing_actions": missing,
-        "unexpected_actions": unexpected,
-    }
-
-
-class BenchmarkRewardPolicy:
-    evaluator_version = "tau2-bench-reward-policy/1.0.0"
-
-    def evaluate(
-        self,
-        task: Tau2Task,
+    @staticmethod
+    def load_subset(
+        path: str | Path,
         *,
-        env: Tau2RetailEnv | None = None,
-        actual_state: Mapping[str, Any] | None = None,
-        initial_state: Mapping[str, Any] | None = None,
-        agent_output: str | None = None,
-        tool_calls: Sequence[Any] | None = None,
-    ) -> BenchmarkRewardEvaluation:
-        if env is not None:
-            actual = env.get_state()
-            actual_hash = env.get_data_hash()
-        elif actual_state is not None:
-            actual = actual_state
-            actual_hash = _state_hash(actual)
-        else:
-            raise ValueError("evaluate requires either env or actual_state")
-
-        base_initial = task.initial_state if initial_state is None else initial_state
-        components: dict[str, Any] = {}
-        expected_hash: str | None = None
-        state_diff: StateDiff | None = None
-
-        for basis in task.reward_basis:
-            if basis is RewardBasis.DB:
-                expected_env = Tau2RetailEnv(base_initial)
-                for action in task.reference_actions:
-                    expected_env.apply_reference_action(action.tool_name, action.arguments)
-                expected = expected_env.get_state()
-                expected_hash = expected_env.get_data_hash()
-                state_diff = compute_state_diff(expected, actual)
-                db_passed = expected_hash == actual_hash and state_diff.is_empty
-                components[basis.value] = {
-                    "passed": db_passed,
-                    "expected_state_hash": expected_hash,
-                    "actual_state_hash": actual_hash,
-                    "reference_action_count": len(task.reference_actions),
-                    "state_diff_entries": len(state_diff),
-                }
-            elif basis is RewardBasis.ENV_ASSERTION:
-                result = _evaluate_env_assertions(task.env_assertions, actual)
-                components[basis.value] = result
-            elif basis is RewardBasis.COMMUNICATE:
-                components[basis.value] = _evaluate_text_criteria(
-                    task.communicate_criteria, task.forbidden_claims, agent_output
-                )
-            elif basis is RewardBasis.NL_ASSERTION:
-                components[basis.value] = _evaluate_text_criteria(
-                    task.nl_assertions, (), agent_output
-                )
-            elif basis is RewardBasis.ACTION:
-                components[basis.value] = _evaluate_action_basis(task, tool_calls)
-
-        outcomes = [
-            component["passed"]
-            for component in components.values()
-            if isinstance(component.get("passed"), bool)
-        ]
-        if any(outcome is False for outcome in outcomes):
-            benchmark_passed: bool | None = False
-        elif outcomes and all(outcomes):
-            benchmark_passed = True
-        else:
-            benchmark_passed = None
-
-        return BenchmarkRewardEvaluation(
-            benchmark_passed=benchmark_passed,
-            reward_basis=task.reward_basis,
-            component_results=components,
-            expected_state_hash=expected_hash if "DB" in components else None,
-            actual_state_hash=actual_hash if "DB" in components else None,
-            state_diff=state_diff if "DB" in components else None,
-        )
-
-    def to_evaluation_result(
-        self,
-        evaluation: BenchmarkRewardEvaluation,
-        *,
-        source_trace_id: str,
-        evaluator_version: str | None = None,
-        judge_usage: Any = None,
-    ) -> EvaluationResult:
-        version = evaluator_version or self.evaluator_version
-        if evaluation.benchmark_passed is None:
-            return EvaluationResult(
-                source_trace_id=source_trace_id,
-                evaluator_version=version,
-                judge_model_id=None,
-                benchmark_passed=None,
-                workbench_passed=None,
-                verdict="ungradable",
-                ungradable_reason="benchmark reward is ungradable: no gradable reward component",
-                score_label_source=None,
-                benchmark_reward=None,
-                terminal_state_diff=evaluation.state_diff,
-                judge_usage=judge_usage,
-            )
-        passed = evaluation.benchmark_passed
-        return EvaluationResult(
-            source_trace_id=source_trace_id,
-            evaluator_version=version,
-            judge_model_id=None,
-            benchmark_passed=passed,
-            workbench_passed=passed,
-            verdict="pass" if passed else "fail",
-            score_label_source="benchmark_passed",
-            benchmark_reward=1.0 if passed else 0.0,
-            terminal_state_diff=evaluation.state_diff,
-            judge_usage=judge_usage,
-        )
+        suite_type: SuiteType | str | None = None,
+        task_ids: Sequence[str] | None = None,
+    ) -> Tau2Dataset:
+        """Load and filter tasks, deriving metadata/manifest from the executed subset."""
+        return Tau2DatasetLoader.load(path).select(suite_type=suite_type, task_ids=task_ids)
 
 
 __all__ = [

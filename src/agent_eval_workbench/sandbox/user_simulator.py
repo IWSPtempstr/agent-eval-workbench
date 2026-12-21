@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import Field, field_validator
 
 from agent_eval_workbench.gateway.client import GatewayLLMClient
+from agent_eval_workbench.sandbox.usage_aggregation import aggregate_usage_history
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel
 from agent_eval_workbench.schemas.trajectory import TokenBreakdown
 
@@ -100,14 +101,9 @@ def _coerce_token_breakdown(value: Any) -> TokenBreakdown:
     return TokenBreakdown.model_validate(payload)
 
 
-def _pick_non_none(source: Mapping[str, Any], key: str) -> Any:
-    value = source.get(key)
-    return value
-
-
 def _pick_int(source: Mapping[str, Any], *keys: str) -> int | None:
     for key in keys:
-        value = _pick_non_none(source, key)
+        value = source.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             return value
     return None
@@ -206,25 +202,7 @@ class DeterministicUserSimulator:
         """Aggregate simulator-only token usage; agent ledgers are never touched."""
         if not self._usage_history:
             return _UNKNOWN_USAGE
-
-        def _total(field: str) -> int | None:
-            values = [getattr(item, field) for item in self._usage_history]
-            if any(value is None for value in values):
-                return None
-            return sum(values)
-
-        return TokenBreakdown(
-            input_tokens=_total("input_tokens"),
-            output_tokens=_total("output_tokens"),
-            cached_input_tokens=_total("cached_input_tokens"),
-            reasoning_tokens=_total("reasoning_tokens"),
-            cached_included_in_input=all(
-                item.cached_included_in_input for item in self._usage_history
-            ),
-            reasoning_included_in_output=all(
-                item.reasoning_included_in_output for item in self._usage_history
-            ),
-        )
+        return aggregate_usage_history(self._usage_history)
 
     def _system_prompt(self) -> str:
         prompt = (
@@ -367,6 +345,25 @@ class DeterministicUserSimulator:
                 raise ValueError("invalid history entry in simulator state")
             history.append({"role": role, "content": content})
         usage_history = [_coerce_token_breakdown(item) for item in usage_raw]
+        if len(usage_history) != turn_index:
+            raise ValueError("usage_history does not match turn_index in simulator state")
+        assistant_turns = 0
+        previous_role: str | None = None
+        for entry in history:
+            if entry["role"] == "user" and previous_role == "user":
+                raise ValueError("history must separate consecutive user messages")
+            if entry["role"] == "assistant":
+                assistant_turns += 1
+            previous_role = entry["role"]
+        if history and history[-1]["role"] != "assistant":
+            raise ValueError("history must end with an assistant turn")
+        if assistant_turns != turn_index:
+            raise ValueError("history assistant turns do not match turn_index")
+        if self._scripted:
+            if script_cursor != turn_index:
+                raise ValueError("script_cursor does not match turn_index")
+        elif script_cursor != 0:
+            raise ValueError("script_cursor must be zero for gateway simulator")
         self._script_cursor = script_cursor
         self._turn_index = turn_index
         self._history = history

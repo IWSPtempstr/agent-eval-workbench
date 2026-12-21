@@ -266,15 +266,32 @@ class Tau2RetailEnv(StatefulSandbox):
             commit_status = "not_mutating"
 
         if injector is not None:
+            error_context = None if succeeded else output["error"]
             after = injector.after_hook(
-                task_id, step_index, tool_name, result=output, attempt=attempt
+                task_id,
+                step_index,
+                tool_name,
+                result=output,
+                attempt=attempt,
+                commit_status=commit_status,
+                error_context=error_context,
             )
             if after is not None:
                 corrupted = after.corrupted_payload
-                if after.fault_type is FaultType.CORRUPTED_PAYLOAD and corrupted is not None:
-                    fault_output = corrupted
+                if succeeded:
+                    if after.fault_type is FaultType.CORRUPTED_PAYLOAD and corrupted is not None:
+                        fault_output = corrupted
+                    else:
+                        fault_output = {
+                            "error": after.message,
+                            "fault_type": after.fault_type.value,
+                        }
                 else:
-                    fault_output = {"error": after.message, "fault_type": after.fault_type.value}
+                    fault_output = {
+                        "error": error_context,
+                        "fault_type": after.fault_type.value,
+                        "injected_fault_message": after.message,
+                    }
                 return ToolExecutionResult(
                     tool_name=tool_name,
                     status="injected_fault",

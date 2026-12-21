@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import hmac
 from collections.abc import Mapping, Sequence
@@ -11,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent_eval_workbench.sandbox.corruption import _corrupt_value
 from agent_eval_workbench.schemas.primitives import canonical_json
 
 
@@ -24,7 +24,8 @@ class FaultType(StrEnum):
 
 
 FaultPhase = Literal["before", "after"]
-CommitStatus = Literal["not_committed", "committed"]
+CommitStatus = Literal["not_mutating", "not_committed", "committed"]
+_COMMIT_STATUSES = frozenset(("not_mutating", "not_committed", "committed"))
 
 
 class ChaosCase(BaseModel):
@@ -56,6 +57,7 @@ class FaultInjectionEvent(BaseModel):
     retryable: bool = False
     message: str
     corrupted_payload: Any = None
+    error_context: Any = None
 
 
 class _InjectorHook:
@@ -90,10 +92,34 @@ class AfterToolCallHook(_InjectorHook):
         result: Any = None,
         *,
         attempt: int | None = None,
+        commit_status: CommitStatus | None = None,
+        error_context: Any = None,
     ) -> FaultInjectionEvent | None:
         return self._injector.after_tool_call(
-            task_id, step_index, tool_name, result=result, attempt=attempt
+            task_id,
+            step_index,
+            tool_name,
+            result=result,
+            attempt=attempt,
+            commit_status=commit_status,
+            error_context=error_context,
         )
+
+
+def _resolve_error_context(result: Any, error_context: Any) -> Any:
+    if error_context is not None:
+        return error_context
+    if isinstance(result, Mapping) and "error" in result:
+        return result["error"]
+    return None
+
+
+def _resolve_commit_status(commit_status, error_context):
+    if commit_status is not None:
+        if commit_status not in _COMMIT_STATUSES:
+            raise ValueError(f"invalid commit_status: {commit_status!r}")
+        return commit_status
+    return "not_committed" if error_context is not None else "committed"
 
 
 def _http_status(fault: FaultType) -> int | None:
@@ -108,7 +134,13 @@ def _retryable(fault: FaultType) -> bool:
     return fault is not FaultType.CORRUPTED_PAYLOAD
 
 
-def _message(fault: FaultType, tool_name: str, attempt: int, phase: FaultPhase) -> str:
+def _message(
+    fault: FaultType,
+    tool_name: str,
+    attempt: int,
+    phase: FaultPhase,
+    commit_status: CommitStatus | None = None,
+) -> str:
     if fault is FaultType.TIMEOUT:
         return f"injected timeout for {tool_name} attempt {attempt} ({phase})"
     if fault is FaultType.HTTP_503:
@@ -116,42 +148,16 @@ def _message(fault: FaultType, tool_name: str, attempt: int, phase: FaultPhase) 
     if fault is FaultType.RATE_LIMIT_429:
         return f"injected HTTP 429 for {tool_name} attempt {attempt} ({phase})"
     if phase == "after":
-        return f"injected corrupted payload after commit for {tool_name} attempt {attempt}"
+        if commit_status == "committed":
+            suffix = "after commit"
+        elif commit_status == "not_mutating":
+            suffix = "after read-only call"
+        elif commit_status == "not_committed":
+            suffix = "after failed call without commit"
+        else:
+            suffix = "after call"
+        return f"injected corrupted payload {suffix} for {tool_name} attempt {attempt}"
     return f"injected corrupted payload for {tool_name} attempt {attempt}"
-
-
-def _corrupt_value(value: Any, selector: int) -> Any:
-    if isinstance(value, Mapping):
-        corrupted = {key: copy.deepcopy(item) for key, item in value.items()}
-        if corrupted:
-            keys = sorted(corrupted, key=str)
-            target = keys[selector % len(keys)]
-            original = corrupted[target]
-            if isinstance(original, str):
-                corrupted[target] = original[: len(original) // 2] + "~corrupted"
-            elif isinstance(original, Mapping):
-                corrupted[target] = {"truncated": True, "keys": len(original)}
-            elif isinstance(original, list):
-                corrupted[target] = original[: max(len(original) // 2, 0)]
-            else:
-                corrupted[target] = "corrupted"
-            return corrupted
-        return {"__corrupted__": True, "selector": selector}
-    if isinstance(value, list):
-        if not value:
-            return ["__corrupted__", selector]
-        corrupted_list = copy.deepcopy(value)
-        corrupted_list.pop(selector % len(corrupted_list))
-        return corrupted_list
-    if isinstance(value, str):
-        if len(value) <= 1:
-            return value + "~corrupted"
-        return value[: len(value) // 2] + "~corrupted"
-    if isinstance(value, tuple):
-        return _corrupt_value(list(value), selector)
-    if value is None:
-        return "~corrupted"
-    return None
 
 
 class DeterministicFaultInjector:
@@ -189,14 +195,8 @@ class DeterministicFaultInjector:
     def after_hook(self) -> AfterToolCallHook:
         return AfterToolCallHook(self)
 
-    def _unit_interval(
-        self,
-        task_id: str,
-        step_index: int,
-        tool_name: str,
-        attempt: int,
-    ) -> float:
-        message = f"{task_id}:{step_index}:{tool_name}:{attempt}".encode()
+    def _unit_interval(self, task_id: str, step_index: int, tool_name: str) -> float:
+        message = f"{task_id}:{step_index}:{tool_name}".encode()
         digest = hmac.new(self._seed, message, hashlib.sha256).digest()
         return int.from_bytes(digest[:8], "big") / float(1 << 64)
 
@@ -217,7 +217,7 @@ class DeterministicFaultInjector:
         attempt: int,
         phase: FaultPhase,
     ) -> FaultType | None:
-        unit = self._unit_interval(task_id, step_index, tool_name, attempt)
+        unit = self._unit_interval(task_id, step_index, tool_name)
         for case in self._chaos_cases:
             if case.phase != phase:
                 continue
@@ -242,7 +242,9 @@ class DeterministicFaultInjector:
         attempt: int,
         phase: FaultPhase,
         fault: FaultType,
+        commit_status: CommitStatus,
         corrupted_payload: Any = None,
+        error_context: Any = None,
     ) -> FaultInjectionEvent:
         event = FaultInjectionEvent(
             task_id=task_id,
@@ -251,11 +253,12 @@ class DeterministicFaultInjector:
             attempt=attempt,
             phase=phase,
             fault_type=fault,
-            commit_status="committed" if phase == "after" else "not_committed",
+            commit_status=commit_status,
             http_status=_http_status(fault),
             retryable=_retryable(fault),
-            message=_message(fault, tool_name, attempt, phase),
+            message=_message(fault, tool_name, attempt, phase, commit_status),
             corrupted_payload=corrupted_payload,
+            error_context=error_context,
         )
         self._events.append(event)
         return event
@@ -284,6 +287,7 @@ class DeterministicFaultInjector:
             attempt=resolved_attempt,
             phase="before",
             fault=fault,
+            commit_status="not_committed",
         )
 
     def after_tool_call(
@@ -294,7 +298,11 @@ class DeterministicFaultInjector:
         result: Any = None,
         *,
         attempt: int | None = None,
+        commit_status: CommitStatus | None = None,
+        error_context: Any = None,
     ) -> FaultInjectionEvent | None:
+        resolved_error = _resolve_error_context(result, error_context)
+        resolved_commit = _resolve_commit_status(commit_status, resolved_error)
         call_key = self._call_key(task_id, step_index, tool_name)
         if attempt is None:
             pending = self._pending_after.pop(call_key, None)
@@ -320,7 +328,9 @@ class DeterministicFaultInjector:
             attempt=resolved_attempt,
             phase="after",
             fault=fault,
+            commit_status=resolved_commit,
             corrupted_payload=corrupted,
+            error_context=resolved_error,
         )
 
     def snapshot_cursor(self) -> dict[str, Any]:
@@ -329,6 +339,7 @@ class DeterministicFaultInjector:
             "attempt_counts": dict(sorted(self._attempt_counts.items())),
             "pending_after": dict(sorted(self._pending_after.items())),
             "event_count": len(self._events),
+            "events": [event.model_dump(mode="json") for event in self._events],
         }
 
     def restore_cursor(self, cursor: Mapping[str, Any]) -> None:
@@ -336,10 +347,22 @@ class DeterministicFaultInjector:
         attempt_counts = cursor.get("attempt_counts", {})
         pending_after = cursor.get("pending_after", {})
         event_count = cursor.get("event_count")
+        events_raw = cursor.get("events")
         if not isinstance(attempt_counts, Mapping) or not isinstance(pending_after, Mapping):
             raise ValueError("invalid fault injector cursor mappings")
-        if not isinstance(event_count, int) or event_count < 0 or event_count > len(self._events):
+        if not isinstance(event_count, int) or event_count < 0:
             raise ValueError("invalid fault injector cursor event_count")
+        restored_events: list[FaultInjectionEvent] | None = None
+        if events_raw is not None:
+            if not isinstance(events_raw, Sequence) or isinstance(events_raw, (str, bytes)):
+                raise ValueError("invalid fault injector cursor events")
+            restored_events = [
+                FaultInjectionEvent.model_validate(dict(item))
+                for item in events_raw
+                if isinstance(item, Mapping)
+            ]
+            if len(restored_events) != len(events_raw) or len(restored_events) != event_count:
+                raise ValueError("invalid fault injector cursor event history")
         restored_counts: dict[str, int] = {}
         for key, value in attempt_counts.items():
             if not isinstance(key, str) or not isinstance(value, int) or value < 0:
@@ -352,7 +375,12 @@ class DeterministicFaultInjector:
             restored_pending[key] = value
         self._attempt_counts = restored_counts
         self._pending_after = restored_pending
-        del self._events[event_count:]
+        if restored_events is not None:
+            self._events = restored_events
+        elif event_count <= len(self._events):
+            del self._events[event_count:]
+        else:
+            self._events = []
 
     def cursor_json(self) -> str:
         """Return canonical JSON text for the current cursor."""

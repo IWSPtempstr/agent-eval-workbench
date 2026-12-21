@@ -327,7 +327,7 @@ def test_retail_e2e_vertical_slice_cassette_reward_and_usage_isolation(
 
     step_hashes = [initial_hash, h1, h1, terminal_hash]
     snapshots = {f"ckpt://{tid}/{i}": h for i, h in enumerate(step_hashes)}
-    execution_metadata = dataset.metadata.model_dump(mode="json")
+    execution_metadata = dataset.select(task_ids=[tid]).metadata.model_dump(mode="json")
     bundle = sch.EvalBundle(
         trajectories=[trajectory], snapshots=snapshots, execution_metadata=execution_metadata
     )

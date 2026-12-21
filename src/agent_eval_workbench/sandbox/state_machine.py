@@ -9,13 +9,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agent_eval_workbench.schemas.primitives import canonical_json
+from agent_eval_workbench.schemas.primitives import StrictImmutableModel, canonical_json
 
 
-class StateDiffEntry(BaseModel):
+class StateDiffEntry(StrictImmutableModel):
     """One row-level difference between expected and actual sandbox state."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     kind: Literal["added", "removed", "changed"]
     table: str
@@ -25,10 +23,8 @@ class StateDiffEntry(BaseModel):
     actual: Any = None
 
 
-class StateDiff(BaseModel):
+class StateDiff(StrictImmutableModel):
     """Structured, deterministic row-level diff of two sandbox states."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     entries: tuple[StateDiffEntry, ...] = ()
 
@@ -104,9 +100,13 @@ class SnapshotStore:
         stored = copy.deepcopy(state)
         digest = _state_hash(stored)
         if snapshot_id is None:
-            self._sequence += 1
             prefix = f"step-{step_index}" if step_index is not None else "step-auto"
-            snapshot_id = f"{prefix}-{self._sequence:04d}-{digest[:12]}"
+            while True:
+                self._sequence += 1
+                candidate = f"{prefix}-{self._sequence:04d}-{digest[:12]}"
+                if candidate not in self._states:
+                    snapshot_id = candidate
+                    break
         elif snapshot_id in self._states:
             raise ValueError(f"snapshot already exists: {snapshot_id}")
         table_count, row_count = _count_tables_and_rows(stored)
@@ -227,12 +227,13 @@ def _rows_by_id(value: Any, table: str) -> dict[str, Any]:
 
 def _changed_fields(expected: Any, actual: Any) -> tuple[str, ...]:
     if isinstance(expected, Mapping) and isinstance(actual, Mapping):
-        keys = sorted(set(expected) | set(actual))
-        return tuple(
-            key
-            for key in keys
-            if _canonical_or_repr(expected.get(key)) != _canonical_or_repr(actual.get(key))
-        )
+        changed: list[str] = []
+        for key in sorted(set(expected) | set(actual)):
+            if (key in expected) != (key in actual):
+                changed.append(key)
+            elif _canonical_or_repr(expected[key]) != _canonical_or_repr(actual[key]):
+                changed.append(key)
+        return tuple(changed)
     return ("value",)
 
 

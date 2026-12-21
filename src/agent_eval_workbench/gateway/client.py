@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent_eval_workbench.gateway.stream import StreamAccumulator, StreamProtocolError
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
 
@@ -31,7 +32,7 @@ class GatewayConfig(BaseModel):
 
     model: str = "gpt-4o-mini"
     base_url: str | None = None
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
     request_timeout_s: float = Field(default=30.0, gt=0)
     max_retries: int = Field(default=3, ge=0)
     backoff_base_s: float = Field(default=0.5, ge=0)
@@ -82,119 +83,90 @@ class _AttemptFailure(Exception):
         self.usage = usage
 
 
-def _extract_output_tokens(usage):
-    for key in ("completion_tokens", "output_tokens"):
-        value = (usage or {}).get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return value
-    return None
+def _valid_tool_call(call: Any) -> bool:
+    if not isinstance(call, Mapping) or not call:
+        return False
+    for key in ("id", "type", "name"):
+        value = call.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+    function = call.get("function")
+    return isinstance(function, Mapping) and any(
+        isinstance(value, str) and value.strip() for value in function.values()
+    )
 
 
 def _parse_nonstream_body(data):
+    if not isinstance(data, Mapping):
+        raise ValueError("response body is not an object")
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
         raise ValueError("response body has no choices")
     message = choices[0].get("message")
-    if not isinstance(message, Mapping):
-        raise ValueError("response message is not an object")
+    if not isinstance(message, Mapping) or not message:
+        raise ValueError("response message is missing or empty")
     reasoning = message.get("reasoning_content")
     if reasoning is None:
         reasoning = message.get("reasoning")
-    calls = message.get("tool_calls") or []
+    if reasoning is not None and not isinstance(reasoning, str):
+        raise ValueError("response reasoning content is not a string")
+    raw_calls = message.get("tool_calls")
+    if raw_calls is None:
+        calls = []
+    elif not isinstance(raw_calls, list):
+        raise ValueError("response message tool_calls is not a list")
+    else:
+        calls = raw_calls
+    tool_calls: list[dict[str, Any]] = []
+    for call in calls:
+        if not _valid_tool_call(call):
+            raise ValueError("response tool call is empty or invalid")
+        tool_calls.append(dict(call))
     usage = data.get("usage")
+    if usage is not None and not isinstance(usage, Mapping):
+        raise ValueError("response usage is not an object")
     content = message.get("content")
+    if content is not None and not isinstance(content, str):
+        raise ValueError("response content is not a string")
+    content_value = content if content else None
+    reasoning_value = reasoning if reasoning else None
+    if not content_value and not reasoning_value and not tool_calls:
+        raise ValueError("response message has no valid output")
     return {
-        "content": content if isinstance(content, str) else None,
-        "reasoning_content": reasoning if isinstance(reasoning, str) else None,
-        "tool_calls": tuple(dict(call) for call in calls if isinstance(call, Mapping)),
+        "content": content_value,
+        "reasoning_content": reasoning_value,
+        "tool_calls": tuple(tool_calls),
         "usage": dict(usage) if isinstance(usage, Mapping) else None,
         "raw": dict(data),
     }
 
 
+def _response_has_output(response: GatewayResponse) -> bool:
+    if any(not _valid_tool_call(call) for call in response.tool_calls):
+        return False
+    return bool(
+        (isinstance(response.content, str) and response.content)
+        or (isinstance(response.reasoning_content, str) and response.reasoning_content)
+        or response.tool_calls
+    )
+
+
+def _materialize_cassette_response(outcome: Mapping[str, Any]) -> GatewayResponse | None:
+    """Validate one cassette mapping without leaking parser or Pydantic exception chains."""
+    if "choices" in outcome:
+        try:
+            parsed = _parse_nonstream_body(outcome)
+            return GatewayResponse(**parsed, ttft_ms=None, tpot_ms=None)
+        except Exception:
+            return None
+    try:
+        return GatewayResponse.model_validate(dict(outcome))
+    except Exception:
+        return None
+
+
 def _payload_digest(payload):
     return hashlib.sha256(canonical_json(payload).encode()).hexdigest()[:16]
-
-
-class _StreamAccumulator:
-    def __init__(self, start_time):
-        self.start_time = start_time
-        self.content_parts: list[str] = []
-        self.reasoning_parts: list[str] = []
-        self.tool_calls: dict[int, dict[str, Any]] = {}
-        self.usage: dict[str, Any] | None = None
-        self.token_times: list[float] = []
-
-    def consume(self, event, observed_at):
-        usage = event.get("usage")
-        if isinstance(usage, Mapping):
-            self.usage = dict(usage)
-        choices = event.get("choices")
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
-            return
-        delta = choices[0].get("delta")
-        if not isinstance(delta, Mapping):
-            return
-        got_token = False
-        content = delta.get("content")
-        if isinstance(content, str) and content:
-            self.content_parts.append(content)
-            got_token = True
-        reasoning = delta.get("reasoning_content")
-        if reasoning is None:
-            reasoning = delta.get("reasoning")
-        if isinstance(reasoning, str) and reasoning:
-            self.reasoning_parts.append(reasoning)
-            got_token = True
-        tool_calls = delta.get("tool_calls")
-        if isinstance(tool_calls, list) and tool_calls:
-            self._merge_tool_calls(tool_calls)
-            got_token = True
-        if got_token:
-            self.token_times.append(observed_at)
-
-    def _merge_tool_calls(self, fragments):
-        for fragment in fragments:
-            if not isinstance(fragment, Mapping):
-                continue
-            index = fragment.get("index")
-            if not isinstance(index, int):
-                index = len(self.tool_calls)
-            entry = self.tool_calls.setdefault(
-                index, {"id": None, "type": None, "function": {"name": "", "arguments": ""}}
-            )
-            if isinstance(fragment.get("id"), str):
-                entry["id"] = fragment["id"]
-            if isinstance(fragment.get("type"), str):
-                entry["type"] = fragment["type"]
-            function = fragment.get("function")
-            if isinstance(function, Mapping):
-                for key in ("name", "arguments"):
-                    if isinstance(function.get(key), str):
-                        entry["function"][key] += function[key]
-
-    def build_result(self, attempts, retry_usage):
-        ttft_ms: float | None = None
-        tpot_ms: float | None = None
-        if self.token_times:
-            first_token, last_token = self.token_times[0], self.token_times[-1]
-            ttft_ms = max(0.0, (first_token - self.start_time) * 1000.0)
-            output_tokens = _extract_output_tokens(self.usage)
-            if output_tokens is None:
-                output_tokens = len(self.token_times)
-            if output_tokens >= 2:
-                tpot_ms = max(0.0, (last_token - first_token) * 1000.0 / (output_tokens - 1))
-        ordered_calls = tuple(self.tool_calls[i] for i in sorted(self.tool_calls))
-        return GatewayResponse(
-            content="".join(self.content_parts) or None,
-            reasoning_content="".join(self.reasoning_parts) or None,
-            tool_calls=ordered_calls,
-            usage=self.usage,
-            ttft_ms=ttft_ms,
-            tpot_ms=tpot_ms,
-            attempts=attempts,
-            retry_usage=tuple(retry_usage),
-        )
 
 
 class GatewayLLMClient:
@@ -267,15 +239,19 @@ class GatewayLLMClient:
         if outcome is None:
             return None
         if isinstance(outcome, GatewayResponse):
+            if not _response_has_output(outcome):
+                raise CassetteMismatchError("invalid cassette response: no valid output")
             return outcome
         if isinstance(outcome, Mapping):
-            if "choices" in outcome:
-                try:
-                    parsed = _parse_nonstream_body(outcome)
-                except ValueError as exc:
-                    raise CassetteMismatchError(f"malformed cassette response: {exc}") from exc
-                return GatewayResponse(**parsed, ttft_ms=None, tpot_ms=None)
-            return GatewayResponse.model_validate(dict(outcome))
+            if not outcome:
+                raise CassetteMismatchError("empty cassette response")
+            response = _materialize_cassette_response(outcome)
+            if response is None:
+                reason = "malformed" if "choices" in outcome else "invalid"
+                raise CassetteMismatchError(f"{reason} cassette response")
+            if not _response_has_output(response):
+                raise CassetteMismatchError("invalid cassette response: no valid output")
+            return response
         raise CassetteMismatchError(f"unsupported cassette response: {type(outcome).__name__}")
 
     async def _complete_with_retries(self, payload, *, stream):
@@ -301,6 +277,12 @@ class GatewayLLMClient:
                     status_code=failure.status_code,
                     redactor=self._redactor,
                 ) from None
+
+    def _safe_retry_usage(self, retry_usage):
+        return tuple(
+            None if item is None else dict(self._redactor.redact_obj(dict(item)))
+            for item in retry_usage
+        )
 
     def _backoff_delay(self, failed_attempt):
         base = self.config.backoff_base_s
@@ -344,11 +326,11 @@ class GatewayLLMClient:
             ttft_ms=None,
             tpot_ms=None,
             attempts=attempt_number,
-            retry_usage=tuple(retry_usage),
+            retry_usage=self._safe_retry_usage(retry_usage),
         )
 
     async def _stream_once(self, payload, attempt_number, retry_usage):
-        accumulator = _StreamAccumulator(time.perf_counter())
+        accumulator = StreamAccumulator(time.perf_counter())
         try:
             async with self._http_client.stream(
                 "POST",
@@ -360,25 +342,41 @@ class GatewayLLMClient:
                 if not 200 <= response.status_code < 300:
                     await response.aread()
                     raise self._status_failure(response)
+                event_kind: str | None = None
                 async for line in response.aiter_lines():
                     observed_at = time.perf_counter()
                     text = line.strip()
+                    if not text:
+                        event_kind = None
+                        continue
+                    if text.startswith("event:"):
+                        event_kind = text[6:].strip().lower()
+                        continue
                     if not text.startswith("data:"):
                         continue
                     data_text = text[5:].strip()
-                    if data_text == "[DONE]":
-                        break
-                    if not data_text:
+                    if not data_text and event_kind != "error":
                         continue
                     try:
-                        event = json.loads(data_text)
-                    except ValueError:
-                        continue
-                    if isinstance(event, Mapping):
-                        accumulator.consume(event, observed_at)
+                        done = accumulator.consume_data(
+                            data_text, observed_at, event_kind=event_kind
+                        )
+                    except StreamProtocolError as exc:
+                        raise _AttemptFailure(exc.message, exc.retryable, exc.status_code) from None
+                    event_kind = None
+                    if done:
+                        break
+                if not accumulator.has_output():
+                    detail = (
+                        f"stream ended without valid output ({accumulator.malformed_events} "
+                        "malformed event(s))"
+                    )
+                    raise _AttemptFailure(detail, False, 200)
         except httpx.RequestError as exc:
             raise _AttemptFailure(f"network error: {type(exc).__name__}: {exc}", True) from exc
-        return accumulator.build_result(attempt_number, retry_usage)
+        return accumulator.build_result(
+            attempt_number, self._safe_retry_usage(retry_usage), GatewayResponse
+        )
 
     def _status_failure(self, response):
         status = response.status_code
@@ -394,4 +392,5 @@ class GatewayLLMClient:
         except (TypeError, ValueError):
             pass
         retryable = status == 429 or 500 <= status <= 599
-        return _AttemptFailure(f"HTTP {status}: {body[:500]}", retryable, status, usage)
+        safe_body = self._redactor.redact_text(body)
+        return _AttemptFailure(f"HTTP {status}: {safe_body[:500]}", retryable, status, usage)
