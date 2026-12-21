@@ -254,9 +254,9 @@
 
 ## 进度摘要
 
-- 已完成：12（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009` — Phase 0 / 0.5 / 0.6 / 1A / 1B 已批准，Phase 1C 本地验证完成待 Codex 审核）
+- 已完成：12（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009` — Phase 0 / 0.5 / 0.6 / 1A / 1B / 1C 全部获 Codex CLI 正式批准）
 - 进行中：0
 - 阻塞：0
 - 待执行：11（`T-010` ~ `T-020`，总任务数 23）
-- 下一步：由 Codex CLI 对 **Phase 1C（`T-006`～`T-009` 白盒 `AgentHarness` 控制面与 `ReplayEngine`）** 执行只读独立审核，通过后启动 **Phase 2A（`T-010`～`T-012`）**。
+- 下一步：启动 **Phase 2A（评测指标闭环）**，按顺序执行 `T-010`（`TrajectoryMatchEvaluator` & `MilestoneDAGEvaluator`）→ `T-011`（三层混合裁决 + Rogan-Gladen 去偏校准）→ `T-012`（`pass@k`/`pass^k` 稳定性与双账单 FinOps）。
 - 最后更新：2026-12-21
