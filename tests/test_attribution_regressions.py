@@ -446,3 +446,66 @@ def test_d11_benchmark_joins_by_question_id_and_d17_confidence_none() -> None:
     assert result.verification_status == "rule_supported" and result.confidence is None
     candidates = result.root_cause_candidates
     assert candidates and all(candidate.confidence is None for candidate in candidates)
+
+
+def test_who_and_when_hc_role_actor_id_and_cross_subset_collision(tmp_path: Path) -> None:
+    ag_dir = tmp_path / "Algorithm-Generated"
+    hc_dir = tmp_path / "Hand-Crafted"
+    ag_dir.mkdir()
+    hc_dir.mkdir()
+    (ag_dir / "1.json").write_text(
+        json.dumps(
+            {
+                "question_ID": "shared-1",
+                "question": "q1",
+                "history": [{"role": "user", "content": "hi"}, {"name": "Coder", "content": "x"}],
+                "mistake_agent": "Coder",
+                "mistake_step": 1,
+                "mistake_reason": "r1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (hc_dir / "1.json").write_text(
+        json.dumps(
+            {
+                "question_ID": "shared-1",
+                "question": "q2",
+                "history": [
+                    {"role": "human", "content": "hi"},
+                    {"role": "Orchestrator (thought)", "content": "plan"},
+                    {"role": "Orchestrator (-> WebSurfer)", "content": "go"},
+                    {"role": "WebSurfer", "content": "browse"},
+                ],
+                "mistake_agent": "Orchestrator",
+                "mistake_step": 1,
+                "mistake_reason": "r2",
+            }
+        ),
+        encoding="utf-8",
+    )
+    ds = WhoAndWhenLoader.load(tmp_path)
+    assert len(ds) == 2
+    ids = {s.question_id for s in ds}
+    assert ids == {"algorithm_generated:shared-1", "hand_crafted:shared-1"}
+    hc = next(s for s in ds if s.subset.value == "hand_crafted")
+    assert [step.actor_id for step in hc.trajectory.steps] == [
+        "User",
+        "Orchestrator",
+        "Orchestrator",
+        "WebSurfer",
+    ]
+
+
+def test_ground_truth_firewall_blocks_deeply_nested_encoded_json() -> None:
+    nested: Any = {"mistake_agent": "Coder", "mistake_step": 1, "mistake_reason": "leak"}
+    for _ in range(9):
+        nested = json.dumps(nested)
+    with pytest.raises(ValueError, match="ground truth"):
+        assert_no_ground_truth_leak({"content": nested})
+
+    too_deep: Any = {"safe": "ok"}
+    for _ in range(14):
+        too_deep = json.dumps(too_deep)
+    with pytest.raises(ValueError, match="nesting too deep"):
+        assert_no_ground_truth_leak({"content": too_deep})

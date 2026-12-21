@@ -69,7 +69,7 @@ def assert_no_ground_truth_leak(payload: Any) -> None:
         elif isinstance(node, (list, tuple)):
             for item in node:
                 walk(item, depth)
-        elif isinstance(node, str) and depth < 8:
+        elif isinstance(node, str):
             text = node.strip()
             if not text:
                 return
@@ -78,7 +78,10 @@ def assert_no_ground_truth_leak(payload: Any) -> None:
             except ValueError:
                 decoded = None
             if decoded is not None:
-                walk(decoded, depth + 1)
+                if depth >= 12:
+                    raise ValueError("ground truth firewall: embedded JSON nesting too deep")
+                if isinstance(decoded, (Mapping, list, tuple, str)):
+                    walk(decoded, depth + 1)
                 return
             for index, char in enumerate(text):
                 if char in "{[":
@@ -86,6 +89,8 @@ def assert_no_ground_truth_leak(payload: Any) -> None:
                         decoded = decoder.raw_decode(text[index:])[0]
                     except (ValueError, TypeError):
                         continue
+                    if depth >= 12:
+                        raise ValueError("ground truth firewall: embedded JSON nesting too deep")
                     walk(decoded, depth + 1)
 
     walk(payload, 0)
@@ -266,7 +271,8 @@ def _history_step(entry, pos, trace, used, names):
     role, actor_type, actor_id, content = "assistant", "agent", "Assistant", _text(entry)
     source, calls, outputs, error, reasoning = pos, [], [], None, None
     if isinstance(entry, Mapping):
-        raw_role = str(entry.get("role") or entry.get("type") or "assistant").strip().casefold()
+        raw_role_orig = str(entry.get("role") or entry.get("type") or "assistant").strip()
+        raw_role = raw_role_orig.casefold()
         if raw_role in {"tool", "tool_result", "observation", "function"}:
             role, actor_type, default_actor = "tool", "tool_env", "ToolEnv"
         elif raw_role in {"user", "human", "user_simulator"}:
@@ -278,7 +284,11 @@ def _history_step(entry, pos, trace, used, names):
         elif raw_role == "system":
             role, actor_type, default_actor = "system", "system", "System"
         else:
-            role, actor_type, default_actor = "assistant", "agent", "Assistant"
+            role, actor_type = "assistant", "agent"
+            if raw_role in {"assistant", "agent", "model", ""}:
+                default_actor = "Assistant"
+            else:
+                default_actor = raw_role_orig.split("(", 1)[0].strip() or "Assistant"
         if entry.get("actor_type") in _ACTOR_TYPES:
             actor_type = entry["actor_type"]
         actor_id = default_actor
@@ -372,7 +382,8 @@ class WhoAndWhenLoader:
             hint = _infer_subset(rel) or _infer_subset(target)
             payload = json.loads(file.read_text(encoding="utf-8"))
             records.extend((item, hint) for item in _extract_records(payload))
-        samples, truths = [], []
+        parsed_entries = []
+        subsets_by_qid: dict[str, set[WhoAndWhenSubset]] = {}
         for item, hint in records:
             question_id = item.get("question_ID", item.get("question_id"))
             if not isinstance(question_id, str) or not question_id.strip():
@@ -382,6 +393,13 @@ class WhoAndWhenLoader:
                 raise ValueError(f"Who&When sample {question_id} missing question")
             subset_value = item.get("subset", item.get("subset_type")) or hint
             subset = normalize_subset(subset_value or "algorithm_generated")
+            parsed_entries.append((item, question_id, question, subset))
+            subsets_by_qid.setdefault(question_id, set()).add(subset)
+        samples, truths = [], []
+        for item, raw_qid, question, subset in parsed_entries:
+            question_id = (
+                f"{subset.value}:{raw_qid}" if len(subsets_by_qid[raw_qid]) > 1 else raw_qid
+            )
             raw_trajectory = item.get("trajectory")
             if isinstance(raw_trajectory, Mapping):
                 assert_no_ground_truth_leak(raw_trajectory)
