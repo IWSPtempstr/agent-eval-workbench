@@ -316,3 +316,25 @@ def test_calibration_builder_split_and_disjoint_task_ids() -> None:
     assert filtered.build("all") == all_samples
     with pytest.raises(ValueError):
         CalibrationDatasetBuilder(split="bogus")
+
+
+def test_a03_assistant_content_source_is_accepted_in_frozen_rubric() -> None:
+    outcome = _judge(
+        {
+            "rubric_results": [
+                {
+                    "criterion_id": "status",
+                    "mode": "A",
+                    "evidence_anchors": [
+                        _anchor(0, "Order o_1001 is pending.", source="assistant_content")
+                    ],
+                    "rationale": "grounded in assistant content",
+                    "verdict": "pass",
+                }
+            ],
+            "overall_verdict": "pass",
+        },
+        mode="A",
+    )
+    assert outcome.verdict == "pass"
+    assert outcome.invalid_unanchored_verdict is False

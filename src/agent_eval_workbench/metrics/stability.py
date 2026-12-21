@@ -317,7 +317,8 @@ def compute_stability_metrics(
     rows = _coerce_outcomes(outcomes)
     _reject_duplicate_trials(rows)
     frozen = None if frozen_task_ids is None else frozenset(frozen_task_ids)
-    tally = _CohortTally(rows, score_label_source)
+    tally_rows = rows if frozen is None else [row for row in rows if row.task_id in frozen]
+    tally = _CohortTally(tally_rows, score_label_source)
     if frozen is None:
         resolved_total = tally.total_tasks if total_tasks is None else total_tasks
         if resolved_total < tally.total_tasks:

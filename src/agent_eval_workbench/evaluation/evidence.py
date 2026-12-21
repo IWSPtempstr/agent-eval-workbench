@@ -16,6 +16,7 @@ JudgeMode = Literal["A", "B"]
 _ASSISTANT_SOURCES = {
     "assistant",
     "agent",
+    "assistant_content",
     "assistant_text",
     "assistant_response",
     "agent_output",

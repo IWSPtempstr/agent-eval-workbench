@@ -317,3 +317,51 @@ def test_a16_pareto_requires_perspective_dimension(perspective: str, dimension: 
     )
     result = compute_pareto_frontier([present], perspective=perspective)  # type: ignore[arg-type]
     assert [p.candidate_id for p in result.frontier] == ["c"]
+
+
+def test_a05_fixed_cohort_gradable_rate_excludes_out_of_cohort_tasks() -> None:
+    outcomes = [
+        TrialOutcome(
+            task_id="A",
+            trial_index=0,
+            domain="retail",
+            status="completed",
+            benchmark_passed=True,
+            workbench_passed=True,
+            verdict="pass",
+        ),
+        *[
+            TrialOutcome(
+                task_id="A",
+                trial_index=i,
+                domain="retail",
+                status="completed",
+                benchmark_passed=True,
+                workbench_passed=None,
+                verdict="ungradable",
+            )
+            for i in range(1, 10)
+        ],
+        *[
+            TrialOutcome(
+                task_id="B",
+                trial_index=i,
+                domain="retail",
+                status="completed",
+                benchmark_passed=True,
+                workbench_passed=True,
+                verdict="pass",
+            )
+            for i in range(90)
+        ],
+    ]
+    res = compute_stability_metrics(
+        outcomes,
+        k=1,
+        cohort_mode="fixed_cohort",
+        frozen_task_ids=["A"],
+        score_label_source="workbench_passed",
+    )
+    assert res.gradable_rate == pytest.approx(0.10)
+    assert res.ungradable_rate == pytest.approx(0.90)
+    assert res.gate_status == "blocked_insufficient_coverage"
