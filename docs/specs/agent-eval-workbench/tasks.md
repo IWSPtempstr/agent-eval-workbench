@@ -118,11 +118,12 @@
 
 ### T-007 — 实现三层 `MemoryManager` 与 `clean_room` / `continual_ablation` 隔离门控
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-006`
-- 涉及文件：`src/agent_eval_workbench/harness/memory.py`, `tests/test_harness_memory.py`
+- 涉及文件：`src/agent_eval_workbench/harness/{__init__,memory}.py`, `tests/test_harness_memory.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_harness_memory.py -q`
 - 预期证据：`clean_room` 阻止跨 Trial L3 写入（抛 `MemoryContaminationError`），`continual_ablation` 强制 `train/eval` 不相交。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`56 files already formatted`）、`pytest -q`（**`264 passed in 1.59s`**）；`memory.py` 399L ≤400L、`test_harness_memory.py` 421L ≤450L（随 Phase 1C 整体提交 Codex 独立审核）。
 
 ### T-008 — 实现五段式 `ToolRegistry` 中间件（含幂等状态机）、动态发现与 MCP 接口
 
