@@ -16,6 +16,7 @@ from agent_eval_workbench.metrics.finops import (
 )
 from agent_eval_workbench.metrics.safety_latency import (
     GroundTruth,
+    LatencyComponentSummary,
     LatencyObservation,
     LatencySummary,
     SafetyCase,
@@ -52,6 +53,7 @@ __all__ = [
     "FinOpsRecord",
     "FinOpsReport",
     "GroundTruth",
+    "LatencyComponentSummary",
     "LatencyObservation",
     "LatencySummary",
     "ModelPricing",

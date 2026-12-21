@@ -7,50 +7,89 @@ from typing import Any
 import numpy as np
 from pydantic import Field
 
-from agent_eval_workbench.evaluation.pairwise import field_of
+from agent_eval_workbench.evaluation import kappa as _k
+from agent_eval_workbench.evaluation.evidence import field_of
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel
 from agent_eval_workbench.schemas.results import CalibrationResult
 
-PASS, FAIL, UNGRADABLE = "pass", "fail", "ungradable"
-_LABELS = (PASS, FAIL, UNGRADABLE)
-_HUMAN_KEYS = ("human_label", "ground_truth", "expected_verdict", "label")
-_RAW_KEYS = ("raw_judge_verdict", "raw_verdict", "judge_verdict", "prediction", "verdict")
-_HYBRID_KEYS = ("hybrid_judge_verdict", "hybrid_verdict", "judge_verdict", "prediction", "verdict")
-_POS = {"pass", "passed", "positive", "pos", "success", "ok", "true"}
-_NEG = {"fail", "failed", "negative", "neg", "failure", "false"}
-_UNGRADABLE = {"ungradable", "unscorable", "invalid", "unknown", "none"}
+KappaResult, compute_cohens_kappa = _k.KappaResult, _k.compute_cohens_kappa
+PASS, FAIL, UNGRADABLE = _k.PASS, _k.FAIL, _k.UNGRADABLE
+_HUMAN_KEYS, _RAW_KEYS, _HYBRID_KEYS = _k._HUMAN_KEYS, _k._RAW_KEYS, _k._HYBRID_KEYS
+_label, _labels, _ci = _k._label, _k._labels, _k._ci
+_optional_text = _k._optional_text
+
+_EVAL_KEYS = (
+    "eval_verdict",
+    "evaluation_verdict",
+    "judge_verdict",
+    "raw_judge_verdict",
+    "hybrid_judge_verdict",
+    "verdict",
+    "prediction",
+)
+_DOMAIN_KEYS = ("domain", "domain_id", "task_domain", "category_domain")
+_TASK_KEYS = ("task_id", "taskId")
 
 
-def _label(value: Any) -> str:
-    if value is None or isinstance(value, str) and value.strip().lower() in _UNGRADABLE:
-        return UNGRADABLE
-    if isinstance(value, bool):
-        return PASS if value else FAIL
-    token = str(value).strip().lower().replace("-", "_").replace(" ", "_")
-    if token in _POS:
-        return PASS
-    if token in _NEG:
-        return FAIL
-    raise ValueError(f"unsupported label value: {value!r}")
-
-
-def _labels(human, judge, samples, hkeys, jkeys) -> tuple[list[str], list[str]]:
+def _target_observations(evaluation_samples: Any, eval_verdicts: Any) -> list[dict[str, Any]]:
+    samples = None if evaluation_samples is None else list(evaluation_samples)
+    verdicts = None if eval_verdicts is None else list(eval_verdicts)
+    if samples is not None and verdicts is not None and len(samples) != len(verdicts):
+        raise ValueError("evaluation_samples and eval_verdicts must have equal length")
     if samples is not None:
-        human = [field_of(s, *hkeys) for s in samples] if human is None else human
-        judge = [field_of(s, *jkeys) for s in samples] if judge is None else judge
-    if human is None or judge is None:
-        raise ValueError("human labels and judge labels (or samples) are required")
-    hs, js = [_label(v) for v in human], [_label(v) for v in judge]
-    if len(hs) != len(js):
-        raise ValueError("human labels and judge labels must have equal length")
-    return hs, js
+        scalar = all(not isinstance(s, Mapping) and not hasattr(s, "model_dump") for s in samples)
+        if verdicts is None:
+            verdicts = [sample if scalar else field_of(sample, *_EVAL_KEYS) for sample in samples]
+        return [
+            {
+                "label": _label(raw),
+                "domain": None if scalar else _optional_text(field_of(sample, *_DOMAIN_KEYS)),
+                "task_id": None if scalar else _optional_text(field_of(sample, *_TASK_KEYS)),
+            }
+            for sample, raw in zip(samples, verdicts, strict=True)
+        ]
+    observations = []
+    for item in verdicts or []:
+        structured = isinstance(item, Mapping) or hasattr(item, "model_dump")
+        observations.append(
+            {
+                "label": _label(field_of(item, *_EVAL_KEYS) if structured else item),
+                "domain": _optional_text(field_of(item, *_DOMAIN_KEYS)) if structured else None,
+                "task_id": _optional_text(field_of(item, *_TASK_KEYS)) if structured else None,
+            }
+        )
+    return observations
 
 
-def _ci(values: Any, alpha: float = 0.05) -> list[float] | None:
-    if len(values) == 0:
-        return None
-    lo, hi = np.quantile(np.asarray(values, dtype=float), [alpha / 2.0, 1.0 - alpha / 2.0])
-    return [float(lo), float(hi)]
+def _bootstrap_target_rates(
+    observations: Sequence[Mapping[str, Any]], rows: int, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Domain-stratified, task-cluster bootstrap; falls back to per-sample resampling."""
+    if not observations:
+        return np.zeros(rows), np.zeros(rows, dtype=bool)
+    has_domain = any(obs.get("domain") for obs in observations)
+    strata: dict[str | None, list[int]] = {}
+    for index, obs in enumerate(observations):
+        stratum = None
+        if has_domain:
+            stratum = obs.get("domain") or "__unassigned_domain__"
+        strata.setdefault(stratum, []).append(index)
+    pass_totals = np.zeros(rows)
+    count_totals = np.zeros(rows)
+    for indices in strata.values():
+        clusters: dict[str, list[int]] = {}
+        for index in indices:
+            obs = observations[index]
+            cluster_key = obs.get("task_id") or f"__sample__{index}"
+            clusters.setdefault(cluster_key, []).append(int(obs["label"] == PASS))
+        cluster_pass = np.asarray([sum(v) for v in clusters.values()], dtype=float)
+        cluster_n = np.asarray([len(v) for v in clusters.values()], dtype=float)
+        choices = rng.integers(0, len(cluster_pass), size=(rows, len(cluster_pass)))
+        pass_totals += cluster_pass[choices].sum(axis=1)
+        count_totals += cluster_n[choices].sum(axis=1)
+    valid = count_totals > 0
+    rates = np.divide(pass_totals, count_totals, out=np.zeros(rows), where=valid)
+    return rates, valid
 
 
 class RoganGladenCalibrator:
@@ -71,7 +110,22 @@ class RoganGladenCalibrator:
         self.min_valid_bootstrap_ratio = float(options.get("min_valid_bootstrap_ratio", 0.90))
         self.min_bootstrap_youden_j = float(options.get("min_bootstrap_youden_j", 0.05))
 
-    def calibrate(self, samples=None, **kwargs: Any) -> CalibrationResult:
+    def calibrate(
+        self,
+        samples=None,
+        evaluation_samples=None,
+        eval_verdicts=None,
+        **kwargs: Any,
+    ) -> CalibrationResult:
+        if evaluation_samples is None:
+            evaluation_samples = kwargs.get(
+                "evaluation_samples", kwargs.get("target_samples", kwargs.get("eval_samples"))
+            )
+        if eval_verdicts is None:
+            eval_verdicts = kwargs.get(
+                "eval_verdicts",
+                kwargs.get("evaluation_verdicts", kwargs.get("target_verdicts")),
+            )
         human = kwargs.get("human_labels", kwargs.get("y_true"))
         judge = kwargs.get("judge_labels", kwargs.get("y_pred"))
         human, judge = _labels(human, judge, samples, _HUMAN_KEYS, _RAW_KEYS)
@@ -92,6 +146,12 @@ class RoganGladenCalibrator:
         tpr = tp / n_pos if n_pos > 0 else None
         fpr = fp / n_neg if n_neg > 0 else None
         youden_j = tpr - fpr if tpr is not None and fpr is not None else None
+        target_obs = _target_observations(evaluation_samples, eval_verdicts)
+        target_gradable = [o for o in target_obs if o["label"] in (PASS, FAIL)]
+        target_total, n_eval_gradable = len(target_obs), len(target_gradable)
+        n_target_pass = sum(o["label"] == PASS for o in target_gradable)
+        p_raw = n_target_pass / n_eval_gradable if n_eval_gradable else None
+        eval_gradable_rate = n_eval_gradable / target_total if target_total else None
         b, seed = self.bootstrap_samples, self.bootstrap_seed
         rg_params: dict[str, Any] = {
             "j_min": self.j_min,
@@ -100,6 +160,15 @@ class RoganGladenCalibrator:
             "n_ungradable": ungradable,
             "gradable_rate": gradable_rate,
             "ungradable_rate": None if gradable_rate is None else 1.0 - gradable_rate,
+            "n_eval_total": target_total,
+            "n_eval_gradable": n_eval_gradable,
+            "n_eval_ungradable": target_total - n_eval_gradable,
+            "eval_gradable_rate": eval_gradable_rate,
+            "eval_ungradable_rate": (
+                None if eval_gradable_rate is None else 1.0 - eval_gradable_rate
+            ),
+            "p_raw": p_raw,
+            "p_raw_source": "target_evaluation_population",
         }
         data: dict[str, Any] = {
             "calibration_dataset_id": kwargs.get(
@@ -122,42 +191,50 @@ class RoganGladenCalibrator:
             "bootstrap_samples": b,
             "bootstrap_seed": seed,
         }
-        degenerate = n_pos == 0 or n_neg == 0 or youden_j is None or youden_j < self.j_min
+        j_tolerance = 1e-12
+        degenerate = (
+            n_pos == 0 or n_neg == 0 or youden_j is None or youden_j + j_tolerance < self.j_min
+        )
         if degenerate:
-            rg_params["rejection_reason"] = (
-                "missing_class"
-                if n_pos == 0 or n_neg == 0
-                else f"youden_j_below_j_min ({youden_j} < {self.j_min})"
-            )
+            if n_pos == 0 or n_neg == 0:
+                reason = "missing_class"
+            else:
+                reason = f"youden_j_below_j_min ({youden_j} < {self.j_min})"
+            rg_params["rejection_reason"] = reason
             data.update(
                 calibration_status="rejected_degenerate_judge",
                 ci_status="not_computed_degenerate_judge",
             )
             return CalibrationResult(**data)
-        p_raw = (tp + fp) / gradable
+        if n_eval_gradable == 0 or p_raw is None:
+            rg_params["rejection_reason"] = "missing_eval_population"
+            data.update(
+                calibration_status="rejected_missing_eval_population",
+                theta_rg=None,
+                theta_rg_estimate=None,
+                ci_status="not_computed_missing_eval_population",
+            )
+            return CalibrationResult(**data)
         denominator = tpr - fpr
         theta_rg = float(np.clip((p_raw - fpr) / denominator, 0.0, 1.0))
         rng = np.random.default_rng(seed)
-        g = len(pairs)
-        idx = rng.integers(0, g, size=(b, g))
-        tb = np.asarray([t == PASS for t, _ in pairs])[idx]
-        jb = np.asarray([p == PASS for _, p in pairs])[idx]
-        n_pos_b = tb.sum(axis=1)
-        n_neg_b = g - n_pos_b
-        tp_b = (tb & jb).sum(axis=1).astype(float)
-        fp_b = ((~tb) & jb).sum(axis=1).astype(float)
-        tpr_b = tp_b / np.where(n_pos_b > 0, n_pos_b, 1)
-        fpr_b = fp_b / np.where(n_neg_b > 0, n_neg_b, 1)
+        pos_pred = np.asarray([p == PASS for t, p in pairs if t == PASS], dtype=float)
+        neg_pred = np.asarray([p == PASS for t, p in pairs if t == FAIL], dtype=float)
+        pos_idx = rng.integers(0, n_pos, size=(b, n_pos))
+        neg_idx = rng.integers(0, n_neg, size=(b, n_neg))
+        tpr_b = pos_pred[pos_idx].sum(axis=1) / n_pos
+        fpr_b = neg_pred[neg_idx].sum(axis=1) / n_neg
         j_b = tpr_b - fpr_b
-        valid = (n_pos_b > 0) & (n_neg_b > 0) & (j_b > self.min_bootstrap_youden_j)
+        calibration_valid = j_b > self.min_bootstrap_youden_j
+        p_raw_b, target_valid = _bootstrap_target_rates(target_gradable, b, rng)
+        valid = calibration_valid & target_valid
         valid_count = int(valid.sum())
         valid_ratio = valid_count / b
         dropped = b - valid_count
         confidence: list[float] | None = None
         ci_status = "unstable_low_valid_ratio"
         if valid_ratio >= self.min_valid_bootstrap_ratio and valid_count > 0:
-            p_raw_b = (tp_b[valid] + fp_b[valid]) / g
-            theta_b = np.clip((p_raw_b - fpr_b[valid]) / j_b[valid], 0.0, 1.0)
+            theta_b = np.clip((p_raw_b[valid] - fpr_b[valid]) / j_b[valid], 0.0, 1.0)
             confidence = _ci(theta_b)
             if confidence is not None:
                 ci_status = "valid"
@@ -165,11 +242,11 @@ class RoganGladenCalibrator:
             (confidence[0], confidence[1]) if confidence is not None else (None, None)
         )
         rg_params.update(
-            p_raw=p_raw,
             rg_denominator=denominator,
             valid_bootstrap_ratio=valid_ratio,
             valid_bootstrap_count=valid_count,
             dropped_resamples=dropped,
+            bootstrap_mode="two_sample_stratified_cluster",
         )
         data.update(
             calibration_status="calibrated",
@@ -185,99 +262,9 @@ class RoganGladenCalibrator:
         return CalibrationResult(**data)
 
 
-class KappaResult(StrictImmutableModel):
-    three_class_kappa: float | None
-    binary_kappa: float | None
-    n_total: int = Field(ge=0)
-    n_gradable: int = Field(ge=0)
-    n_ungradable: int = Field(ge=0)
-    warnings: list[str] = Field(default_factory=list)
-    degenerate: bool = False
-    bootstrap_samples: int | None = None
-    bootstrap_seed: int | None = None
-    binary_ci_lower: float | None = None
-    binary_ci_upper: float | None = None
-
-
-def _kappa(truth: Sequence[str], pred: Sequence[str], labels: Sequence[str]) -> float | None:
-    n = len(truth)
-    if n == 0:
-        return None
-    true_counts = {label: truth.count(label) for label in labels}
-    pred_counts = {label: pred.count(label) for label in labels}  # noqa: E501
-    observed = sum(a == b for a, b in zip(truth, pred, strict=True)) / n
-    expected = sum(true_counts[label] * pred_counts[label] for label in labels) / (n * n)
-    if abs(1.0 - expected) < 1e-12:
-        return None
-    return (observed - expected) / (1.0 - expected)
-
-
-def _imbalance(counts: Mapping[str, int]) -> list[str]:
-    total = sum(counts.values())
-    if not total:
-        return []
-    out = (
-        ["degenerate_single_class_distribution"] if sum(v > 0 for v in counts.values()) < 2 else []
-    )
-    return out + (["extreme_class_imbalance"] if max(counts.values()) / total >= 0.95 else [])
-
-
-def compute_cohens_kappa(human_labels=None, judge_labels=None, **options: Any) -> KappaResult:
-    human = human_labels if human_labels is not None else options.get("y_true")
-    judge = judge_labels if judge_labels is not None else options.get("y_pred")
-    samples = options.get("samples")
-    bootstrap_samples = options.get("bootstrap_samples", 0)
-    bootstrap_seed = options.get("bootstrap_seed", 20261221)
-    truth, pred = _labels(human, judge, samples, _HUMAN_KEYS, _HYBRID_KEYS)
-    three = _kappa(truth, pred, _LABELS)
-    gradable = [
-        i
-        for i, (t, p) in enumerate(zip(truth, pred, strict=True))
-        if t in (PASS, FAIL) and p in (PASS, FAIL)
-    ]
-    b_truth = [truth[i] for i in gradable]
-    b_pred = [pred[i] for i in gradable]
-    binary = _kappa(b_truth, b_pred, (PASS, FAIL))
-    warnings: list[str] = []
-    for seq, labels in ((truth, _LABELS), (pred, _LABELS), (b_truth, (PASS, FAIL))):
-        counts = {label: seq.count(label) for label in labels}
-        warnings.extend(w for w in _imbalance(counts) if w not in warnings)
-    if not gradable:
-        warnings.append("no_gradable_samples")
-    degenerate = three is None or binary is None or not gradable
-    if degenerate:
-        warnings.append("undefined_kappa")
-    b_count = int(bootstrap_samples or 0)
-    binary_ci = None
-    if b_count > 0 and gradable:
-        rng = np.random.default_rng(bootstrap_seed)
-        idx = rng.integers(0, len(gradable), size=(b_count, len(gradable)))
-        gt = np.asarray(b_truth, dtype=object)
-        gp = np.asarray(b_pred, dtype=object)
-        vals = []
-        for row in idx:
-            st, sp = gt[row].tolist(), gp[row].tolist()
-            value = _kappa(st, sp, (PASS, FAIL))
-            if value is not None:
-                vals.append(value)
-        binary_ci = _ci(vals)
-    return KappaResult(
-        three_class_kappa=three,
-        binary_kappa=binary,
-        n_total=len(truth),
-        n_gradable=len(gradable),
-        n_ungradable=len(truth) - len(gradable),
-        warnings=warnings,
-        degenerate=degenerate,
-        bootstrap_samples=b_count or None,
-        bootstrap_seed=bootstrap_seed if b_count else None,
-        binary_ci_lower=binary_ci[0] if binary_ci else None,
-        binary_ci_upper=binary_ci[1] if binary_ci else None,
-    )
-
-
 class ComparisonResult(StrictImmutableModel):
     n_samples: int = Field(ge=0)
+    n_total_samples: int = Field(default=0, ge=0)
     accuracy_raw: float | None = None
     accuracy_hybrid: float | None = None
     accuracy_diff: float | None = None
@@ -297,6 +284,10 @@ class ComparisonResult(StrictImmutableModel):
     fpr_hybrid: float | None = None
     predicted_positive_count_raw: int = 0
     predicted_positive_count_hybrid: int = 0
+    raw_ungradable_count: int = 0
+    raw_ungradable_rate: float | None = None
+    hybrid_ungradable_count: int = 0
+    hybrid_ungradable_rate: float | None = None
 
 
 def _diff(a: float | None, b: float | None) -> float | None:
@@ -345,10 +336,13 @@ def compare_raw_vs_hybrid(
     truth2, hybrid = _labels(human, hybrid_labels, samples, _HUMAN_KEYS, _HYBRID_KEYS)
     if truth != truth2 or len(raw) != len(hybrid):
         raise ValueError("all label sequences must have equal length and human labels")
+    total = len(truth)
+    raw_ungradable = sum(label == UNGRADABLE for label in raw)
+    hybrid_ungradable = sum(label == UNGRADABLE for label in hybrid)
     filtered = [
         (t == PASS, r == PASS, h == PASS)
         for t, r, h in zip(truth, raw, hybrid, strict=True)
-        if t in (PASS, FAIL)
+        if t in (PASS, FAIL) and r in (PASS, FAIL) and h in (PASS, FAIL)
     ]
     truth_b, raw_b, hybrid_b = (
         (list(c) for c in zip(*filtered, strict=True)) if filtered else ([], [], [])
@@ -376,6 +370,7 @@ def compare_raw_vs_hybrid(
     ci_lower, ci_upper = (ci[0], ci[1]) if ci is not None else (None, None)
     return ComparisonResult(
         n_samples=n,
+        n_total_samples=total,
         accuracy_raw=raw_m["accuracy"],
         accuracy_hybrid=hyb_m["accuracy"],
         accuracy_diff=accuracy_diff,
@@ -395,4 +390,8 @@ def compare_raw_vs_hybrid(
         fpr_hybrid=hyb_m["fpr"],
         predicted_positive_count_raw=raw_m["positives"],
         predicted_positive_count_hybrid=hyb_m["positives"],
+        raw_ungradable_count=raw_ungradable,
+        raw_ungradable_rate=raw_ungradable / total if total else None,
+        hybrid_ungradable_count=hybrid_ungradable,
+        hybrid_ungradable_rate=hybrid_ungradable / total if total else None,
     )

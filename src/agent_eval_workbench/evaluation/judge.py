@@ -9,6 +9,7 @@ from pydantic import Field
 
 from agent_eval_workbench.datasets.tau2 import Tau2Task
 from agent_eval_workbench.datasets.tau2_reward import BenchmarkRewardPolicy
+from agent_eval_workbench.evaluation import evidence as _ev
 from agent_eval_workbench.evaluation import pairwise as _pw
 from agent_eval_workbench.evaluation.milestone_dag import MilestoneDAGEvaluator
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel, canonical_json
@@ -61,16 +62,6 @@ def _tool_calls_of(trajectory: Any) -> list[Any]:
         if step_calls and not isinstance(step_calls, (str, bytes, Mapping)):
             calls.extend(step_calls)
     return calls
-
-
-def _has_tool_records(steps: Sequence[Any]) -> bool:
-    for step in steps:
-        data = step if isinstance(step, Mapping) else to_payload(step)
-        if isinstance(data, Mapping) and any(
-            data.get(k) for k in ("tool_calls", "tool_outputs", "tool_logs", "tool_output")
-        ):
-            return True
-    return False
 
 
 class Layer1EnvDiffGate:
@@ -204,10 +195,17 @@ class Layer2EvidenceJudge:
         if not steps or isinstance(steps, (str, bytes)) or not isinstance(steps, Sequence):
             return _pw.ungradable_result(judge_mode, "missing_tool_logs")
         steps = list(steps)
-        if (tool_logs is not None and len(tool_logs) == 0) or (
-            not tool_logs and not _has_tool_records(steps)
-        ):
-            return _pw.ungradable_result(judge_mode, "missing_tool_logs")
+        empty_logs = (
+            isinstance(tool_logs, Sequence)
+            and not isinstance(tool_logs, (str, bytes))
+            and len(tool_logs) == 0
+        )
+        if empty_logs or not _ev.has_actual_tool_outputs(steps, tool_logs):
+            has_calls = any(field_of(step, "tool_calls") for step in steps)
+            reason = "missing_tool_outputs" if has_calls else "missing_tool_logs"
+            return _pw.ungradable_result(judge_mode, reason)
+        if judge_mode == "B" and not _ev.has_explicit_empty_tool_observation(steps, tool_logs):
+            return _pw.ungradable_result(judge_mode, "mode_b_missing_empty_observation")
         effective_rubric = rubric if rubric is not None else self.rubric
         task_text = task if isinstance(task, str) else field_of(task, "user_instructions")
         if user_query is None and isinstance(task_text, str):
@@ -232,52 +230,7 @@ class Layer2EvidenceJudge:
         payload = _pw.extract_json_payload(raw_response)
         if payload is None:
             return _pw.ungradable_result(judge_mode, "judge_parse_error")
-        raw_mode = payload.get("mode")
-        response_mode = judge_mode if raw_mode is None else _pw.normalize_mode(raw_mode)
-        verdict = payload.get("verdict")
-        if response_mode is None or verdict not in ("pass", "fail", "ungradable"):
-            return _pw.ungradable_result(judge_mode, "judge_parse_error")
-        rationale = field_of(payload, "rationale", "reason")
-        rationale_text = rationale if isinstance(rationale, str) else None
-        raw_anchors = payload.get("evidence_anchors") or []
-        if not isinstance(raw_anchors, Sequence) or isinstance(raw_anchors, (str, bytes)):
-            return _pw.ungradable_result(response_mode, "judge_parse_error")
-        if verdict == "ungradable":
-            reason = field_of(payload, "ungradable_reason")
-            text = reason.strip() if isinstance(reason, str) and reason.strip() else None
-            return _pw.ungradable_result(
-                response_mode, text or "judge_marked_ungradable", rationale=rationale_text
-            )
-        anchors: list[EvidenceAnchor] = []
-        malformed = False
-        for raw in raw_anchors:
-            anchor = _pw.parse_anchor(raw, lenient=verdict != "pass")
-            if anchor is None:
-                if verdict == "pass":
-                    malformed = True
-                    break
-                continue
-            anchors.append(anchor)
-        if verdict == "pass":
-            error = (
-                "malformed evidence_anchors entry"
-                if malformed
-                else _pw.validate_pass_anchors(anchors, steps)
-            )
-            if error is not None:
-                return _pw.ungradable_result(
-                    response_mode,
-                    f"invalid_unanchored_verdict: {error}",
-                    invalid=True,
-                    rationale=rationale_text,
-                )
-        return Layer2JudgeResult(
-            mode=response_mode,
-            evidence_anchors=anchors,
-            rationale=rationale_text,
-            verdict=verdict,
-            workbench_passed=verdict == "pass",
-        )
+        return _pw.parse_layer2_verdict(payload, steps, judge_mode)
 
     def judge(self, *args: Any, **kwargs: Any) -> Layer2JudgeResult:
         return self.evaluate(*args, **kwargs)
@@ -365,7 +318,7 @@ class HybridJudgeEvaluator:
                 reason=layer1.reason or "layer1_failed",
             )
             return EvaluationResult(**base)
-        if not rubric or self.layer2_judge is None:
+        if not rubric:
             base.update(
                 verdict="pass",
                 workbench_passed=True,
@@ -373,10 +326,21 @@ class HybridJudgeEvaluator:
                 reason=layer1.reason or "layer1_passed_no_semantic_rubric",
             )
             return EvaluationResult(**base)
+        if self.layer2_judge is None:
+            base.update(
+                verdict="ungradable",
+                ungradable_reason="missing_layer2_judge",
+                reason="rubric provided but no Layer 2 judge is configured",
+            )
+            return EvaluationResult(**base)
         layer2 = self.layer2_judge.evaluate(
             trajectory=trajectory, task=task, rubric=rubric, mode=mode, tool_logs=tool_logs
         )
-        rubric_results = [layer2.model_dump(mode="json")]
+        rubric_results = (
+            list(layer2.rubric_results)
+            if layer2.rubric_results
+            else [layer2.model_dump(mode="json")]
+        )
         if layer2.verdict == "ungradable":
             base.update(
                 verdict="ungradable",

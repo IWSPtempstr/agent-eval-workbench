@@ -8,14 +8,27 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
+from agent_eval_workbench.evaluation.evidence import (
+    EvidenceAnchor,
+    JudgeMode,
+    JudgeVerdict,
+    Layer2JudgeResult,
+    field_of,
+    json_value,  # noqa: F401 - compatibility re-export for judge.py callers
+    normalize_mode,
+    normalize_ws,  # noqa: F401 - compatibility re-export
+    parse_anchor,
+    step_search_text,  # noqa: F401 - compatibility re-export
+    to_payload,
+    ungradable_result,
+    validate_pass_anchors,
+)
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel
 
 PairwiseVerdict = Literal["A", "B", "tie", "ungradable", "position_inconsistent"]
 DirectionalVerdict = Literal["A", "B", "tie", "ungradable"]
-JudgeVerdict = Literal["pass", "fail", "ungradable"]
-JudgeMode = Literal["A", "B"]
 
 
 class PairwiseResult(StrictImmutableModel):
@@ -31,75 +44,17 @@ class PairwiseResult(StrictImmutableModel):
     ungradable_reason: str | None = None
 
 
-class EvidenceAnchor(StrictImmutableModel):
-    """Auditable step/quote pointer supporting a Layer 2 pass verdict."""
-
-    step_index: int
-    quote: str
-    field: str | None = None
-    tool_name: str | None = None
-    call_id: str | None = None
-    note: str | None = None
-
-
-class Layer2JudgeResult(StrictImmutableModel):
-    """Evidence-first Layer 2 judgment with explicit ungradable rejection states."""
-
-    mode: JudgeMode | None = None
-    evidence_anchors: list[EvidenceAnchor] = Field(default_factory=list)
-    rationale: str | None = None
-    verdict: JudgeVerdict
-    ungradable_reason: str | None = None
-    workbench_passed: bool | None = None
-    invalid_unanchored_verdict: bool = False
-
-    @model_validator(mode="after")
-    def _validate_verdict(self) -> Layer2JudgeResult:
-        if self.verdict == "ungradable":
-            if not self.ungradable_reason or not self.ungradable_reason.strip():
-                raise ValueError("ungradable verdict requires non-empty ungradable_reason")
-            if self.workbench_passed is not None:
-                raise ValueError("ungradable verdict requires workbench_passed=None")
-        elif self.ungradable_reason is not None:
-            raise ValueError("ungradable_reason only valid for ungradable verdict")
-        elif self.workbench_passed is not None and self.workbench_passed is not (
-            self.verdict == "pass"
-        ):
-            raise ValueError("verdict contradicts workbench_passed")
-        return self
-
-    @property
-    def passed(self) -> bool | None:
-        return self.workbench_passed
-
-
-def field_of(obj: Any, *names: str, default: Any = None) -> Any:
-    if isinstance(obj, Mapping):
-        return next((obj[name] for name in names if obj.get(name) is not None), default)
-    return next((v for n in names if (v := getattr(obj, n, None)) is not None), default)
-
-
-def to_payload(obj: Any) -> Any:
-    if isinstance(obj, Mapping):
-        return {str(k): json_value(v) for k, v in obj.items()}
-    if hasattr(obj, "model_dump"):
-        try:
-            return obj.model_dump(mode="json")
-        except TypeError:
-            return obj.model_dump()
-    return obj
-
-
-def json_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(k): json_value(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [json_value(v) for v in value]
-    if hasattr(value, "model_dump"):
-        return to_payload(value)
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
+__all__ = [
+    "DirectionalVerdict",
+    "EvidenceAnchor",
+    "JudgeMode",
+    "JudgeVerdict",
+    "Layer2JudgeResult",
+    "PairwiseJudge",
+    "PairwiseResult",
+    "PairwiseVerdict",
+    "parse_layer2_verdict",
+]
 
 
 def extract_json_payload(raw: Any) -> Mapping[str, Any] | None:
@@ -151,92 +106,143 @@ def call_judge(fn: Callable[..., Any], prompt: str, context: Mapping[str, Any]) 
     return fn(**kwargs)
 
 
-def normalize_mode(value: Any) -> str | None:
-    if value is None:
+def _parse_anchor_list(
+    raw_anchors: Any, verdict: str, steps: Sequence[Any]
+) -> tuple[list[EvidenceAnchor] | None, str | None]:
+    if not isinstance(raw_anchors, Sequence) or isinstance(raw_anchors, (str, bytes)):
+        return None, "judge_parse_error"
+    anchors: list[EvidenceAnchor] = []
+    for raw in raw_anchors:
+        anchor = parse_anchor(raw, lenient=verdict != "pass")
+        if anchor is None:
+            if verdict == "pass":
+                return None, "invalid_unanchored_verdict: malformed evidence_anchors entry"
+            continue
+        anchors.append(anchor)
+    if verdict == "pass":
+        error = validate_pass_anchors(anchors, steps)
+        if error is not None:
+            return None, f"invalid_unanchored_verdict: {error}"
+    return anchors, None
+
+
+def _mode_error(raw_mode: Any, judge_mode: str) -> str | None:
+    if raw_mode is None:
         return None
-    if isinstance(value, int) and not isinstance(value, bool):
-        value = {1: "A", 2: "B"}.get(value)
-    if not isinstance(value, str):
-        return None
-    token = value.strip().lower().replace(" ", "_").replace("-", "_")
-    if token in {"a", "mode_a", "modea", "1"}:
-        return "A"
-    return "B" if token in {"b", "mode_b", "modeb", "2"} else None
+    mode = normalize_mode(raw_mode)
+    if mode is None:
+        return "judge_parse_error"
+    return None if mode == judge_mode else "mode_mismatch"
 
 
-def normalize_ws(text: str) -> str:
-    return " ".join(text.split())
+def _verdict_of(payload: Mapping[str, Any], key: str) -> str | None:
+    value = payload.get(key)
+    return value if value in ("pass", "fail", "ungradable") else None
 
 
-def step_search_text(step: Any) -> str:
-    strings: list[str] = []
-
-    def collect(value: Any) -> None:
-        if isinstance(value, str):
-            strings.append(value)
-        elif isinstance(value, (int, float, bool)):
-            strings.append(str(value))
-        elif isinstance(value, Mapping):
-            for item in value.values():
-                collect(item)
-        elif isinstance(value, Sequence):
-            for item in value:
-                collect(item)
-
-    collect(to_payload(step))
-    return normalize_ws(" ".join(strings))
+def _rationale_text(payload: Mapping[str, Any]) -> str | None:
+    value = field_of(payload, "rationale", "reason")
+    return value if isinstance(value, str) else None
 
 
-def ungradable_result(
-    mode: JudgeMode | None,
-    reason: str,
-    *,
-    invalid: bool = False,
-    anchors: list[EvidenceAnchor] | None = None,
-    rationale: str | None = None,
+def parse_layer2_verdict(
+    payload: Mapping[str, Any], steps: Sequence[Any], judge_mode: str
 ) -> Layer2JudgeResult:
+    """Parse a flat or frozen per-rubric judge payload with strict mode/anchor checks."""
+    mode_error = _mode_error(payload.get("mode"), judge_mode)
+    if mode_error is not None:
+        return ungradable_result(judge_mode, mode_error, rationale=_rationale_text(payload))
+    raw_items = payload.get("rubric_results")
+    if raw_items is None:
+        verdict = _verdict_of(payload, "verdict")
+        if verdict is None:
+            return ungradable_result(judge_mode, "judge_parse_error")
+        anchors, error = _parse_anchor_list(payload.get("evidence_anchors") or [], verdict, steps)
+        if error is not None:
+            return ungradable_result(
+                judge_mode,
+                error,
+                invalid=error.startswith("invalid_unanchored_verdict"),
+                rationale=_rationale_text(payload),
+            )
+        assert anchors is not None
+        if verdict == "ungradable":
+            reason = field_of(payload, "ungradable_reason")
+            text = reason.strip() if isinstance(reason, str) and reason.strip() else None
+            return ungradable_result(
+                judge_mode, text or "judge_marked_ungradable", rationale=_rationale_text(payload)
+            )
+        return Layer2JudgeResult(
+            mode=judge_mode,
+            evidence_anchors=anchors,
+            rationale=_rationale_text(payload),
+            verdict=verdict,
+            workbench_passed=verdict == "pass",
+        )
+    if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)) or not raw_items:
+        return ungradable_result(judge_mode, "judge_parse_error")
+    anchors: list[EvidenceAnchor] = []
+    rubric_results: list[dict[str, Any]] = []
+    rationales: list[str] = []
+    for raw_item in raw_items:
+        if not isinstance(raw_item, Mapping):
+            return ungradable_result(judge_mode, "judge_parse_error")
+        item_mode_error = _mode_error(raw_item.get("mode"), judge_mode)
+        if item_mode_error is not None:
+            return ungradable_result(
+                judge_mode, item_mode_error, rationale=_rationale_text(payload)
+            )
+        verdict = _verdict_of(raw_item, "verdict")
+        if verdict is None:
+            return ungradable_result(judge_mode, "judge_parse_error")
+        item_anchors, error = _parse_anchor_list(
+            raw_item.get("evidence_anchors") or [], verdict, steps
+        )
+        if error is not None:
+            return ungradable_result(
+                judge_mode,
+                error,
+                invalid=error.startswith("invalid_unanchored_verdict"),
+                rationale=_rationale_text(payload),
+            )
+        assert item_anchors is not None
+        anchors.extend(item_anchors)
+        item_rationale = _rationale_text(raw_item)
+        if item_rationale:
+            rationales.append(item_rationale)
+        rubric_results.append(
+            {
+                "criterion_id": field_of(raw_item, "criterion_id", "id"),
+                "mode": judge_mode,
+                "evidence_anchors": [anchor.model_dump(mode="json") for anchor in item_anchors],
+                "rationale": item_rationale,
+                "verdict": verdict,
+            }
+        )
+        if verdict == "ungradable":
+            reason = field_of(raw_item, "ungradable_reason")
+            text = reason.strip() if isinstance(reason, str) and reason.strip() else None
+            return ungradable_result(
+                judge_mode, text or "judge_marked_ungradable", rationale=item_rationale
+            )
+    overall = _verdict_of(payload, "overall_verdict") or _verdict_of(payload, "verdict")
+    if overall is None:
+        return ungradable_result(judge_mode, "judge_parse_error")
+    if overall == "ungradable":
+        reason = field_of(payload, "ungradable_reason")
+        text = reason.strip() if isinstance(reason, str) and reason.strip() else None
+        return ungradable_result(judge_mode, text or "judge_marked_ungradable")
+    if overall == "pass" and any(item["verdict"] != "pass" for item in rubric_results):
+        return ungradable_result(judge_mode, "rubric_overall_mismatch")
+    rationale = _rationale_text(payload) or ("; ".join(rationales) or None)
     return Layer2JudgeResult(
-        mode=mode,
-        evidence_anchors=anchors or [],
+        mode=judge_mode,
+        evidence_anchors=anchors,
         rationale=rationale,
-        verdict="ungradable",
-        ungradable_reason=reason,
-        workbench_passed=None,
-        invalid_unanchored_verdict=invalid,
+        verdict=overall,
+        workbench_passed=overall == "pass",
+        rubric_results=rubric_results,
     )
-
-
-def parse_anchor(raw: Any, *, lenient: bool) -> EvidenceAnchor | None:
-    if not isinstance(raw, Mapping):
-        return None
-    step_index = raw.get("step_index", raw.get("step"))
-    quote = raw.get("quote", raw.get("evidence"))
-    if isinstance(step_index, bool) or not isinstance(step_index, int):
-        return None
-    if not isinstance(quote, str) or (not lenient and not normalize_ws(quote)):
-        return None
-    extra = {
-        key: raw[key]
-        for key in ("field", "tool_name", "call_id", "note")
-        if raw.get(key) is not None
-    }
-    if not all(isinstance(value, str) for value in extra.values()):
-        return None
-    return EvidenceAnchor(step_index=step_index, quote=quote, **extra)
-
-
-def validate_pass_anchors(anchors: Sequence[EvidenceAnchor], steps: Sequence[Any]) -> str | None:
-    if not anchors:
-        return "evidence_anchors is empty for pass verdict"
-    for anchor in anchors:
-        if not 0 <= anchor.step_index < len(steps):
-            return f"step_index {anchor.step_index} out of range for {len(steps)} steps"
-        quote = normalize_ws(anchor.quote)
-        if not quote:
-            return f"empty quote at step {anchor.step_index}"
-        if quote not in step_search_text(steps[anchor.step_index]):
-            return f"quote not found in step {anchor.step_index}: {anchor.quote!r}"
-    return None
 
 
 def _render_candidate(candidate: Any) -> str:
@@ -390,6 +396,3 @@ class PairwiseJudge:
         if result.verdict != "ungradable":
             self._consistency_flags.append(bool(result.position_consistent))
         return result
-
-
-__all__ = ["DirectionalVerdict", "PairwiseJudge", "PairwiseResult", "PairwiseVerdict"]

@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
-import math
+import hashlib
 from collections import defaultdict
 from collections.abc import Sequence
-from statistics import NormalDist
 from typing import Any, Literal
 
 import numpy as np
 from pydantic import Field
 
+from agent_eval_workbench.metrics.estimators import (
+    pass_at_k_estimate,
+    pass_pow_k_estimate,
+    unbiased_pass_at_k,
+    unbiased_pass_pow_k,
+    wilson_score_interval,
+)
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel
 from agent_eval_workbench.schemas.results import MetricsResult
 
@@ -56,50 +62,13 @@ class TrialOutcome(StrictImmutableModel):
     workbench_passed: bool | None = None
 
 
-def wilson_score_interval(
-    successes: int, n: int, confidence: float = 0.95
-) -> tuple[float, float] | None:
-    """Wilson score confidence interval for a binomial proportion."""
+def _classify(outcome: TrialOutcome, selected_source: ScoreLabelSource) -> tuple[str, bool | None]:
+    """Classify one trial using only the aggregate-level selected label source.
 
-    if n <= 0:
-        return None
-    if successes < 0 or successes > n:
-        raise ValueError("successes must satisfy 0 <= successes <= n")
-    if not 0.0 < confidence < 1.0:
-        raise ValueError("confidence must be in (0, 1)")
-    z = NormalDist().inv_cdf(1.0 - (1.0 - confidence) / 2.0)
-    p = successes / n
-    denom = 1.0 + z * z / n
-    center = (p + z * z / (2.0 * n)) / denom
-    half = z * math.sqrt((p * (1.0 - p) + z * z / (4.0 * n)) / n) / denom
-    return (max(0.0, center - half), min(1.0, center + half))
+    Per-record ``score_label_source`` is ignored.  A trial with no label for
+    the selected lens is ungradable under that lens.
+    """
 
-
-def pass_at_k_estimate(n: int, c: int, k: int) -> float:
-    """Unbiased pass@k estimator: 1 - C(n-c, k) / C(n, k)."""
-
-    if k < 1 or n < k or not 0 <= c <= n:
-        raise ValueError("require k >= 1, n >= k, and 0 <= c <= n")
-    if n - c < k:
-        return 1.0
-    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
-
-
-def pass_pow_k_estimate(n: int, c: int, k: int) -> float:
-    """Unbiased pass^k estimator: C(c, k) / C(n, k)."""
-
-    if k < 1 or n < k or not 0 <= c <= n:
-        raise ValueError("require k >= 1, n >= k, and 0 <= c <= n")
-    if c < k:
-        return 0.0
-    return math.comb(c, k) / math.comb(n, k)
-
-
-unbiased_pass_at_k = pass_at_k_estimate
-unbiased_pass_pow_k = pass_pow_k_estimate
-
-
-def _classify(outcome: TrialOutcome, default_source: ScoreLabelSource) -> tuple[str, bool | None]:
     if outcome.status == "infra_error":
         return "infra_error", None
     if outcome.status == "simulator_fault":
@@ -108,18 +77,9 @@ def _classify(outcome: TrialOutcome, default_source: ScoreLabelSource) -> tuple[
         return "not_applicable", None
     if outcome.status not in TERMINAL_ACCEPTED_STATUSES:
         return "excluded", None
-    if outcome.verdict == "ungradable":
-        return "ungradable", None
-    if outcome.verdict not in ("pass", "fail"):
-        return "excluded", None
-    source = outcome.score_label_source or default_source
-    label = getattr(outcome, source)
+    label = getattr(outcome, selected_source)
     if label is None:
-        return "excluded", None
-    if outcome.verdict == "pass" and label is False:
-        raise ValueError("verdict='pass' contradicts a False score label")
-    if outcome.verdict == "fail" and label is True:
-        raise ValueError("verdict='fail' contradicts a True score label")
+        return "ungradable", None
     return "gradable", bool(label)
 
 
@@ -201,14 +161,39 @@ def _eligible_tasks(
     k: int,
     cohort_mode: Literal["fixed_cohort", "available_case"],
     k_max: int | None,
+    frozen_task_ids: frozenset[str] | None,
 ) -> dict[str, list[Any]]:
+    if k < 1:
+        raise ValueError("k must be >= 1")
     if cohort_mode == "fixed_cohort":
         if k_max is None:
             k_max = k
-        if k < 1 or k_max < k:
+        if k_max < k:
             raise ValueError("require 1 <= k <= k_max for fixed_cohort")
-        return {task: entry for task, entry in tally.tasks.items() if entry[2] >= k_max}
-    return {task: entry for task, entry in tally.tasks.items() if entry[2] >= k}
+        threshold = k_max
+    else:
+        threshold = k
+    return {
+        task: entry
+        for task, entry in tally.tasks.items()
+        if entry[2] >= threshold and (frozen_task_ids is None or task in frozen_task_ids)
+    }
+
+
+def _cohort_id(task_ids: Sequence[str] | frozenset[str] | set[str]) -> str:
+    payload = "\n".join(sorted(set(task_ids)))
+    return f"cohort-{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _reject_duplicate_trials(rows: Sequence[TrialOutcome]) -> None:
+    seen: set[tuple[str, int]] = set()
+    for row in rows:
+        key = (row.task_id, row.trial_index)
+        if key in seen:
+            raise ValueError(
+                f"duplicate trial identity: task_id={row.task_id!r}, trial_index={row.trial_index}"
+            )
+        seen.add(key)
 
 
 def _build_result(
@@ -226,8 +211,9 @@ def _build_result(
     metric_version: str,
     bootstrap_samples: int,
     bootstrap_seed: int,
+    frozen_task_ids: frozenset[str] | None,
 ) -> MetricsResult:
-    eligible = _eligible_tasks(tally, k, cohort_mode, k_max)
+    eligible = _eligible_tasks(tally, k, cohort_mode, k_max, frozen_task_ids)
     coverage = len(eligible) / total_tasks if total_tasks > 0 else None
     pass_at: float | None = None
     pass_pow: float | None = None
@@ -247,10 +233,15 @@ def _build_result(
         ci_at, ci_pow = _stratified_task_bootstrap(rows, bootstrap_samples, bootstrap_seed)
     gradable_rate = tally.gradable_rate
     ungradable_rate = tally.ungradable_rate
-    insufficient = bool(
-        (coverage is not None and coverage < min_coverage)
-        or (gradable_rate is not None and gradable_rate < min_gradable_coverage)
-    )
+    data_insufficient = not eligible
+    coverage_insufficient = coverage is not None and coverage < min_coverage
+    gradable_insufficient = gradable_rate is not None and gradable_rate < min_gradable_coverage
+    insufficient = data_insufficient or coverage_insufficient or gradable_insufficient
+    if data_insufficient:
+        coverage_status = gate_status = "insufficient_data"
+    else:
+        coverage_status = "insufficient_coverage" if insufficient else "ok"
+        gate_status = "blocked_insufficient_coverage" if insufficient else "ok"
     gradable_denom = tally.gradable + tally.ungradable
     wilson_gradable = (
         list(wilson_score_interval(tally.gradable, gradable_denom)) if gradable_denom > 0 else None
@@ -262,6 +253,7 @@ def _build_result(
         "pass_at_k": ci_at,
         "pass_pow_k": ci_pow,
         "gradable_rate_wilson": wilson_gradable,
+        "cohort_task_ids": sorted(eligible),
     }
     return MetricsResult(
         eval_bundle_id=eval_bundle_id,
@@ -277,8 +269,8 @@ def _build_result(
         ungradable_rate=ungradable_rate,
         min_gradable_coverage=min_gradable_coverage,
         score_label_source=score_label_source,
-        coverage_status="insufficient_coverage" if insufficient else "ok",
-        gate_status="blocked_insufficient_coverage" if insufficient else "ok",
+        coverage_status=coverage_status,
+        gate_status=gate_status,
         insufficient_coverage=insufficient,
         ci_lower=ci_at[0] if ci_at else None,
         ci_upper=ci_at[1] if ci_at else None,
@@ -303,8 +295,9 @@ def compute_stability_metrics(
     k: int = 1,
     cohort_mode: Literal["fixed_cohort", "available_case"] = "fixed_cohort",
     k_max: int | None = None,
+    frozen_task_ids: Sequence[str] | None = None,
     eval_bundle_id: str = "eval-bundle",
-    cohort_id: str = "cohort",
+    cohort_id: str | None = None,
     total_tasks: int | None = None,
     score_label_source: ScoreLabelSource = "benchmark_passed",
     min_coverage: float = DEFAULT_MIN_COVERAGE,
@@ -313,16 +306,29 @@ def compute_stability_metrics(
     bootstrap_samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
     bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> MetricsResult:
-    """Compute pass@k / pass^k and coverage metrics for one ``k``."""
+    """Compute pass@k / pass^k and coverage metrics for one ``k``.
+
+    ``score_label_source`` selects the single authoritative label lens for the
+    whole aggregation.  Per-record ``score_label_source`` values are ignored.
+    When ``k_max`` is omitted under ``fixed_cohort`` the requested ``k`` itself
+    defines the frozen cohort (not the largest observed trial count).
+    """
 
     rows = _coerce_outcomes(outcomes)
+    _reject_duplicate_trials(rows)
+    frozen = None if frozen_task_ids is None else frozenset(frozen_task_ids)
     tally = _CohortTally(rows, score_label_source)
-    resolved_total = tally.total_tasks if total_tasks is None else total_tasks
-    if resolved_total < tally.total_tasks:
-        raise ValueError("total_tasks cannot be smaller than observed distinct tasks")
-    if cohort_mode == "fixed_cohort" and k_max is None:
-        max_n = max((entry[2] for entry in tally.tasks.values()), default=k)
-        k_max = max(k, max_n)
+    if frozen is None:
+        resolved_total = tally.total_tasks if total_tasks is None else total_tasks
+        if resolved_total < tally.total_tasks:
+            raise ValueError("total_tasks cannot be smaller than observed distinct tasks")
+    else:
+        resolved_total = len(frozen) if total_tasks is None else total_tasks
+        if resolved_total < len(frozen):
+            raise ValueError("total_tasks cannot be smaller than the frozen task set")
+    if cohort_id is None:
+        identity = frozen if frozen is not None else {row.task_id for row in rows}
+        cohort_id = _cohort_id(identity)
     return _build_result(
         tally,
         eval_bundle_id=eval_bundle_id,
@@ -337,6 +343,7 @@ def compute_stability_metrics(
         metric_version=metric_version,
         bootstrap_samples=bootstrap_samples,
         bootstrap_seed=bootstrap_seed,
+        frozen_task_ids=frozen,
     )
 
 
@@ -345,16 +352,25 @@ def compute_stability_curve(
     *,
     k_max: int = 1,
     cohort_mode: Literal["fixed_cohort", "available_case"] = "fixed_cohort",
+    frozen_task_ids: Sequence[str] | None = None,
     **options: Any,
 ) -> list[MetricsResult]:
     """Return MetricsResult for every ``k`` in ``1..k_max``."""
 
     rows = _coerce_outcomes(outcomes)
+    _reject_duplicate_trials(rows)
     if k_max < 1:
         raise ValueError("k_max must be >= 1")
     frozen_km = k_max if cohort_mode == "fixed_cohort" else None
     return [
-        compute_stability_metrics(rows, k=k, cohort_mode=cohort_mode, k_max=frozen_km, **options)
+        compute_stability_metrics(
+            rows,
+            k=k,
+            cohort_mode=cohort_mode,
+            k_max=frozen_km,
+            frozen_task_ids=frozen_task_ids,
+            **options,
+        )
         for k in range(1, k_max + 1)
     ]
 

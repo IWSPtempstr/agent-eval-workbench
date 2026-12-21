@@ -261,7 +261,7 @@ def test_hybrid_orchestration_layer1_then_layer2_only_when_rubric_present() -> N
         calls.append(context)
         return {
             "mode": "A",
-            "evidence_anchors": [{"step_index": 0, "quote": "get_order_details"}],
+            "evidence_anchors": [{"step_index": 0, "quote": "o_1001"}],
             "rationale": "grounded",
             "verdict": "pass",
         }
@@ -292,13 +292,14 @@ def test_hybrid_orchestration_layer1_then_layer2_only_when_rubric_present() -> N
 def test_rogan_gladen_analytic_solution_and_rates() -> None:
     human = ["pass"] * 50 + ["fail"] * 50 + ["ungradable"] * 10
     judge = ["pass"] * 45 + ["fail"] * 5 + ["pass"] * 10 + ["fail"] * 40 + ["ungradable"] * 10
+    eval_verdicts = ["pass"] * 55 + ["fail"] * 45
     result = RoganGladenCalibrator(
         calibration_dataset_id="calib-v1",
         eval_bundle_id="bundle-v1",
         judge_version="judge-v1",
         bootstrap_samples=1000,
         bootstrap_seed=7,
-    ).calibrate(human_labels=human, judge_labels=judge)
+    ).calibrate(human_labels=human, judge_labels=judge, eval_verdicts=eval_verdicts)
     assert result.calibration_status == "calibrated"
     assert result.confusion_matrix == {"tp": 45, "fp": 10, "tn": 40, "fn": 5}
     assert (result.n_pos, result.n_neg) == (50, 50)
@@ -307,8 +308,7 @@ def test_rogan_gladen_analytic_solution_and_rates() -> None:
     assert result.tpr == pytest.approx(0.9)
     assert result.fpr == pytest.approx(0.2)
     assert result.youden_j == pytest.approx(0.7)
-    assert result.theta_rg == pytest.approx(0.5)
-    assert result.theta_rg_estimate == pytest.approx(0.5)
+    assert result.theta_rg == result.theta_rg_estimate == pytest.approx(0.5)
     assert result.rg_params is not None
     assert result.rg_params["gradable_rate"] == pytest.approx(100 / 110)
     assert result.rg_params["ungradable_rate"] == pytest.approx(10 / 110)
@@ -335,14 +335,14 @@ def test_rogan_gladen_rejects_degenerate_judge_below_j_min() -> None:
     )
     assert low_j.youden_j is not None and low_j.youden_j < 0.20
     assert low_j.calibration_status == "rejected_degenerate_judge"
-    assert low_j.theta_rg is None
-    assert low_j.ci_lower is None and low_j.ci_upper is None
+    assert low_j.theta_rg is None and low_j.ci_lower is None and low_j.ci_upper is None
 
 
 def test_rogan_gladen_drops_degenerate_resamples_and_hides_unstable_ci() -> None:
     result = RoganGladenCalibrator(bootstrap_samples=400, bootstrap_seed=20261221).calibrate(
         human_labels=["pass"] * 3 + ["fail"] * 3,
         judge_labels=["pass", "pass", "fail", "pass", "fail", "fail"],
+        eval_verdicts=["pass"] * 3 + ["fail"] * 3,
     )
     assert result.calibration_status == "calibrated"
     assert result.theta_rg is not None
@@ -362,10 +362,12 @@ def test_rogan_gladen_bootstrap_coverage_monte_carlo() -> None:
     for trial in range(trials):
         truth = rng.random(n) < theta
         predicted = rng.random(n) < np.where(truth, tpr, fpr)
+        target_pred = rng.random(n) < np.where(rng.random(n) < theta, tpr, fpr)
         human = ["pass" if value else "fail" for value in truth]
         judge = ["pass" if value else "fail" for value in predicted]
+        eval_verdicts = ["pass" if value else "fail" for value in target_pred]
         result = RoganGladenCalibrator(bootstrap_samples=300, bootstrap_seed=trial + 1).calibrate(
-            human_labels=human, judge_labels=judge
+            human_labels=human, judge_labels=judge, eval_verdicts=eval_verdicts
         )
         if result.ci_lower is not None and result.ci_upper is not None:
             valid += 1

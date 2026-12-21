@@ -267,10 +267,6 @@ def _unordered_verdict(
     reference_messages: Sequence[_NormalizedMessage],
     arg_match_mode: ArgMatchMode,
 ) -> tuple[list[str], int, int]:
-    actual_roles = sorted(str(role) for role, _ in actual_messages)
-    reference_roles = sorted(str(role) for role, _ in reference_messages)
-    if actual_roles != reference_roles:
-        return [f"role multiset mismatch: actual={actual_roles} reference={reference_roles}"], 0, 0
     actual_calls = [call for _, calls in actual_messages for call in calls]
     reference_calls = [call for _, calls in reference_messages for call in calls]
     matched_left, unmatched_actual, unmatched_reference = _bipartite_match(
@@ -292,15 +288,17 @@ def _containment_verdict(
     mode: Literal["subset", "superset"],
     arg_match_mode: ArgMatchMode,
 ) -> tuple[list[str], int, int]:
+    matched_actual, unmatched_actual, unmatched_reference = _bipartite_match(
+        actual_calls, reference_calls, arg_match_mode
+    )
     if mode == "subset":
-        left, right = actual_calls, reference_calls
+        unmatched = [_call_label(actual_calls[i]) for i in unmatched_actual]
         message = "actual tool calls not contained in reference trajectory: "
     else:
-        left, right = reference_calls, actual_calls
+        unmatched = [_call_label(reference_calls[i]) for i in unmatched_reference]
         message = "reference tool calls not covered by actual trajectory: "
-    matched_left, unmatched, _ = _bipartite_match(left, right, arg_match_mode)
-    reasons = [message + str([_call_label(left[i]) for i in unmatched])] if unmatched else []
-    return reasons, len(matched_left), len(matched_left)
+    reasons = [message + str(unmatched)] if unmatched else []
+    return reasons, len(matched_actual), len(matched_actual)
 
 
 class TrajectoryMatchEvaluator:

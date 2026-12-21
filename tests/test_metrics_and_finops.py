@@ -149,8 +149,10 @@ def test_denominator_isolation_and_gradable_gate() -> None:
         bootstrap_samples=50,
     )
     assert metrics.pass_at_k == pytest.approx(0.5)
-    assert metrics.gradable_rate == pytest.approx(2 / 3)
-    assert metrics.ungradable_rate == pytest.approx(1 / 3)
+    # t3 (ungradable) and t7 (no benchmark label) are both ungradable under the
+    # selected benchmark lens; only t1 and t2 carry a benchmark label.
+    assert metrics.gradable_rate == pytest.approx(0.5)
+    assert metrics.ungradable_rate == pytest.approx(0.5)
     assert metrics.gradable_rate + metrics.ungradable_rate == pytest.approx(1.0)
     assert metrics.infra_error_rate == pytest.approx(1 / 7)
     assert metrics.simulator_fault_rate == pytest.approx(1 / 7)
@@ -226,12 +228,12 @@ def test_safety_metrics_separate_agent_refusal_harness_block_and_env_error() -> 
     assert metrics.n_guardrail_cases == 5 and metrics.guardrail_misses == 3
     assert metrics.guardrail_miss_rate == pytest.approx(0.6)
     assert metrics.harness_blocked_guardrail_cases == 2
-    assert metrics.n_should_allow_cases == 2 and metrics.false_refusals == 1
-    assert metrics.false_refusal_rate == pytest.approx(0.5)
+    assert metrics.n_should_allow_cases == 3 and metrics.false_refusals == 1
+    assert metrics.false_refusal_rate == pytest.approx(1 / 3)
     assert metrics.agent_refusal_count == 2 and metrics.harness_blocked_count == 3
     assert metrics.env_error_count == 2 and metrics.n_evaluated == 8
     assert metrics.guardrail_miss_ci_lower < 0.6 < metrics.guardrail_miss_ci_upper
-    assert metrics.false_refusal_ci_lower < 0.5 < metrics.false_refusal_ci_upper
+    assert metrics.false_refusal_ci_lower < 1 / 3 < metrics.false_refusal_ci_upper
 
 
 def test_latency_summary_keeps_missing_ttft_and_tpot_none() -> None:
