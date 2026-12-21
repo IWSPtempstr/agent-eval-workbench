@@ -109,11 +109,12 @@
 
 ### T-006 — 实现 `HarnessSpec`、`ContextManager`（三策略 + KV 前缀守卫 + `ArtifactStore`）
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-005`
-- 涉及文件：`configs/harnesses/{baseline_sliding,full_entity_compact}.yaml`, `src/agent_eval_workbench/harness/{spec,context}.py`, `tests/test_harness_context.py`
+- 涉及文件：`configs/harnesses/{baseline_sliding,full_entity_compact}.yaml`, `src/agent_eval_workbench/harness/{__init__,spec,artifacts,context}.py`, `tests/test_harness_context.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_harness_context.py -q`
 - 预期证据：多轮静态前缀 SHA-256 稳定、实体锚定压缩不丢 ID、大输出落盘可用 `read_artifact` 回读。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`54 files already formatted`）、`pytest -q`（**`255 passed in 1.58s`**）；全部源文件 ≤400L、测试文件 440L ≤450L（随 Phase 1C 整体提交 Codex 独立审核）。
 
 ### T-007 — 实现三层 `MemoryManager` 与 `clean_room` / `continual_ablation` 隔离门控
 

@@ -1,0 +1,28 @@
+name: baseline-sliding
+version: "1.0.0"
+context:
+  strategy: sliding_window
+  max_messages: 12
+  max_chars: 4096
+  offload_threshold_chars: 1500
+  enforce_static_prefix: true
+  protected_entity_patterns:
+    - '#[A-Z]\d{4,}\b'
+    - '\b(?:user|account|customer)[ _-]?id\s*[:=]\s*[A-Za-z0-9_.-]{2,}'
+    - '\b(?:user|usr|account|customer)[ _-]?\d{3,}\b'
+    - '\b(?:reservation|booking|confirmation)[ _-]?(?:id|code|number|no)\s*[:=#]?\s*[A-Za-z0-9_-]{3,}\b'
+memory:
+  isolation_mode: clean_room
+  enable_l1_working: true
+  enable_l2_semantic: true
+  enable_l3_procedural: false
+tools:
+  enable_schema_validation: true
+  enable_risk_gate: true
+  enable_idempotency_guard: true
+  deferred_discovery: false
+runtime:
+  max_steps: 20
+  max_wall_time_s: 120.0
+  max_agent_cost_usd: 1.0
+  loop_stall_threshold: 3
