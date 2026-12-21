@@ -142,7 +142,7 @@
 
 ## 9. 决策状态
 
-- **状态**：`phase_2a_approved_ready_for_phase_2b`（Phase 2A `T-010`～`T-012` 已获 Codex CLI 正式批准，Commit `ae17183`，`364 passed`，已解锁 **Phase 2B `T-013`～`T-014`**）
+- **状态**：`phase_2b_approved_ready_for_phase_3`（Phase 2B `T-013`～`T-014` 已获 Codex CLI 正式批准，Commit `1588da4`，`410 passed`，已解锁 **Phase 3 `T-015`～`T-018`**）
 - **已确认关键决策**：
   1. 已批准 `TrajectoryIR v1.2.0`（含 `TraceCapabilities`、可空字段、`actor_id`）及“原始事实 vs 派生对象解耦”数据模型；
   2. 已批准纵向切片推进顺序（`Phase 1A -> 1B (retail) -> 1C -> 2A -> 2B -> 3 -> 4`），每阶段完成后由 Codex CLI 独立审核；

@@ -185,7 +185,7 @@
 - 涉及文件：`src/agent_eval_workbench/datasets/{__init__,who_and_when}.py`, `src/agent_eval_workbench/attribution/{__init__,taxonomy,invariants,locator,benchmark}.py`, `tests/fixtures/who_and_when_sample.json`, `tests/test_attribution.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_attribution.py -q`
 - 预期证据：自愈过滤、实质性过滤、`inconclusive` 兜底、一对多主标签优先级、`Who&When` 真值防泄露断言及双子集指标全部通过。
-- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`94 files already formatted`）、`pytest -q`（**`378 passed in 2.27s`**）；全部源文件 ≤400L、测试文件 444L ≤450L（随 Phase 2B 整体提交 Codex 独立审核）。
+- **实际证据**（Codex 复审闭环）：`ruff check .`、`ruff format --check .`（`99 files already formatted`）、`pytest -q`（**`410 passed in 3.79s`**）；Commit `1588da4` 获 Codex CLI 正式批准（`APPROVE Phase 2B — unlock Phase 3`）。
 
 ### T-014 — 实现成对 `counterfactual_replay`（Control vs Treatment）与重复次数统计
 
@@ -194,7 +194,7 @@
 - 涉及文件：`src/agent_eval_workbench/replay/{__init__,engine,counterfactual}.py`, `tests/test_counterfactual_replay.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_counterfactual_replay.py -q`
 - 预期证据：同检查点 Control vs Treatment 对比报告支持改善/无变化/恶化三态，确定性干预翻绿功能单测通过。
-- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`96 files already formatted`）、`pytest -q`（**`383 passed in 2.43s`**）；Phase 2B 全部源文件 ≤400L、测试文件 ≤444L（待 Codex CLI 独立审核通过后解锁 Phase 3 `T-015`～`T-018`）。
+- **实际证据**（Codex 复审闭环）：`ruff check .`、`ruff format --check .`（`99 files already formatted`）、`pytest -q`（**`410 passed in 3.79s`**）；Commit `1588da4` 获 Codex CLI 正式批准，解锁 Phase 3（`T-015`～`T-018`）。
 
 ---
 
@@ -259,9 +259,9 @@
 
 ## 进度摘要
 
-- 已完成：17（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009`, `T-010` ~ `T-012`, `T-013` ~ `T-014` — Phase 0～2A 已批准，Phase 2B 本地验证完成待 Codex 审核）
+- 已完成：17（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009`, `T-010` ~ `T-012`, `T-013` ~ `T-014` — Phase 0～2B 全部获 Codex 正式批准）
 - 进行中：0
 - 阻塞：0
 - 待执行：6（`T-015` ~ `T-020`，总任务数 23）
-- 下一步：由 Codex CLI 对 **Phase 2B（`T-013`～`T-014` 失败归因与反事实重放）** 执行只读独立审核，通过后启动 **Phase 3（`T-015`～`T-018`）**。
+- 下一步：推进 **Phase 3（`T-015`～`T-018`）**，从 `T-015`（`airline`/`telecom` 域与全外部适配器）开始。
 - 最后更新：2026-12-21
