@@ -17,7 +17,7 @@
 - [x] Phase 0.5：初版 `TrajectoryIR v1.1.0` 解耦与阶段重拆分（Commit `ffda37e`）
 - [x] Phase 0.6：Draft 2020-12 `TrajectoryIR v1.2.0` Schema 契约测试（覆盖全部 P0-01 反例、纯原始事实与派生结果解耦、OTel 官方属性映射）通过
 - [x] Phase 1A：`TrajectoryIR v1.2.0`、派生结果 Schema（含三态裁决）、`EvalBundle`、`CassetteStore`、OTel 双向桥、`tests/test_security.py` 与 `T-004B`（`R-01`～`R-12` 及 `F-01`～`F-06` 修复及模块化拆分）通过本地验证并获 Codex CLI 独立复审批准（Commit `8c69785`，`171 passed`）
-- [ ] Phase 1B：`retail` 单域纵向切片（执行 → 记录 → `get_data_hash` + 行级 Diff）与 `Before/AfterToolCall` 同种子故障复现通过
+- [x] Phase 1B：`retail` 单域纵向切片（执行 → 记录 → 按 `reward_basis` 调度的三态评分 / `get_data_hash` + 行级深冻结 Diff）与 `Before/AfterToolCall` 同种子故障复现通过并获 Codex CLI 正式批准（`244 passed`，P0:0 / P1:0 / P2:0）
 - [ ] Phase 1C：`ContextManager`、`MemoryManager`（`clean_room`）、五段式 `ToolRegistry`（幂等状态机）与 `HarnessRuntime`（并发预算预留/结算、完整 `StepCheckpoint`、`exact_replay`）独立单测通过
 - [ ] Phase 2A：独立 `TrajectoryMatchEvaluator` 与修复三大反例后的 `MilestoneDAGEvaluator`、三层混合裁决（分离逐次判分与 RG 总体去偏 + 退化重采样保护）、`pass@k`/`pass^k` 分母覆盖率与双账单互斥 FinOps 单测通过
 - [ ] Phase 2B：Guard-Checked 失败归因（自愈/实质性过滤、`inconclusive`、`Who&When` 防泄露防火墙）与成对 `counterfactual_replay` 单测通过
@@ -34,7 +34,7 @@
 ## 4. 运行安全与密钥红线
 
 - [x] `.env`、`runs/`、`data/cache/` 等已在首次 commit 前写入 `.gitignore`
-- [ ] `GatewayLLMClient` 默认剥离 `reasoning_effort` 字段与指数退避重试路径已通过单测验证（Phase 1）
+- [x] `GatewayLLMClient` 默认剥离 `reasoning_effort` 字段与指数退避重试路径已通过单测验证（Phase 1B，`B-02`/`B-02a` 脱敏闭环）
 - [ ] 本地校准服务 `agenteval view` 严格绑定 `127.0.0.1` 已验证（Phase 3）
 - [ ] 全仓源码、测试 fixture、`.eval.json`、HTML 报告及 Git 历史经自动化密钥扫描确认 **0 真实 API Key / Bearer Token 泄露**
 
@@ -63,4 +63,5 @@
 | 2026-12-20 | Phase 1A / `T-004B` + 文档收口 | `ruff check .` & `ruff format --check .` & `pytest -q` & `wc -l` | 成功：`ruff` 0 告警、31 files formatted、`pytest` **97 passed**；全仓 21 个源文件 ≤400L、10 个测试文件 ≤450L；Codex 复审指出 `F-01`～`F-06` 及 3 项 P2 | `AGENTS.md`, `src/agent_eval_workbench/{schemas,otel,sandbox}/`, `tests/`, `docs/specs/agent-eval-workbench/` |
 | 2026-12-20 | Phase 1A / `F-01`～`F-06` + P2 闭环 | `ruff check .` & `ruff format --check .` & `pytest -q` & `wc -l` | 成功：`ruff` 0 告警、32 files formatted、`pytest` **161 passed in 1.38s**；全仓 21 个源文件 ≤400L、11 个测试文件 ≤450L；闭环 `F-01`～`F-06` 及 P2-01～P2-03（待 Codex 最终定向复审） | `src/agent_eval_workbench/{schemas,otel,sandbox}/`, `tests/`, `docs/specs/agent-eval-workbench/` |
 | 2026-12-20 | Phase 1A 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q`（Commit `8c69785`） | **批准通过**：`ruff` 0 告警、32 files formatted、`pytest` **171 passed in 1.33s**；`F-01`～`F-06` 与 `P2-01`～`P2-03` 全部闭环，解锁 Phase 1B（`T-005`） | `src/agent_eval_workbench/schemas/results.py`, `tests/test_result_schemas.py` |
-| 2026-12-20 | Phase 1B / `T-005`（本地验证） | `ruff check .` & `ruff format --check .` & `pytest -q` & `wc -l` | 成功：`ruff` 0 告警、42 files formatted、`pytest` **187 passed in 1.80s**；全部新增源文件 ≤400L、测试文件 ≤450L（待 Codex CLI 独立审核） | `src/agent_eval_workbench/{gateway,datasets,sandbox}/`, `tests/{test_gateway_and_faults,test_sandbox_core}.py` |
+| 2026-12-20 | Phase 1B / `T-005`（本地验证） | `ruff check .` & `ruff format --check .` & `pytest -q` & `wc -l` | 成功：`ruff` 0 告警、42 files formatted、`pytest` **187 passed in 1.80s**；初版 Commit `7136244`，Codex 审核指出 `B-01`～`B-13` | `src/agent_eval_workbench/{gateway,datasets,sandbox}/`, `tests/{test_gateway_and_faults,test_sandbox_core}.py` |
+| 2026-12-21 | Phase 1B 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q` & `git diff --check` | **正式批准通过**：`ruff` 0 告警、49 files formatted、`pytest` **244 passed in 1.97s**；33 个源文件 ≤400L、16 个测试文件 ≤443L；`B-01`～`B-13` 及 `B-02a`/`B-05a`/`B-08a`/`B-11a`/`B-13a` 全部闭环（P0:0/P1:0/P2:0），解锁 Phase 1C（`T-006`～`T-009`） | `src/agent_eval_workbench/{gateway,datasets,sandbox}/`, `tests/test_phase1b*.py`, `tests/test_tau2_reward_regressions.py` |
