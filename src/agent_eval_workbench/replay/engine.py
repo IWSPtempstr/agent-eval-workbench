@@ -296,6 +296,49 @@ class ReplayEngine:
             replay_result={"steps_added": len(result.trajectory.steps)},
         )
 
+    async def counterfactual_replay(
+        self,
+        bundle,
+        trace_id,
+        from_step,
+        checkpoint_store,
+        patch=None,
+        *,
+        trials_per_arm=None,
+        seeds=None,
+        model_responder=None,
+        responder=None,
+        control_responder=None,
+        treatment_responder=None,
+        responders=None,
+        grader=None,
+        evaluator=None,
+        redactor=None,
+        runner=None,
+        **kwargs,
+    ):
+        from agent_eval_workbench.replay.counterfactual import PairedCounterfactualRunner
+
+        active_runner = runner or PairedCounterfactualRunner(self, redactor=redactor)
+        return await active_runner.run(
+            bundle,
+            trace_id,
+            from_step,
+            checkpoint_store,
+            patch,
+            trials_per_arm=trials_per_arm,
+            seeds=seeds,
+            model_responder=model_responder,
+            responder=responder,
+            control_responder=control_responder,
+            treatment_responder=treatment_responder,
+            responders=responders,
+            grader=grader,
+            evaluator=evaluator,
+            redactor=redactor,
+            **kwargs,
+        )
+
     def _failure(self, trace_id, replay_id, from_step, checkpoint, mode, exc, bundle, trajectory):
         return ReplayRun(
             source_trace_id=trace_id,

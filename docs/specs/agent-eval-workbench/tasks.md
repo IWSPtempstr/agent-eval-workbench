@@ -189,11 +189,12 @@
 
 ### T-014 — 实现成对 `counterfactual_replay`（Control vs Treatment）与重复次数统计
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-009`, `T-013`
-- 涉及文件：`src/agent_eval_workbench/replay/engine.py`, `tests/test_counterfactual_replay.py`
+- 涉及文件：`src/agent_eval_workbench/replay/{__init__,engine,counterfactual}.py`, `tests/test_counterfactual_replay.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_counterfactual_replay.py -q`
 - 预期证据：同检查点 Control vs Treatment 对比报告支持改善/无变化/恶化三态，确定性干预翻绿功能单测通过。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`96 files already formatted`）、`pytest -q`（**`383 passed in 2.43s`**）；Phase 2B 全部源文件 ≤400L、测试文件 ≤444L（待 Codex CLI 独立审核通过后解锁 Phase 3 `T-015`～`T-018`）。
 
 ---
 
@@ -258,9 +259,9 @@
 
 ## 进度摘要
 
-- 已完成：15（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009`, `T-010` ~ `T-012` — Phase 0 / 0.5 / 0.6 / 1A / 1B / 1C / 2A 全部获 Codex CLI 正式批准）
+- 已完成：17（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009`, `T-010` ~ `T-012`, `T-013` ~ `T-014` — Phase 0～2A 已批准，Phase 2B 本地验证完成待 Codex 审核）
 - 进行中：0
 - 阻塞：0
-- 待执行：8（`T-013` ~ `T-020`，总任务数 23）
-- 下一步：启动 **Phase 2B（失败归因与因果重放）**，按顺序执行 `T-013`（Guard-Checked 失败归因、`AgentRx`/`MAST` 映射与 `Who&When` 双子集标签隔离自评）→ `T-014`（成对 `counterfactual_replay`）。
+- 待执行：6（`T-015` ~ `T-020`，总任务数 23）
+- 下一步：由 Codex CLI 对 **Phase 2B（`T-013`～`T-014` 失败归因与反事实重放）** 执行只读独立审核，通过后启动 **Phase 3（`T-015`～`T-018`）**。
 - 最后更新：2026-12-21
