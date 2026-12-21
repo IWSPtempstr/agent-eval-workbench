@@ -1,5 +1,11 @@
-"""Tau2 dataset models, loader, retail environment, and reward policy exports."""
+"""Tau2 dataset models, loader, retail environment, reward, and calibration exports."""
 
+from agent_eval_workbench.datasets.calibration_set import (
+    CalibrationDatasetBuilder,
+    CalibrationSample,
+    ExpectedVerdict,
+    SplitName,
+)
 from agent_eval_workbench.datasets.tau2 import (
     BenchmarkRewardEvaluation,
     BenchmarkRewardPolicy,
@@ -20,10 +26,14 @@ from agent_eval_workbench.datasets.tau2_retail import (
 __all__ = [
     "BenchmarkRewardEvaluation",
     "BenchmarkRewardPolicy",
+    "CalibrationDatasetBuilder",
+    "CalibrationSample",
     "DatasetMetadata",
+    "ExpectedVerdict",
     "MUTATING_TOOLS",
     "ReferenceAction",
     "RewardBasis",
+    "SplitName",
     "SuiteType",
     "Tau2Dataset",
     "Tau2DatasetLoader",

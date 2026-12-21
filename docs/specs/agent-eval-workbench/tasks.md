@@ -158,11 +158,12 @@
 
 ### T-011 — 实现三层混合裁决（分离逐次布尔裁决与 RG 总体去偏）及退化 Bootstrap 保护
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-010`
-- 涉及文件：`src/agent_eval_workbench/evaluation/{judge,calibration}.py`, `src/agent_eval_workbench/datasets/calibration_set.py`, `tests/test_judge_calibration.py`
+- 涉及文件：`src/agent_eval_workbench/evaluation/{__init__,judge,pairwise,calibration}.py`, `src/agent_eval_workbench/datasets/{__init__,calibration_set}.py`, `tests/test_judge_calibration.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_judge_calibration.py -q`
 - 预期证据：Layer 1 100% 拦截未写库假阳性；Layer 2 支持三态判决（`pass`/`fail`/`ungradable`）、Mode A/B Rubric、证据先行结构（`mode -> evidence_anchors -> rationale -> verdict`）、拒收无有效步骤引用的裁决，并支持 `(A,B)/(B,A)` 双向洗牌（含平局+胜负冲突检测）与 Cohen's κ 计算（见 `design.md` §4.7）；Layer 3 正确丢弃退化重采样并在 `valid_bootstrap_ratio < 0.90` 时拒绝误导 CI。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`74 files already formatted`）、`pytest -q`（**`320 passed in 2.09s`**）；全部源文件 ≤400L、测试文件 448L ≤450L（随 Phase 2A 整体提交 Codex 独立审核）。
 
 ### T-012 — 实现 `pass@k`/`pass^k`（分母映射与覆盖率）及双账单互斥四桶 FinOps 核算
 
