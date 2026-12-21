@@ -635,6 +635,72 @@ def test_d09_frontier_matching_respects_arg_match_mode() -> None:
     assert res.verification_status == "rule_supported"
     assert res.root_cause_candidates[0].blocks_dag_frontier is True
 
+    ignore_spec = MilestoneDAGSpec(
+        nodes=[
+            MilestoneNode(
+                node_id="n1",
+                tool_name="fetch",
+                required_args={"order_id": "ORD-7"},
+                arg_match_mode="ignore",
+            )
+        ],
+    )
+    empty_trace = _trace(
+        [
+            _step(
+                0,
+                "A",
+                tool_calls=[_call("c1", "fetch", {})],
+                tool_outputs=[
+                    {
+                        "call_id": "c1",
+                        "tool_name": "fetch",
+                        "status": "tool_error",
+                        "output": "invalid argument: missing order",
+                    }
+                ],
+            )
+        ]
+    )
+    res_ignore = Stage2RootCauseLocator().locate(
+        empty_trace, milestone_spec=ignore_spec, milestone_evaluation=ev
+    )
+    assert res_ignore.verification_status == "rule_supported"
+    assert res_ignore.root_cause_candidates[0].blocks_dag_frontier is True
+
+    exact_empty_spec = MilestoneDAGSpec(
+        nodes=[
+            MilestoneNode(
+                node_id="n1",
+                tool_name="fetch",
+                required_args={},
+                arg_match_mode="exact",
+            )
+        ],
+    )
+    nonempty_trace = _trace(
+        [
+            _step(
+                0,
+                "A",
+                tool_calls=[_call("c1", "fetch", {"order_id": "ORD-7"})],
+                tool_outputs=[
+                    {
+                        "call_id": "c1",
+                        "tool_name": "fetch",
+                        "status": "tool_error",
+                        "output": "invalid argument: unexpected order",
+                    }
+                ],
+            )
+        ]
+    )
+    res_exact_empty = Stage2RootCauseLocator().locate(
+        nonempty_trace, milestone_spec=exact_empty_spec, milestone_evaluation=ev
+    )
+    assert res_exact_empty.verification_status == "inconclusive"
+    assert all(c.blocks_dag_frontier is not True for c in res_exact_empty.root_cause_candidates)
+
 
 def test_d05_runtime_on_step_end_hook_receives_redacted_step() -> None:
     import asyncio

@@ -105,7 +105,7 @@ def _frontier_specs(
             has_non_tool_node = True
             continue
         required = _get(node, "required_args", None)
-        req_map = dict(required) if isinstance(required, Mapping) and required else None
+        req_map = dict(required) if isinstance(required, Mapping) else None
         mode = str(_get(node, "arg_match_mode", "subset") or "subset")
         specs.append((tool_name, req_map, mode))
     return specs, has_non_tool_node
@@ -141,9 +141,13 @@ def _matches_frontier(
     for frontier_tool, required_args, mode in specs:
         if tool_name != frontier_tool:
             continue
-        if not required_args:
+        if required_args is None and mode != "ignore":
+            if mode == "exact":
+                if arguments_match(dict(actual_args), {}, mode):  # type: ignore[arg-type]
+                    return True
+                continue
             return True
-        if actual_args and arguments_match(dict(actual_args), dict(required_args), mode):  # type: ignore[arg-type]
+        if arguments_match(dict(actual_args), dict(required_args or {}), mode):  # type: ignore[arg-type]
             return True
     return False
 
