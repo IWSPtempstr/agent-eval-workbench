@@ -1,0 +1,46 @@
+pricing_version: "pricing.v1"
+currency: "USD"
+unit: "per_million_tokens"
+models:
+  google/gemini-3.8-flash:
+    input: 0.15
+    cached_input: 0.0375
+    output: 0.60
+    reasoning: 2.00
+    cached_included_in_input: true
+    reasoning_included_in_output: true
+  deepseek/deepseek-v4-flash:
+    input: 0.28
+    cached_input: 0.028
+    output: 0.42
+    reasoning: 0.42
+    cached_included_in_input: true
+    reasoning_included_in_output: false
+  gpt-6-luna:
+    input: 1.25
+    cached_input: 0.125
+    output: 10.00
+    reasoning: 10.00
+    cached_included_in_input: false
+    reasoning_included_in_output: true
+  test/agent-model:
+    input: 2.00
+    cached_input: 0.50
+    output: 8.00
+    reasoning: 12.00
+    cached_included_in_input: true
+    reasoning_included_in_output: false
+  test/judge-model:
+    input: 1.00
+    cached_input: 0.25
+    output: 4.00
+    reasoning: 4.00
+    cached_included_in_input: true
+    reasoning_included_in_output: true
+  test/simulator-model:
+    input: 0.50
+    cached_input: 0.05
+    output: 1.50
+    reasoning: 1.50
+    cached_included_in_input: false
+    reasoning_included_in_output: true

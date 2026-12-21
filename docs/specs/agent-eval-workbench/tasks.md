@@ -167,11 +167,12 @@
 
 ### T-012 — 实现 `pass@k`/`pass^k`（分母映射与覆盖率）及双账单互斥四桶 FinOps 核算
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-011`
-- 涉及文件：`configs/pricing.v1.yaml`, `src/agent_eval_workbench/metrics/{stability,finops}.py`, `tests/test_metrics_and_finops.py`
+- 涉及文件：`configs/pricing.v1.yaml`, `src/agent_eval_workbench/metrics/{__init__,stability,finops,safety_latency}.py`, `tests/test_metrics_and_finops.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_metrics_and_finops.py -q`
 - 预期证据：`infra_error`/`simulator_fault`/`ungradable` 分母隔离、`fixed_cohort` 按最大 $K$ 一次性冻结、`task_coverage_k`/`gradable_rate`/`ungradable_rate` 与 `score_label_source` 显式输出，`cached_included_in_input` 与 `reasoning_included_in_output` 防重复计价，零分母输出 `cps_status`（`unsolved`/`insufficient_data`），输出 `TTFT`/`TPOT`/P99、`guardrail_miss_rate`/`false_refusal_rate`、`valid_eval_spend`/`total_billed_spend`/`raw_cps`/`calibrated_est_cps` 与三视角帕累托前沿。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`79 files already formatted`）、`pytest -q`（**`333 passed in 2.41s`**）；Phase 2A 全部源文件 ≤400L、测试文件 ≤450L（待 Codex CLI 独立审核通过后解锁 Phase 2B `T-013`～`T-014`）。
 
 ---
 
@@ -256,9 +257,9 @@
 
 ## 进度摘要
 
-- 已完成：12（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009` — Phase 0 / 0.5 / 0.6 / 1A / 1B / 1C 全部获 Codex CLI 正式批准）
+- 已完成：15（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009`, `T-010` ~ `T-012` — Phase 0～1C 已批准，Phase 2A 本地验证完成待 Codex 审核）
 - 进行中：0
 - 阻塞：0
-- 待执行：11（`T-010` ~ `T-020`，总任务数 23）
-- 下一步：启动 **Phase 2A（评测指标闭环）**，按顺序执行 `T-010`（`TrajectoryMatchEvaluator` & `MilestoneDAGEvaluator`）→ `T-011`（三层混合裁决 + Rogan-Gladen 去偏校准）→ `T-012`（`pass@k`/`pass^k` 稳定性与双账单 FinOps）。
+- 待执行：8（`T-013` ~ `T-020`，总任务数 23）
+- 下一步：由 Codex CLI 对 **Phase 2A（`T-010`～`T-012` 评测指标闭环）** 执行只读独立审核，通过后启动 **Phase 2B（`T-013`～`T-014` 失败归因与反事实重放）**。
 - 最后更新：2026-12-21
