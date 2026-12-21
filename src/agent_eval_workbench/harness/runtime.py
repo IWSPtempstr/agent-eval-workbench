@@ -37,8 +37,7 @@ def _attr(obj, name, default=None):
 
 
 def _args(raw):
-    if isinstance(raw, str):
-        raw = json.loads(raw)
+    raw = json.loads(raw) if isinstance(raw, str) else raw
     if isinstance(raw, Mapping):
         return dict(raw)
     return {} if raw is None else {"__raw_arguments__": raw}
@@ -69,10 +68,9 @@ def _normalize(response, step_index):
     if isinstance(response, str):
         return {"content": response, "calls": [], "cost": None}
     content, cost = _attr(response, "content"), _attr(response, "cost_usd")
-    d = {"content": content if isinstance(content, str) else None}
-    d.update(calls=_calls(_attr(response, "tool_calls", ()), step_index))
-    d["cost"] = float(cost) if type(cost) in (int, float) else None
-    return d
+    calls = _calls(_attr(response, "tool_calls", ()), step_index)
+    cost = float(cost) if type(cost) in (int, float) else None
+    return {"content": content if isinstance(content, str) else None, "calls": calls, "cost": cost}
 
 
 def _default_spec():
@@ -105,6 +103,8 @@ class HarnessRuntime:
         self.task_id, self.trace_id = c.get("task_id", "task"), c.get("trace_id")
         self.benchmark, self.domain = c.get("benchmark", "custom"), c.get("domain", "custom")
         self.trial_index, self.seed = c.get("trial_index", 0), c.get("seed", 0)
+        self.cache_bypassed = bool(c.get("cache_bypassed", False))
+        self.checkpoint_namespace = c.get("checkpoint_namespace")
         self.system_prompt = c.get("system_prompt", "You are a helpful agent.")
         self.tool_schema = c.get("tool_schema", ())
         self.artifact_store = c.get("artifact_store") or ArtifactStore(redactor=self.redactor)
@@ -148,6 +148,35 @@ class HarnessRuntime:
         self._next_step_index, self._restored = 0, False
         self._clock_base, self._elapsed_offset = self.clock(), 0.0
         self._snapshots, self._initial_checkpoint_ref, self._recorded_responses = {}, None, {}
+        self._bind_redactor(self.redactor)
+
+    def _bind_redactor(self, redactor):
+        """Propagate the active redactor to every owned or injected component."""
+        if redactor is None or not callable(getattr(redactor, "redact_text", None)):
+            raise TypeError("redactor must provide redact_text()")
+        self.redactor = redactor
+        targets = [
+            self.context_manager,
+            getattr(self.context_manager, "_artifact_store", None),
+            self.memory_manager,
+            getattr(self.memory_manager, "working_memory", None),
+            self.artifact_store,
+            self.tool_pipeline,
+            getattr(self.tool_pipeline, "_ledger", None),
+            getattr(self.tool_pipeline, "_artifacts", None),
+            self.idempotency_ledger,
+            self.checkpoint_store,
+        ]
+        procedural = getattr(self.memory_manager, "procedural_memory", None)
+        if procedural is not None:
+            targets.extend((procedural, getattr(procedural, "_store", None)))
+        for target in targets:
+            if target is not None and hasattr(target, "_redactor"):
+                try:
+                    target._redactor = redactor
+                except Exception:  # noqa: BLE001 - best-effort propagation to read-only peers
+                    pass
+        return self
 
     def _trace_id(self):
         if self.trace_id is not None:
@@ -157,11 +186,10 @@ class HarnessRuntime:
 
     def capture_checkpoint(self, step_index, checkpoint_ref=None, pending_tool_calls=()):
         trace_id = self.trace_id or self._trace_id()
-        ref = checkpoint_ref or f"ckpt://{trace_id}/{step_index}"
         db = self.sandbox.get_state()
-        f = {"checkpoint_ref": ref, "step_index": step_index, "trace_id": trace_id}
+        f = {"step_index": step_index, "trace_id": trace_id}
         f["harness_spec_sha256"] = self.spec.spec_sha256
-        f.update(db_state=db, db_state_hash=hashlib.sha256(canonical_json(db).encode()).hexdigest())
+        f.update(db_state=db, db_state_hash="")
         f.update(context_state=self.context_manager.snapshot_state())
         f["memory_state"] = self.memory_manager.snapshot_state().model_dump(mode="json")
         f["artifact_state"] = self.artifact_store.snapshot_state()
@@ -172,6 +200,22 @@ class HarnessRuntime:
         f["circuit_breaker_state"] = self.circuit_breaker.snapshot_state()
         f.update(rng_seed=self.seed, sampling_params=dict(self.sampling_params))
         f["pending_tool_calls"] = [dict(call) for call in pending_tool_calls]
+        f = self.redactor.redact_obj(f)
+        db = f.get("db_state")
+        f["db_state_hash"] = hashlib.sha256(canonical_json(db).encode()).hexdigest()
+        if checkpoint_ref is None:
+            if self.checkpoint_namespace:
+                token = content_id(
+                    self.redactor.redact_obj(
+                        {key: value for key, value in f.items() if key != "checkpoint_sha256"}
+                    )
+                )[:16]
+                ref = f"ckpt://{self.checkpoint_namespace}/{trace_id}/{step_index}/{token}"
+            else:
+                ref = f"ckpt://{trace_id}/{step_index}"
+        else:
+            ref = checkpoint_ref
+        f["checkpoint_ref"] = ref
         f["checkpoint_sha256"] = content_id(f)
         self.checkpoint_store.put(StepCheckpoint.model_validate(f))
         stored = self.checkpoint_store.get(ref)
@@ -199,10 +243,8 @@ class HarnessRuntime:
             self.simulator.restore_state(checkpoint.simulator_state)
         self.budget_guard.restore_state(checkpoint.budget_state)
         self.circuit_breaker.restore_state(checkpoint.circuit_breaker_state)
-        self.seed, self.sampling_params = (
-            checkpoint.rng_seed,
-            dict(checkpoint.sampling_params or {}),
-        )
+        self.seed = checkpoint.rng_seed
+        self.sampling_params = dict(checkpoint.sampling_params or {})
         self._next_step_index, self._restored = checkpoint.step_index + 1, True
         self._clock_base = self.clock()
         self._elapsed_offset = float(checkpoint.circuit_breaker_state["elapsed_wall_time_s"])
@@ -231,13 +273,46 @@ class HarnessRuntime:
             msgs.append({"role": "user", "content": block})
         return msgs
 
+    def _validate_cache_bypass(self, response):
+        if not self.cache_bypassed:
+            return
+        flags = ("cache_hit", "from_cache", "cached", "served_from_cache", "cache_bypass_ignored")
+        if isinstance(response, Mapping):
+            lowered = {str(key).lower(): value for key, value in response.items()}
+            if any(lowered.get(flag) is True for flag in flags):
+                raise ValueError("responder returned a cached response despite cache_bypassed=True")
+            if lowered.get("cache_bypassed") is False:
+                raise ValueError("responder ignored cache_bypassed=True")
+            status = lowered.get("cache_status")
+        else:
+            if any(getattr(response, flag, False) is True for flag in flags):
+                raise ValueError("responder returned a cached response despite cache_bypassed=True")
+            if getattr(response, "cache_bypassed", None) is False:
+                raise ValueError("responder ignored cache_bypassed=True")
+            status = getattr(response, "cache_status", None)
+        if isinstance(status, str) and status.lower() in {"hit", "cached", "bypass_ignored"}:
+            raise ValueError("responder returned a cached response despite cache_bypassed=True")
+
     async def _call(self, responder, messages, index):
         params = inspect.signature(responder).parameters
+        context = {
+            "seed": self.seed,
+            "trial_index": self.trial_index,
+            "cache_bypassed": self.cache_bypassed,
+            "step_index": index,
+        }
         kw = {"messages": messages, "step_index": index}
-        if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        kw.update(seed=self.seed, trial_index=self.trial_index, cache_bypassed=self.cache_bypassed)
+        has_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_kwargs or "context" in params:
+            kw["context"] = dict(context)
+        if not has_kwargs:
             kw = {k: v for k, v in kw.items() if k in params}
         out = responder(**kw)
-        return await out if inspect.isawaitable(out) else out
+        if inspect.isawaitable(out):
+            out = await out
+        self._validate_cache_bypass(out)
+        return out
 
     def _emit_step(self, steps, index, trace_id, **fields):
         pending = fields.pop("pending", ())
@@ -253,7 +328,15 @@ class HarnessRuntime:
         return record
 
     async def run(self, model_responder=None, responder=None, **opts):
-        for key in ("trace_id", "task_id", "domain", "trial_index", "seed", "benchmark"):
+        for key in (
+            "trace_id",
+            "task_id",
+            "domain",
+            "trial_index",
+            "seed",
+            "benchmark",
+            "cache_bypassed",
+        ):
             if opts.get(key) is not None:
                 setattr(self, key, opts[key])
         cand = model_responder if model_responder is not None else responder
@@ -269,18 +352,20 @@ class HarnessRuntime:
             cand = scripted
         resolved = self._trace_id()
         self.trace_id = resolved
+        initial_message = opts.get("initial_user_message")
         if not self._restored:
             self._next_step_index, self._snapshots, self._recorded_responses = 0, {}, {}
             self._initial_checkpoint_ref, self._elapsed_offset = None, 0.0
             self._clock_base = self.clock()
+            if initial_message is not None:
+                self.context_manager.add_message("user", initial_message)
             self._initial_checkpoint_ref = f"ckpt://{resolved}/0/initial"
             self.capture_checkpoint(0, checkpoint_ref=self._initial_checkpoint_ref)
-        steps = []
+        elif initial_message is not None:
+            self.context_manager.add_message("user", initial_message)
+        steps, status = [], "completed"
         initial_hash = opts.get("initial_state_hash") or self.sandbox.get_data_hash()
         max_new_steps = opts.get("max_new_steps")
-        status = "completed"
-        if opts.get("initial_user_message") is not None:
-            self.context_manager.add_message("user", opts["initial_user_message"])
         used = {m.tool_call_id for m in self.context_manager.messages if m.tool_call_id}
         while True:
             elapsed = self._elapsed_offset + max(0.0, self.clock() - self._clock_base)
@@ -329,7 +414,12 @@ class HarnessRuntime:
                     cid = f"{cid}:{index}:{pos}"
                 used.add(cid)
                 idem = call["idempotency_key"] or f"{index}:{cid}:{t}"
-                rec = tr.ToolCallRecord(call_id=cid, tool_name=t, arguments=a, idempotency_key=idem)
+                reg = getattr(self.tool_pipeline, "_registry", None)
+                tool = getattr(reg, "_tools", {}).get(t)
+                m = None if tool is None else _attr(tool, "risk_level") in ("mutating", "high_risk")
+                rec = tr.ToolCallRecord(
+                    call_id=cid, tool_name=t, arguments=a, idempotency_key=idem, is_mutating=m
+                )
                 calls_rec.append(rec)
                 iw = {"idempotency_key": idem, "task_id": self.task_id, "step_index": index}
                 iw["confirmation_granted"] = call["confirmation_granted"]
@@ -388,11 +478,17 @@ class HarnessRuntime:
         td["terminal_state_hash"] = self.sandbox.get_data_hash()
         td["runtime_cost_snapshot"] = tr.RuntimeCostSnapshot(**rd, infra_retry_cost_usd=None)
         trajectory = tr.TrajectoryIR(**td)
+        trajectory = tr.TrajectoryIR.model_validate(
+            self.redactor.redact_obj(trajectory.model_dump(mode="json"))
+        )
         meta = {"initial_checkpoint_ref": self._initial_checkpoint_ref}
         meta.update(harness_spec=self.spec.model_dump(mode="json"))
         meta.update(system_prompt=self.system_prompt, tool_schema=self.tool_schema)
+        meta = self.redactor.redact_obj(meta)
         arts = [h.model_dump(mode="json") for h in self.context_manager.offloaded_artifacts]
-        bd = {"trajectories": [trajectory], "snapshots": copy.deepcopy(self._snapshots)}
+        arts = self.redactor.redact_obj(arts)
+        snaps = self.redactor.redact_obj(copy.deepcopy(self._snapshots))
+        bd = {"trajectories": [trajectory], "snapshots": snaps}
         bd.update(artifacts=arts, execution_metadata=meta)
         bundle = tr.EvalBundle(**bd)
         self.last_trajectory, self.last_bundle = trajectory, bundle

@@ -96,6 +96,7 @@ class _Outcome:
     pred_agent: str | None
     pred_step: int | None
     inconclusive: bool
+    candidate_steps: tuple[int, ...] = ()
 
     @property
     def step_diff(self) -> int | None:
@@ -110,33 +111,97 @@ def _truth_field(truth: Any, name: str) -> Any:
     return _get(truth, name)
 
 
+def _question_id(value: Any, label: str) -> str:
+    lower = _get(value, "question_id", None)
+    upper = _get(value, "question_ID", None)
+    if lower is not None and upper is not None and str(lower) != str(upper):
+        raise ValueError(f"conflicting {label} question_id: {lower!r} != {upper!r}")
+    qid = lower if lower is not None else upper
+    if not isinstance(qid, str) or not qid.strip():
+        raise ValueError(f"{label} missing question_id")
+    return qid
+
+
+def _truth_id(truth: Any) -> str | None:
+    if isinstance(truth, Mapping):
+        lower = truth.get("question_id")
+        upper = truth.get("question_ID")
+        if lower is not None and upper is not None and str(lower) != str(upper):
+            raise ValueError(f"conflicting ground truth question_id: {lower!r} != {upper!r}")
+        qid = lower if lower is not None else upper
+        return qid if isinstance(qid, str) and qid.strip() else None
+    qid = _get(truth, "question_id", None)
+    return qid if isinstance(qid, str) and qid.strip() else None
+
+
+def _index_samples(items: Sequence[Any]) -> dict[str, Any]:
+    by_id: dict[str, Any] = {}
+    for item in items:
+        qid = _question_id(item, "sample")
+        if qid in by_id:
+            raise ValueError(f"duplicate sample question_id: {qid}")
+        by_id[qid] = item
+    return by_id
+
+
+def _index_truths(items: Sequence[Any]) -> dict[str, Any]:
+    by_id: dict[str, Any] = {}
+    for truth in items:
+        tid = _truth_id(truth)
+        if tid is None:
+            raise ValueError("ground truth missing question_id")
+        if tid in by_id:
+            raise ValueError(f"duplicate ground truth question_id: {tid}")
+        by_id[tid] = truth
+    return by_id
+
+
+def _align_cases(
+    sample_by_id: dict[str, Any], truth_by_id: dict[str, Any]
+) -> list[tuple[Any, Any]]:
+    missing = [qid for qid in sample_by_id if qid not in truth_by_id]
+    if missing:
+        raise ValueError("missing ground truth for question_id: " + ", ".join(missing))
+    extra = [qid for qid in truth_by_id if qid not in sample_by_id]
+    if extra:
+        raise ValueError("conflicting ground truth question_id: " + ", ".join(extra))
+    return [(sample, truth_by_id[qid]) for qid, sample in sample_by_id.items()]
+
+
+def _join_cases(samples: Sequence[Any], truths: Sequence[Any]) -> list[tuple[Any, Any]]:
+    return _align_cases(_index_samples(samples), _index_truths(truths))
+
+
 def _resolve_cases(samples: Any, ground_truths: Any = None) -> list[tuple[Any, Any]]:
-    if isinstance(samples, WhoAndWhenDataset):
-        return list(zip(samples.samples, samples.ground_truths, strict=True))
-    if hasattr(samples, "samples") and hasattr(samples, "ground_truths"):
-        return list(zip(samples.samples, samples.ground_truths, strict=True))
+    if isinstance(samples, WhoAndWhenDataset) or (
+        hasattr(samples, "samples") and hasattr(samples, "ground_truths")
+    ):
+        return _join_cases(list(samples.samples), list(samples.ground_truths))
     items = list(samples)
     if ground_truths is not None:
         if isinstance(ground_truths, Mapping):
-            truth_map = dict(ground_truths)
-            pairs = []
-            for item in items:
-                question_id = _get(item, "question_id")
-                if question_id not in truth_map:
-                    raise ValueError(f"missing ground truth for question_id: {question_id}")
-                pairs.append((item, truth_map[question_id]))
-            return pairs
-        truth_items = list(ground_truths)
-        if len(truth_items) != len(items):
-            raise ValueError("ground_truths length must match samples length")
-        return list(zip(items, truth_items, strict=True))
+            sample_by_id = _index_samples(items)
+            truth_by_id: dict[str, Any] = {}
+            for key, truth in ground_truths.items():
+                key_text = str(key)
+                if not key_text.strip():
+                    raise ValueError("ground truth missing question_id")
+                tid = _truth_id(truth)
+                if tid is not None and tid != key_text:
+                    raise ValueError(
+                        f"conflicting ground truth question_id: {key_text!r} != {tid!r}"
+                    )
+                truth_by_id[key_text] = truth
+            return _align_cases(sample_by_id, truth_by_id)
+        return _join_cases(items, list(ground_truths))
     pairs = []
-    for item in items:
-        if isinstance(item, WhoAndWhenSample) or isinstance(item, TrajectoryIR):
-            raise ValueError("ground_truths are required when evaluating safe samples")
+    for qid, item in _index_samples(items).items():
         truth = _get(item, "ground_truth", None)
         if truth is None:
             raise ValueError("ground_truths are required when evaluating safe samples")
+        tid = _truth_id(truth)
+        if tid is not None and tid != qid:
+            raise ValueError(f"conflicting ground truth question_id: {qid!r} != {tid!r}")
         pairs.append((item, truth))
     return pairs
 
@@ -176,6 +241,23 @@ def _invoke_attributor(attributor: Any, trajectory: Any) -> Any:
     raise TypeError("attributor must be callable or expose locate(trajectory)")
 
 
+def _top_candidate_steps(result: Any) -> tuple[int, ...]:
+    candidates = _get(result, "root_cause_candidates", None)
+    if candidates is None:
+        candidates = _get(result, "candidates", None) or ()
+    steps: list[int] = []
+    for item in candidates:
+        step = _as_int(_get(item, "step_index", None))
+        if step is None:
+            step = _as_int(_get(item, "first_faulty_step", None))
+        if step is None or step in steps:
+            continue
+        steps.append(step)
+        if len(steps) == 3:
+            break
+    return tuple(steps)
+
+
 def _compute_metrics(
     column: str,
     outcomes: Sequence[_Outcome],
@@ -207,7 +289,11 @@ def _compute_metrics(
     )
     step_at_1 = sum(1 for outcome in items if outcome.step_diff == 0)
     step_pm_1 = sum(1 for outcome in items if (diff := outcome.step_diff) is not None and diff <= 1)
-    step_at_3 = sum(1 for outcome in items if (diff := outcome.step_diff) is not None and diff <= 3)
+    step_at_3 = sum(
+        1
+        for outcome in items
+        if outcome.gt_step is not None and outcome.gt_step in outcome.candidate_steps
+    )
     inconclusive = sum(1 for outcome in items if outcome.inconclusive)
     return WhoAndWhenMetrics(
         column=column,
@@ -246,6 +332,7 @@ def evaluate_who_and_when(
                 pred_agent=str(pred_agent) if pred_agent is not None else None,
                 pred_step=pred_step,
                 inconclusive=status == "inconclusive",
+                candidate_steps=_top_candidate_steps(result),
             )
         )
     algorithm_generated = _compute_metrics(

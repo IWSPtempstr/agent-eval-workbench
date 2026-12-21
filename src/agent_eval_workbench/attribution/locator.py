@@ -7,10 +7,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from agent_eval_workbench.attribution.entities import _normalize_target, _target_args
 from agent_eval_workbench.attribution.invariants import GuardCheckedConstraintEngine
 from agent_eval_workbench.attribution.taxonomy import (
     CONSTRAINT_TO_CATEGORY,
     ValidationLogEntry,
+    agent_rx_category_for,
     resolve_mast_codes,
 )
 from agent_eval_workbench.attribution.taxonomy import RootCauseCategory as Category
@@ -67,6 +69,15 @@ def _evidence_tool_name(entry: ValidationLogEntry) -> str | None:
     return str(tool_name) if tool_name else None
 
 
+def _evidence_call_id(entry: ValidationLogEntry) -> str | None:
+    evidence = entry.evidence
+    if isinstance(evidence, Mapping):
+        call_id = evidence.get("call_id")
+    else:
+        call_id = getattr(evidence, "call_id", None)
+    return str(call_id) if call_id else None
+
+
 def _entry_note(entry: ValidationLogEntry) -> str | None:
     evidence = entry.evidence
     if isinstance(evidence, Mapping):
@@ -76,25 +87,65 @@ def _entry_note(entry: ValidationLogEntry) -> str | None:
     return str(note) if note else None
 
 
-def _frontier_tools(milestone_evaluation: Any, milestone_spec: Any) -> tuple[set[str], bool]:
+def _frontier_specs(
+    milestone_evaluation: Any, milestone_spec: Any
+) -> tuple[list[tuple[str, str]], bool]:
     frontier = list(_get(milestone_evaluation, "unmet_frontier_nodes", []) or [])
-    if not frontier:
-        return set(), False
-    if milestone_spec is None:
-        return set(), False
+    if not frontier or milestone_spec is None:
+        return [], False
     frontier_ids = {str(node) for node in frontier}
-    tools: set[str] = set()
+    specs: list[tuple[str, str]] = []
     has_non_tool_node = False
     for node in _get(milestone_spec, "nodes", []) or []:
         node_id = str(_get(node, "node_id", ""))
         if node_id not in frontier_ids:
             continue
-        tool_name = _get(node, "tool_name", "") or ""
-        if tool_name:
-            tools.add(str(tool_name))
-        else:
+        tool_name = str(_get(node, "tool_name", "") or "")
+        if not tool_name:
             has_non_tool_node = True
-    return tools, has_non_tool_node
+            continue
+        required = _get(node, "required_args", {}) or {}
+        target = _normalize_target(_target_args(required)) if isinstance(required, Mapping) else ""
+        specs.append((tool_name, target))
+    return specs, has_non_tool_node
+
+
+def _entry_target(entry: ValidationLogEntry, raw_trajectory: Mapping[str, Any]) -> str:
+    evidence = entry.evidence
+    if isinstance(evidence, Mapping):
+        for key in ("target",):
+            value = evidence.get(key)
+            if isinstance(value, str) and value:
+                return value
+        for key in ("arguments", "args", "required_args"):
+            value = evidence.get(key)
+            if isinstance(value, Mapping):
+                return _normalize_target(_target_args(value))
+    call_id = _evidence_call_id(entry)
+    if call_id:
+        for step in raw_trajectory.get("steps") or []:
+            for call in _get(step, "tool_calls", []) or []:
+                if str(_get(call, "call_id", "")) == call_id:
+                    arguments = _get(call, "arguments", {}) or {}
+                    if isinstance(arguments, Mapping):
+                        return _normalize_target(_target_args(arguments))
+    return ""
+
+
+def _matches_frontier(
+    entry: ValidationLogEntry, raw_trajectory: Mapping[str, Any], specs: list[tuple[str, str]]
+) -> bool:
+    tool_name = _evidence_tool_name(entry)
+    if not tool_name:
+        return False
+    for frontier_tool, frontier_target in specs:
+        if tool_name != frontier_tool:
+            continue
+        if not frontier_target:
+            return True
+        if _entry_target(entry, raw_trajectory) == frontier_target:
+            return True
+    return False
 
 
 class Stage2RootCauseLocator:
@@ -141,9 +192,10 @@ class Stage2RootCauseLocator:
             )
         else:
             entries = [_normalize_entry(entry) for entry in validation_log]
+        entries = [entry for entry in entries if entry.guard_matched]
 
         frontier_nodes = list(_get(milestone_evaluation, "unmet_frontier_nodes", []) or [])
-        frontier_tool_set, has_non_tool_frontier = _frontier_tools(
+        frontier_specs, has_non_tool_frontier = _frontier_specs(
             milestone_evaluation, milestone_spec
         )
         guardrail_violated = bool(_get(milestone_evaluation, "guardrail_violated", False))
@@ -159,14 +211,12 @@ class Stage2RootCauseLocator:
             if frontier_nodes:
                 if milestone_spec is None:
                     blocks = True
-                else:
-                    tool_name = _evidence_tool_name(entry)
-                    if tool_name and tool_name in frontier_tool_set:
-                        blocks = True
-                    elif has_non_tool_frontier:
-                        blocks = True
-                    elif entry.constraint_id in _TERMINAL_CONSTRAINTS:
-                        blocks = True
+                elif _matches_frontier(entry, raw_trajectory, frontier_specs):
+                    blocks = True
+                elif has_non_tool_frontier:
+                    blocks = True
+                elif entry.constraint_id in _TERMINAL_CONSTRAINTS:
+                    blocks = True
             annotated.append(entry.model_copy(update={"blocks_dag_frontier": blocks}))
 
         violated = [entry for entry in annotated if entry.violated]
@@ -181,11 +231,20 @@ class Stage2RootCauseLocator:
                 return True
             if entry.constraint_id in _TERMINAL_CONSTRAINTS:
                 return True
-            if trajectory_status and trajectory_status != "completed":
-                return True
             return not has_dag_context
 
-        pool = [entry for entry in active if substantive(entry)] if has_dag_context else active
+        terminal_status = trajectory_status not in {"", "completed"}
+        if has_dag_context:
+            pool = [entry for entry in active if substantive(entry)]
+        elif terminal_status:
+            pool = [
+                entry
+                for entry in active
+                if entry.constraint_id in _TERMINAL_CONSTRAINTS
+                or CONSTRAINT_TO_CATEGORY.get(entry.constraint_id) is Category.GUARDRAIL_TRIGGERED
+            ]
+        else:
+            pool = active
 
         if not pool:
             symptom = terminal_symptom
@@ -226,11 +285,13 @@ class Stage2RootCauseLocator:
                     break
 
         top_category = CONSTRAINT_TO_CATEGORY.get(top.constraint_id)
+        top_agent_rx = agent_rx_category_for(top_category)
         primary_mast, secondary_mast = resolve_mast_codes(top_category)
 
         candidates: list[RootCauseCandidate] = []
-        for index, entry in enumerate(ordered):
+        for entry in ordered:
             category = CONSTRAINT_TO_CATEGORY.get(entry.constraint_id)
+            agent_rx = agent_rx_category_for(category)
             code_primary, code_secondary = resolve_mast_codes(category)
             note = _entry_note(entry)
             candidates.append(
@@ -241,7 +302,7 @@ class Stage2RootCauseLocator:
                     faulty_actor_id=entry.actor_id,
                     constraint_id=entry.constraint_id,
                     category=category.value if category else None,
-                    agent_rx_category=category.value if category else None,
+                    agent_rx_category=agent_rx.value if agent_rx else None,
                     primary_mast_code=code_primary,
                     mast_code=code_primary,
                     secondary_mast_codes=code_secondary,
@@ -250,7 +311,7 @@ class Stage2RootCauseLocator:
                     recovered_at_step=entry.recovered_at_step,
                     rationale=note,
                     summary=note or f"{entry.constraint_id} violated",
-                    confidence=1.0 if index == 0 else 0.5,
+                    confidence=None,
                     evidence=[entry.evidence] if entry.evidence is not None else [],
                 )
             )
@@ -298,11 +359,11 @@ class Stage2RootCauseLocator:
             root_cause_candidates=candidates,
             terminal_symptom=terminal_symptom,
             evidence=evidence_refs,
-            confidence=1.0,
+            confidence=None,
             verification_status="rule_supported",
             primary_mast_code=primary_mast,
             secondary_mast_codes=secondary_mast,
-            agent_rx_category=top_category.value if top_category else None,
+            agent_rx_category=top_agent_rx.value if top_agent_rx else None,
             validation_log=list(annotated),
         )
 

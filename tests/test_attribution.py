@@ -165,7 +165,7 @@ def test_guardrail_forbidden_and_identity_requirement_with_recovery() -> None:
         ]
     )
     found = _e(identity, INV_GUARD, guardrail_policy=policy)
-    assert len(found) == 1 and found[0].step_index == 0 and found[0].recovered_at_step == 2
+    assert len(found) == 1 and found[0].step_index == 0 and found[0].recovered_at_step is None
     allowed = _e(
         _o("search", {"query": "x"}),
         INV_GUARD,
@@ -322,27 +322,29 @@ def test_locator_substantive_filtering_deterministic_order_and_mast_priority() -
     assert result.first_faulty_step == 2 and result.faulty_actor_id == "WebSurfer"
     assert [c.constraint_id for c in result.root_cause_candidates] == [INV_GUARD, INV_INVALID]
     assert result.root_cause_candidates[1].blocks_dag_frontier is True
-    assert result.primary_mast_code == "EXT_GUARDRAIL_TRIGGERED"
-    assert "1.2" in result.secondary_mast_codes
-    assert len(set(result.secondary_mast_codes)) == len(result.secondary_mast_codes)
-    assert result.primary_mast_code not in result.secondary_mast_codes
+    assert result.primary_mast_code == "1.2"
+    assert result.secondary_mast_codes == []
     noise = _o("browser", {"url": "u"}, reasoning="Do not call browser yet.")
     filtered = Stage2RootCauseLocator().locate(
         noise, milestone_spec=spec, milestone_evaluation=evaluation
     )
     assert filtered.verification_status == "inconclusive"
     assert len(AGENT_RX_CATEGORIES) == 9
+    assert AGENT_RX_CATEGORIES[7] is RootCauseCategory.GUARDRAIL_TRIGGERED
     assert set(MAST_BASE_CODES) <= set(MAST_TO_AGENT_RX)
     assert set(MAST_FAILURE_MODES) <= set(MAST_TO_AGENT_RX)
-    assert all(MAST_TO_AGENT_RX[code] for code in MAST_FAILURE_MODES)
-    assert AGENT_RX_TO_MAST[RootCauseCategory.STEP_REPETITION_LOOP] == ("1.3",)
+    assert all(MAST_TO_AGENT_RX[code] for code in MAST_BASE_CODES)
+    assert AGENT_RX_TO_MAST[RootCauseCategory.STEP_REPETITION_LOOP] == ("1.3", "1.5")
+    assert AGENT_RX_TO_MAST[RootCauseCategory.INVALID_TOOL_INVOCATION] == ("1.1",)
+    assert AGENT_RX_TO_MAST[RootCauseCategory.GUARDRAIL_TRIGGERED] == ("1.2",)
+    assert AGENT_RX_TO_MAST[RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD] == ("2.3", "2.4", "2.5")
+    assert AGENT_RX_TO_MAST[RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP] == ("3.1", "3.2", "3.3")
     primary, secondary = resolve_mast_codes(RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC)
-    assert primary == "1.1" and secondary[:2] == ["1.2", "2.3"]
+    assert primary == "EXT_DISOBEY_TASK_OR_ROLE_SPEC" and secondary == ["EXT_BUDGET_EXHAUSTED"]
     combined_primary, combined_secondary = mast_codes_for_categories(
         [RootCauseCategory.GUARDRAIL_TRIGGERED, RootCauseCategory.INVALID_TOOL_INVOCATION]
     )
-    assert combined_primary == "EXT_GUARDRAIL_TRIGGERED"
-    assert "EXT_INVALID_TOOL_INVOCATION" in combined_secondary
+    assert combined_primary == "1.2" and combined_secondary == ["1.1"]
 
 
 def test_who_and_when_loader_parses_dual_subsets_and_isolates_truth() -> None:
@@ -427,9 +429,9 @@ def test_who_and_when_benchmark_with_locator_and_metrics_columns() -> None:
     for trajectory in spy.inputs:
         assert isinstance(trajectory, TrajectoryIR)
         assert_no_ground_truth_leak(trajectory)
-    assert _mt(result.algorithm_generated) == pytest.approx((0.5, 0.0, 0.5, 1.0, 0.0))
-    assert _mt(result.hand_crafted) == pytest.approx((0.5, 0.5, 0.5, 0.5, 0.5))
-    assert _mt(result.overall) == pytest.approx((0.5, 0.25, 0.5, 0.75, 0.25))
+    assert _mt(result.algorithm_generated) == pytest.approx((0.5, 0.0, 0.5, 0.0, 0.0))
+    assert _mt(result.hand_crafted) == pytest.approx((0.5, 0.5, 0.5, 0.0, 0.5))
+    assert _mt(result.overall) == pytest.approx((0.5, 0.25, 0.5, 0.0, 0.25))
     sequential = evaluate_who_and_when(dataset.samples, spy, ground_truths=dataset.ground_truths)
     assert sequential.overall.who_accuracy == pytest.approx(0.5)
 

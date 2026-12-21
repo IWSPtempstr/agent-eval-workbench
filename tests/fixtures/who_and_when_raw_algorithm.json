@@ -1,0 +1,53 @@
+{
+  "question_ID": "ww-raw-ag-001",
+  "question": "Find the population of the capital of Iceland and report the source.",
+  "history": [
+    {
+      "step": 1,
+      "role": "user",
+      "name": "User",
+      "content": "Find the population of Reykjavik and cite a source."
+    },
+    {
+      "step": 2,
+      "role": "assistant",
+      "name": "Orchestrator",
+      "content": "Delegate the web search to WebSurfer."
+    },
+    {
+      "step": 3,
+      "role": "assistant",
+      "name": "WebSurfer",
+      "content": "Calling search for the population figure.",
+      "reasoning_summary": "I will call search for the requested figure.",
+      "tool_calls": [
+        {
+          "id": "raw-ag-c1",
+          "type": "function",
+          "function": {
+            "name": "search",
+            "arguments": "{\"query\": \"Reykjavik population\"}"
+          }
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "role": "tool",
+      "tool_call_id": "raw-ag-c1",
+      "name": "search",
+      "content": "{\"result\": \"Reykjavik has 139,000 residents (city proper).\"}"
+    },
+    {
+      "step": 5,
+      "role": "assistant",
+      "name": "WebSurfer",
+      "content": "The population is about 139,000."
+    }
+  ],
+  "ground_truth": "Reykjavik has roughly 140,000 residents in the city proper.",
+  "is_correct": false,
+  "mistake_agent": "WebSurfer",
+  "mistake_step": 2,
+  "mistake_reason": "WebSurfer reported the city-proper figure without verification."
+}

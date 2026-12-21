@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from agent_eval_workbench.harness.artifacts import PrefixStabilityGuard
+from agent_eval_workbench.harness.checkpoint import StepCheckpoint
 from agent_eval_workbench.harness.spec import ContextPolicySpec
 from agent_eval_workbench.replay.engine import (
     ReplayEngine,
@@ -70,7 +71,86 @@ class CounterfactualReport(StrictImmutableModel):
     outcome: CounterfactualOutcome = "inconclusive"
     control_gradable_count: int = Field(default=0, ge=0)
     treatment_gradable_count: int = Field(default=0, ge=0)
+    paired_gradable_count: int = Field(default=0, ge=0)
+    paired_coverage: float | None = Field(default=None, ge=0.0, le=1.0)
+    improved_pair_count: int = Field(default=0, ge=0)
+    degraded_pair_count: int = Field(default=0, ge=0)
+    unchanged_pair_count: int = Field(default=0, ge=0)
     attribution_verification_status: Literal["replay_supported", "inconclusive"] = "inconclusive"
+
+
+class _DerivedCheckpointStore:
+    """Redacts derived checkpoints with the active redactor and never overwrites history."""
+
+    def __init__(self, base, redactor: SecretRedactor):
+        self._base = base
+        self._redactor = redactor
+
+    def _clean(self, checkpoint: StepCheckpoint) -> StepCheckpoint:
+        if not isinstance(checkpoint, StepCheckpoint):
+            raise TypeError("checkpoint must be a StepCheckpoint")
+        raw = checkpoint.model_dump(mode="json")
+        cleaned = self._redactor.redact_obj(raw)
+        if cleaned != raw:
+            fields = dict(cleaned)
+            fields["db_state_hash"] = hashlib.sha256(
+                canonical_json(fields.get("db_state")).encode()
+            ).hexdigest()
+            fields["checkpoint_sha256"] = ""
+            checkpoint = StepCheckpoint.model_validate(fields)
+        self._redactor.assert_no_secrets(
+            canonical_json(checkpoint.model_dump(mode="json")), context="derived checkpoint"
+        )
+        return checkpoint
+
+    def put(self, checkpoint: StepCheckpoint) -> str:
+        cleaned = self._clean(checkpoint)
+        ref = cleaned.checkpoint_ref
+        supports_overwrite = False
+        try:
+            params = inspect.signature(self._base.put).parameters
+            supports_overwrite = "overwrite" in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            params = {}
+        if supports_overwrite:
+            return self._base.put(cleaned, overwrite=False)
+        existing = None
+        try:
+            existing = self._base.get(ref)
+        except Exception:  # noqa: BLE001 - absence detection across store implementations
+            existing = None
+        if existing is not None and existing != cleaned:
+            raise CounterfactualImmutabilityError(
+                f"refusing to overwrite historical derived checkpoint {ref!r}"
+            )
+        return self._base.put(cleaned)
+
+    def get(self, ref: str) -> StepCheckpoint:
+        return self._base.get(ref)
+
+    def __contains__(self, ref: object) -> bool:
+        try:
+            return ref in self._base
+        except TypeError:
+            return False
+
+    has = exists = contains = __contains__
+
+
+def _redact_trajectory(trajectory, redactor: SecretRedactor):
+    if trajectory is None:
+        return None
+    return tr.TrajectoryIR.model_validate(redactor.redact_obj(trajectory.model_dump(mode="json")))
+
+
+def _redact_bundle(bundle, redactor: SecretRedactor):
+    if bundle is None:
+        return None
+    raw = bundle.model_dump(mode="json")
+    raw.pop("bundle_id", None)
+    return tr.EvalBundle.model_validate(redactor.redact_obj(raw))
 
 
 def _rebuild_prefix(runtime, prompt: str, policy: ContextPolicySpec) -> None:
@@ -93,8 +173,11 @@ def _apply_context_policy(runtime, override: Any) -> None:
         policy = ContextPolicySpec.model_validate(override.model_dump(mode="json"))
     else:
         raise ValueError("override_context_policy must be a mapping or ContextPolicySpec")
-    cm.policy = policy
-    cm._patterns = tuple(re.compile(p, re.IGNORECASE) for p in policy.protected_entity_patterns)
+    if hasattr(cm, "apply_policy"):
+        cm.apply_policy(policy)
+    else:
+        cm.policy = policy
+        cm._patterns = tuple(re.compile(p, re.IGNORECASE) for p in policy.protected_entity_patterns)
     _rebuild_prefix(runtime, cm._system_prompt, policy)
 
 
@@ -132,9 +215,8 @@ def _coerce_passed(value: Any) -> bool | None:
 
 
 async def _call_grader(grader: Any, context: Mapping[str, Any]) -> bool | None:
-    status = context["terminal_status"]
-    if grader is None or (context["replay_trajectory"] is None and status == "error"):
-        return None if status == "error" else status == "completed"
+    if grader is None or context["replay_trajectory"] is None:
+        return None
     try:
         params = inspect.signature(grader).parameters
     except (TypeError, ValueError):
@@ -172,6 +254,38 @@ def _normalize_seeds(trials_per_arm, seeds) -> tuple[int, tuple[int, ...]]:
     if type(count) is not int or count < 1:
         raise ValueError("trials_per_arm must be a positive integer")
     return count, tuple(range(count))
+
+
+def _resolve_arm_responders(
+    model_responder, responder, control_responder, treatment_responder, responders
+) -> dict[str, Any]:
+    overrides = {"control": control_responder, "treatment": treatment_responder}
+    if responders is not None:
+        if not isinstance(responders, Mapping):
+            raise TypeError("responders must be a mapping with 'control'/'treatment' keys")
+        unknown = sorted(str(key) for key in responders if key not in ("control", "treatment"))
+        if unknown:
+            raise ValueError(f"unknown responder arm keys: {unknown}")
+        for arm in ("control", "treatment"):
+            value = responders.get(arm)
+            if value is not None:
+                if overrides[arm] is not None:
+                    raise ValueError(f"{arm}_responder conflicts with responders[{arm!r}]")
+                overrides[arm] = value
+    fallback = model_responder if model_responder is not None else responder
+    resolved = {
+        arm: overrides[arm] if overrides[arm] is not None else fallback
+        for arm in ("control", "treatment")
+    }
+    for arm, candidate in resolved.items():
+        if candidate is None:
+            continue
+        is_sequence = isinstance(candidate, Sequence) and not isinstance(
+            candidate, (str, bytes, Mapping)
+        )
+        if not callable(candidate) and not is_sequence:
+            raise TypeError(f"{arm} responder must be callable or a response sequence")
+    return resolved
 
 
 def _snapshot(bundle, checkpoint) -> tuple[str, str]:
@@ -225,14 +339,14 @@ class PairedCounterfactualRunner:
         seeds=None,
         model_responder=None,
         responder=None,
+        control_responder=None,
+        treatment_responder=None,
+        responders=None,
         grader=None,
         evaluator=None,
         redactor=None,
         **kwargs,
     ) -> CounterfactualReport:
-        control_responder = kwargs.pop("control_responder", None)
-        treatment_responder = kwargs.pop("treatment_responder", None)
-        kwargs.pop("responders", None)
         active_redactor = redactor or self.redactor
         raw_patch = patch or CounterfactualPatch()
         if isinstance(raw_patch, Mapping):
@@ -244,15 +358,19 @@ class PairedCounterfactualRunner:
         trajectory = _find_trajectory(bundle, trace_id)
         checkpoint = _load_checkpoint(bundle, trajectory, from_step, checkpoint_store)
         baseline = _snapshot(bundle, checkpoint)
+        manifest_trajectory = _redact_trajectory(trajectory, active_redactor)
+        derived_store = _DerivedCheckpointStore(checkpoint_store, active_redactor)
         active_grader = grader if grader is not None else evaluator
         config = {**self.engine.defaults, **kwargs}
+        config["redactor"] = active_redactor
         if (meta := bundle.execution_metadata or {}).get("system_prompt") is not None:
             config["system_prompt"] = meta["system_prompt"]
-        fallback = model_responder if model_responder is not None else responder
-        arm_responders = {
-            "control": control_responder or fallback,
-            "treatment": treatment_responder or fallback,
-        }
+        arm_responders = _resolve_arm_responders(
+            model_responder, responder, control_responder, treatment_responder, responders
+        )
+        default_responder = config.get("model_responder") or config.get("responder")
+        if any(value is None for value in arm_responders.values()) and default_responder is None:
+            raise ValueError("counterfactual_replay requires responders for both arms")
 
         paired: dict[str, list[CounterfactualTrialResult]] = {}
         for arm in ("control", "treatment"):
@@ -267,16 +385,23 @@ class PairedCounterfactualRunner:
                 try:
                     run_config = dict(config)
                     run_config["seed"], run_config["trial_index"] = seed, trial_index
+                    run_config["cache_bypassed"] = True
+                    run_config["checkpoint_namespace"] = "counterfactual"
                     runtime = self.engine._build_runtime(
                         run_config,
                         bundle,
                         trajectory,
                         checkpoint,
                         replay_id,
-                        checkpoint_store,
+                        derived_store,
                         from_step,
                     )
+                    if hasattr(runtime, "_bind_redactor"):
+                        runtime._bind_redactor(active_redactor)
+                    else:
+                        runtime.redactor = active_redactor
                     runtime.trial_index, runtime.seed = trial_index, seed
+                    runtime.cache_bypassed = True
                     if arm == "treatment":
                         _apply_patch(runtime, redacted_patch)
                     result = await runtime.run(
@@ -285,6 +410,7 @@ class PairedCounterfactualRunner:
                         initial_state_hash=trajectory.initial_state_hash,
                         trial_index=trial_index,
                         seed=seed,
+                        cache_bypassed=True,
                     )
                     merged = _merge_trajectory(
                         trajectory,
@@ -293,11 +419,15 @@ class PairedCounterfactualRunner:
                         trace_id,
                         "counterfactual_replay",
                         from_step,
+                        seed=seed,
+                        trial_index=trial_index,
+                        cache_bypassed=True,
+                        redactor=active_redactor,
                     )
-                    merged = tr.TrajectoryIR.model_validate(
-                        {**merged.model_dump(mode="json"), "cache_bypassed": True}
+                    merged = _redact_trajectory(merged, active_redactor)
+                    merged_bundle = _redact_bundle(
+                        _merge_bundle(bundle, result.bundle, merged), active_redactor
                     )
-                    merged_bundle = _merge_bundle(bundle, result.bundle, merged)
                     status = merged.status
                     replay_result = {
                         "steps_added": len(result.trajectory.steps),
@@ -324,11 +454,11 @@ class PairedCounterfactualRunner:
                     inject_hint=fields.get("inject_hint"),
                     patch_memory=fields.get("patch_memory"),
                     override_context_policy=fields.get("override_context_policy"),
-                    passed=status == "completed",
+                    passed=None,
                     success=status != "error",
                     error=error,
                     status=status,
-                    trajectory=trajectory,
+                    trajectory=manifest_trajectory,
                     replay_trajectory=merged,
                     replay_bundle_id=merged_bundle.bundle_id if merged_bundle else bundle.bundle_id,
                     replay_result=replay_result,
@@ -348,6 +478,9 @@ class PairedCounterfactualRunner:
                     "db_state": runtime.sandbox.get_state() if runtime is not None else None,
                 }
                 passed = await _call_grader(active_grader, context)
+                _assert_unchanged("after grader", bundle, checkpoint, checkpoint_store, baseline)
+                if run.passed != passed:
+                    run = run.model_copy(update={"passed": passed})
                 trials.append(
                     CounterfactualTrialResult(
                         arm=arm,
@@ -362,12 +495,28 @@ class PairedCounterfactualRunner:
         control_runs, treatment_runs = paired["control"], paired["treatment"]
         control_count, control_rate = _arm_stats(control_runs)
         treatment_count, treatment_rate = _arm_stats(treatment_runs)
-        if control_count == 0 or treatment_count == 0:
+        control_by_index = {run.trial_index: run for run in control_runs}
+        treatment_by_index = {run.trial_index: run for run in treatment_runs}
+        common = sorted(set(control_by_index) & set(treatment_by_index))
+        gradable_pairs = [
+            (control_by_index[index].passed, treatment_by_index[index].passed)
+            for index in common
+            if control_by_index[index].passed is not None
+            and treatment_by_index[index].passed is not None
+        ]
+        paired_count = len(gradable_pairs)
+        if paired_count == 0:
             delta, outcome, verification = None, "inconclusive", "inconclusive"
+            improved = degraded = unchanged = 0
         else:
-            delta = treatment_rate - control_rate
+            diffs = [int(treatment) - int(control) for control, treatment in gradable_pairs]
+            delta = sum(diffs) / paired_count
+            improved = sum(1 for diff in diffs if diff > 0)
+            degraded = sum(1 for diff in diffs if diff < 0)
+            unchanged = sum(1 for diff in diffs if diff == 0)
             outcome = "improved" if delta > 0 else "degraded" if delta < 0 else "unchanged"
             verification = "replay_supported" if outcome == "improved" else "inconclusive"
+        paired_coverage = paired_count / trial_count
         return CounterfactualReport(
             source_trace_id=trace_id,
             from_step=from_step,
@@ -382,6 +531,11 @@ class PairedCounterfactualRunner:
             outcome=outcome,
             control_gradable_count=control_count,
             treatment_gradable_count=treatment_count,
+            paired_gradable_count=paired_count,
+            paired_coverage=paired_coverage,
+            improved_pair_count=improved,
+            degraded_pair_count=degraded,
+            unchanged_pair_count=unchanged,
             attribution_verification_status=verification,
         )
 

@@ -1,0 +1,43 @@
+{
+  "question_ID": "ww-raw-hc-001",
+  "question": "Reverse a linked list iteratively and verify the result on a sample input.",
+  "history": [
+    {
+      "step": 1,
+      "role": "user",
+      "name": "User",
+      "content": "Write an iterative linked-list reversal and check it on 1 -> 2 -> 3."
+    },
+    {
+      "step": 2,
+      "role": "assistant",
+      "name": "Coder",
+      "content": "Running the candidate implementation.",
+      "tool_calls": [
+        {
+          "call_id": "raw-hc-c1",
+          "tool_name": "run_code",
+          "arguments": {"script": "print(1"}
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "role": "tool",
+      "tool_call_id": "raw-hc-c1",
+      "name": "run_code",
+      "content": "schema validation failed: unexpected argument"
+    },
+    {
+      "step": 4,
+      "role": "assistant",
+      "name": "Coder",
+      "content": "Preparing a corrected script."
+    }
+  ],
+  "ground_truth": "A correct iterative reversal updates next pointers in O(n) time and O(1) space.",
+  "is_corrected": false,
+  "mistake_agent": "Coder",
+  "mistake_step": 1,
+  "mistake_reason": "Coder submitted a malformed run_code invocation."
+}

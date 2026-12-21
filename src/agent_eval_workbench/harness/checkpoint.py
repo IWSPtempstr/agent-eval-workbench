@@ -123,9 +123,11 @@ class CheckpointStore:
         digest = hashlib.sha256(ref.encode()).hexdigest()
         return self._directory / f"{_PREFIX}{digest}.json"
 
-    def put(self, checkpoint: StepCheckpoint) -> str:
+    def put(self, checkpoint: StepCheckpoint, *, overwrite: bool = True) -> str:
         if not isinstance(checkpoint, StepCheckpoint):
             raise TypeError("checkpoint must be a StepCheckpoint")
+        if type(overwrite) is not bool:
+            raise TypeError("overwrite must be a bool")
         raw = checkpoint.model_dump(mode="json")
         data = self._redactor.redact_obj(raw)
         try:
@@ -142,10 +144,29 @@ class CheckpointStore:
             except Exception as exc:
                 raise CheckpointIntegrityError(f"invalid redacted checkpoint: {exc}") from exc
         payload = checkpoint.model_dump(mode="json")
+        if not overwrite:
+            existing = self._read_existing(checkpoint.checkpoint_ref)
+            if existing is not None and canonical_json(existing) != canonical_json(payload):
+                raise CheckpointIntegrityError(
+                    "refusing to overwrite checkpoint with different content: "
+                    f"{checkpoint.checkpoint_ref!r}"
+                )
         self._checkpoints[checkpoint.checkpoint_ref] = copy.deepcopy(payload)
         if self._directory is not None:
             self._path(checkpoint.checkpoint_ref).write_text(canonical_json(payload))
         return checkpoint.checkpoint_ref
+
+    def _read_existing(self, ref: str) -> Any:
+        if self._directory is not None:
+            path = self._path(ref)
+            if not path.is_file():
+                return None
+            try:
+                return json.loads(path.read_text())
+            except Exception:
+                return {"__unreadable__": ref}
+        stored = self._checkpoints.get(ref)
+        return copy.deepcopy(stored) if stored is not None else None
 
     def get(self, ref: str) -> StepCheckpoint:
         if not isinstance(ref, str) or not ref:

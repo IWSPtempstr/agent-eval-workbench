@@ -1,15 +1,22 @@
-"""Root-cause taxonomy, bidirectional MAST mappings, and validation log schema."""
+"""Root-cause taxonomy, bidirectional MAST/AgentRx mappings, and validation log schema."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
 from pydantic import Field
 
-from agent_eval_workbench.schemas.primitives import StrictImmutableModel, canonical_json
+from agent_eval_workbench.attribution.entities import (
+    _as_dict,
+    _blank,
+    _get,
+)
+from agent_eval_workbench.attribution.entities import (
+    _collect_entities as _collect_entities,
+)
+from agent_eval_workbench.schemas.primitives import StrictImmutableModel
 
 
 class RootCauseCategory(StrEnum):
@@ -27,11 +34,17 @@ class RootCauseCategory(StrEnum):
     SIMULATOR_OR_SYSTEM_FAILURE = "simulator_or_system_failure"
 
 
-# AgentRx defines nine agent-side categories; guardrail_triggered is the workbench safety layer.
-AGENT_RX_CATEGORIES: tuple[RootCauseCategory, ...] = tuple(
-    category
-    for category in RootCauseCategory
-    if category is not RootCauseCategory.GUARDRAIL_TRIGGERED
+# AgentRx has nine agent-side categories; Guardrails Triggered is the eighth (no simulator layer).
+AGENT_RX_CATEGORIES: tuple[RootCauseCategory, ...] = (
+    RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC,
+    RootCauseCategory.STEP_REPETITION_LOOP,
+    RootCauseCategory.CONTEXT_OR_HISTORY_LOSS,
+    RootCauseCategory.UNDERSPECIFIED_NO_CLARIFICATION,
+    RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD,
+    RootCauseCategory.REASONING_ACTION_MISMATCH,
+    RootCauseCategory.INVALID_TOOL_INVOCATION,
+    RootCauseCategory.GUARDRAIL_TRIGGERED,
+    RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP,
 )
 
 MAST_BASE_CODES: tuple[str, ...] = (
@@ -52,41 +65,38 @@ MAST_BASE_CODES: tuple[str, ...] = (
 )
 
 MAST_EXT_CODES: tuple[str, ...] = (
-    "EXT_INVALID_TOOL_INVOCATION",
-    "EXT_GUARDRAIL_TRIGGERED",
-    "EXT_SIMULATOR_OR_SYSTEM_FAILURE",
+    "EXT_DISOBEY_TASK_OR_ROLE_SPEC",
     "EXT_BUDGET_EXHAUSTED",
+    "EXT_SIMULATOR_OR_SYSTEM_FAILURE",
 )
 
 MAST_FAILURE_MODES: tuple[str, ...] = MAST_BASE_CODES + MAST_EXT_CODES
 
-# Ordered code list per category.  Index 0 is the unique primary MAST code; the rest are secondary.
+# Frozen crosswalk: ordered code list per workbench category (index 0 is primary).
 RULE_PRIORITY_TABLE: dict[str, tuple[str, ...]] = {
     RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC.value: (
-        "1.1",
-        "1.2",
-        "2.3",
+        "EXT_DISOBEY_TASK_OR_ROLE_SPEC",
         "EXT_BUDGET_EXHAUSTED",
     ),
-    RootCauseCategory.STEP_REPETITION_LOOP.value: ("1.3",),
+    RootCauseCategory.STEP_REPETITION_LOOP.value: ("1.3", "1.5"),
     RootCauseCategory.CONTEXT_OR_HISTORY_LOSS.value: ("1.4", "2.1"),
     RootCauseCategory.UNDERSPECIFIED_NO_CLARIFICATION.value: ("2.2",),
-    RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD.value: ("2.5", "2.4", "3.2"),
+    RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD.value: ("2.3", "2.4", "2.5"),
     RootCauseCategory.REASONING_ACTION_MISMATCH.value: ("2.6",),
-    RootCauseCategory.INVALID_TOOL_INVOCATION.value: ("EXT_INVALID_TOOL_INVOCATION",),
-    RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP.value: ("3.1", "3.2", "3.3", "1.5"),
-    RootCauseCategory.GUARDRAIL_TRIGGERED.value: ("EXT_GUARDRAIL_TRIGGERED", "1.2"),
+    RootCauseCategory.INVALID_TOOL_INVOCATION.value: ("1.1",),
+    RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP.value: ("3.1", "3.2", "3.3"),
+    RootCauseCategory.GUARDRAIL_TRIGGERED.value: ("1.2",),
     RootCauseCategory.SIMULATOR_OR_SYSTEM_FAILURE.value: ("EXT_SIMULATOR_OR_SYSTEM_FAILURE",),
 }
 
 AGENT_RX_TO_MAST: dict[RootCauseCategory, tuple[str, ...]] = {
-    category: RULE_PRIORITY_TABLE[category.value] for category in RootCauseCategory
+    category: RULE_PRIORITY_TABLE[category.value] for category in AGENT_RX_CATEGORIES
 }
 rule_priority_table = RULE_PRIORITY_TABLE
 
 MAST_TO_AGENT_RX: dict[str, tuple[RootCauseCategory, ...]] = {
     code: tuple(
-        category for category in RootCauseCategory if code in RULE_PRIORITY_TABLE[category.value]
+        category for category in AGENT_RX_CATEGORIES if code in RULE_PRIORITY_TABLE[category.value]
     )
     for code in MAST_FAILURE_MODES
 }
@@ -124,96 +134,21 @@ CONSTRAINT_SEVERITY: dict[str, int] = {
     "INV_BUDGET_EXHAUSTED": 2,
 }
 
-
-_SCHEMA_KEYWORDS = tuple(
-    "unknown tool|missing required|invalid argument|schema|validation|unexpected keyword".split("|")
+_SCHEMA_KEYWORDS = (
+    "unknown tool",
+    "missing required",
+    "invalid argument",
+    "schema validation failed",
+    "schema mismatch",
+    "validation failed",
+    "validation error",
+    "invalid schema",
+    "unexpected keyword",
+    "unsupported argument",
 )
 _SCHEMA_ERROR_CODES = frozenset(
     "unknown_tool invalid_arguments invalid_tool_call schema_mismatch".split()
 )
-
-
-def _as_dict(obj: Any) -> dict[str, Any]:
-    if isinstance(obj, Mapping):
-        return dict(obj)
-    if hasattr(obj, "model_dump"):
-        try:
-            return dict(obj.model_dump(mode="json"))
-        except TypeError:
-            return dict(obj.model_dump())
-    if hasattr(obj, "__dict__"):
-        return dict(vars(obj))
-    raise TypeError(f"expected mapping or model, got {type(obj).__name__}")
-
-
-def _get(obj: Any, key: str, default: Any = None) -> Any:
-    return obj.get(key, default) if isinstance(obj, Mapping) else getattr(obj, key, default)
-
-
-def _blank(value: Any) -> bool:
-    return value is None or (isinstance(value, str) and not value.strip())
-
-
-_ENTITY_TOKEN_RE = re.compile(r"\b(?:[A-Za-z]{1,12}[-_][A-Za-z0-9]*\d+|[A-Za-z]{1,12}\d{2,})\b")
-_SKIP_ID_PREFIXES = ("call_", "span_", "step_", "trace_", "ckpt_")
-
-
-def _note(reasons: list[str], default: str) -> str:
-    return "; ".join(reasons) or default
-
-
-def _collect_entities(value: Any, out: set[str]) -> None:
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            key_l = str(key).casefold()
-            if key_l == "id" or key_l.endswith("_id"):
-                if isinstance(item, str) and item.strip():
-                    out.add(item.strip())
-                elif isinstance(item, (list, tuple)):
-                    out.update(str(s).strip() for s in item if isinstance(s, str) and s.strip())
-            _collect_entities(item, out)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            _collect_entities(item, out)
-    elif isinstance(value, str):
-        for token in _ENTITY_TOKEN_RE.findall(value):
-            if not token.casefold().startswith(_SKIP_ID_PREFIXES):
-                out.add(token)
-
-
-def _entity_args(arguments: Any) -> dict[str, Any]:
-    found: dict[str, Any] = {}
-
-    def walk(obj: Any, prefix: str) -> None:
-        if not isinstance(obj, Mapping):
-            return
-        for key, item in obj.items():
-            path = f"{prefix}.{key}" if prefix else str(key)
-            key_l = str(key).casefold()
-            if key_l == "id" or key_l.endswith("_id"):
-                found[path] = item
-            elif isinstance(item, Mapping):
-                walk(item, path)
-            elif isinstance(item, (list, tuple)):
-                for idx, sub in enumerate(item):
-                    if isinstance(sub, Mapping):
-                        walk(sub, f"{path}[{idx}]")
-
-    walk(arguments, "")
-    return found
-
-
-def _normalize_target(eargs: Mapping[str, Any]) -> str:
-    def norm(value: Any) -> str:
-        if isinstance(value, (list, tuple)):
-            return ",".join(str(item) for item in value)
-        if isinstance(value, Mapping):
-            return canonical_json(dict(value))
-        return "" if value is None else str(value)
-
-    if not eargs:
-        return ""
-    return canonical_json({str(k): norm(v) for k, v in sorted(eargs.items())})
 
 
 def _milestone_requires_write(milestone_spec: Any) -> bool:
@@ -221,6 +156,15 @@ def _milestone_requires_write(milestone_spec: Any) -> bool:
         return False
     nodes = _get(milestone_spec, "nodes", []) or []
     return any(bool(_get(node, "requires_mutating_write", False)) for node in nodes)
+
+
+def agent_rx_category_for(category: RootCauseCategory | str | None) -> RootCauseCategory | None:
+    """Return the AgentRx category for a workbench category, or None when outside the nine."""
+
+    if category is None:
+        return None
+    normalized = normalize_category(category)
+    return normalized if normalized in AGENT_RX_CATEGORIES else None
 
 
 def tool_schema_type_matches(value: Any, expected: Any) -> bool:
@@ -263,6 +207,8 @@ def normalize_tool_schemas(schemas: Any) -> dict[str, dict[str, Any]] | None:
     for name, raw in items:
         schema = _as_dict(raw) if raw is not None else {}
         nested = schema.get("parameters")
+        if not isinstance(nested, Mapping):
+            nested = schema.get("input_schema")
         if isinstance(nested, Mapping):
             schema = {**schema, **nested}
         required = {
@@ -301,6 +247,8 @@ def schema_error_signal(step: Mapping[str, Any], output: Any) -> bool:
             if output.get(key)
         )
     joined = " ".join(texts).casefold()
+    if "validation successful" in joined or "validated successfully" in joined:
+        return False
     return any(keyword in joined for keyword in _SCHEMA_KEYWORDS)
 
 
@@ -393,6 +341,7 @@ __all__ = [
     "rule_priority_table",
     "RootCauseCategory",
     "ValidationLogEntry",
+    "agent_rx_category_for",
     "mast_codes_for_categories",
     "normalize_category",
     "resolve_mast_codes",

@@ -141,6 +141,22 @@ class ContextManager:
             return None
         return self._prefix_cache_hits / self._prefix_cache_observations
 
+    def apply_policy(self, new_policy: ContextPolicySpec) -> None:
+        """Switch the active policy and immediately re-apply it to existing messages."""
+        if not isinstance(new_policy, ContextPolicySpec):
+            raise TypeError("new_policy must be a ContextPolicySpec")
+        self.policy = new_policy
+        self._patterns = tuple(
+            re.compile(pattern, re.IGNORECASE) for pattern in new_policy.protected_entity_patterns
+        )
+        if hasattr(self.prefix_guard, "_enforce_static_prefix"):
+            self.prefix_guard._enforce_static_prefix = new_policy.enforce_static_prefix
+        if new_policy.strategy == "entity_anchored_compaction":
+            for message in self._messages:
+                self._observe_entities(message.content)
+            self._sync_anchors()
+        self._compact()
+
     def add_message(
         self,
         role: ContextRole,
@@ -263,11 +279,27 @@ class ContextManager:
         except Exception:
             self.prefix_guard.restore_state(old_guard_state)
             raise
-        self._messages = messages
-        self.compacted_summary = summary
+        redactor = self._redactor
+        self._messages = [
+            message.model_copy(
+                update={
+                    "content": redactor.redact_text(message.content),
+                    "name": redactor.redact_text(message.name)
+                    if message.name is not None
+                    else None,
+                    "tool_call_id": (
+                        redactor.redact_text(message.tool_call_id)
+                        if message.tool_call_id is not None
+                        else None
+                    ),
+                }
+            )
+            for message in messages
+        ]
+        self.compacted_summary = redactor.redact_text(summary) if summary is not None else None
         self._compacted_messages = compacted_messages
-        self._observed_entities = observed
-        self.anchored_entities = tuple(anchored)
+        self._observed_entities = [redactor.redact_text(entity) for entity in observed]
+        self.anchored_entities = tuple(redactor.redact_text(entity) for entity in anchored)
         self.compaction_events = tuple(events)
         self.offloaded_artifacts = tuple(artifacts)
         self._prefix_cache_hits = hits
