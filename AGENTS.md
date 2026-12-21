@@ -3,8 +3,8 @@
 Conventions for all coding and review agents working in `/home/work/agent-eval-workbench`.
 
 ## 1. File Size & Modularity Guardrails
-- **Source files**: target **≤ 400 lines** (hard ceiling **500 lines**). Split by clear responsibility when a module grows past the ceiling while preserving public exports in `__init__.py`.
-- **Test files**: target **≤ 450 lines**. Organize one test file per module/concern (e.g., `test_trajectory_ir.py`, `test_otel_bridge.py`, `test_cassette_store.py`).
+- **Source files**: target **≤ 800 lines** (split by clear responsibility only when a module grows past the ceiling, preserving public exports in `__init__.py`).
+- **Test files**: target **≤ 800 lines**. Organize one test file per module/concern (e.g., `test_trajectory_ir.py`, `test_otel_bridge.py`, `test_cassette_store.py`).
 - **Keep top-level packages stable**: `src/agent_eval_workbench/{schemas,otel,sandbox,harness,datasets,adapters,replay,evaluation,metrics,attribution,bundle,server}/`.
 
 ## 2. Simplicity & Anti-Bloat Rules
