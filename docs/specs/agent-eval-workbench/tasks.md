@@ -149,11 +149,12 @@
 
 ### T-010 — 实现独立 `TrajectoryMatchEvaluator` 与修复反例后的 `MilestoneDAGEvaluator`
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-009`
-- 涉及文件：`src/agent_eval_workbench/evaluation/milestone_dag.py`, `tests/test_milestone_dag.py`
+- 涉及文件：`src/agent_eval_workbench/evaluation/{__init__,trajectory_match,milestone_dag}.py`, `tests/test_milestone_dag.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_milestone_dag.py -q`
 - 预期证据：修复同一步倒置（`event_order`）、重复节点一对一匹配、空 `subset` 防除零，并与 `agentevals` 四模式差分一致。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`69 files already formatted`）、`pytest -q`（**`305 passed in 2.00s`**）；`milestone_dag.py` 399L、`trajectory_match.py` 387L、`test_milestone_dag.py` 450L 全部达标（随 Phase 2A 整体提交 Codex 独立审核）。
 
 ### T-011 — 实现三层混合裁决（分离逐次布尔裁决与 RG 总体去偏）及退化 Bootstrap 保护
 
