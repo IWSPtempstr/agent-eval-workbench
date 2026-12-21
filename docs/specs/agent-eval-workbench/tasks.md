@@ -127,11 +127,12 @@
 
 ### T-008 — 实现五段式 `ToolRegistry` 中间件（含幂等状态机）、动态发现与 MCP 接口
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-006`
-- 涉及文件：`src/agent_eval_workbench/harness/tools.py`, `tests/test_harness_tools.py`
+- 涉及文件：`src/agent_eval_workbench/harness/{__init__,idempotency,tools}.py`, `tests/test_harness_tools.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_harness_tools.py -q`
 - 预期证据：Schema 预校验、风险权限门禁（区分 Agent 主动拒绝、Harness 强制拦截与环境执行失败以支撑 `guardrail_miss_rate`/`false_refusal_rate`）、`idempotency_key`（含并发 `pending` 互斥与 `commit_unknown`）、混沌钩子与脱敏落盘全部通过独立测试。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`59 files already formatted`）、`pytest -q`（**`274 passed in 1.66s`**）；`idempotency.py` 254L、`tools.py` 398L、`test_harness_tools.py` 447L 均达标（随 Phase 1C 整体提交 Codex 独立审核）。
 
 ### T-009 — 实现 `HarnessRuntime`（并发预算预留/结算、多维熔断、完整 `StepCheckpoint` 与 `exact_replay`/`stateful_resume`）
 

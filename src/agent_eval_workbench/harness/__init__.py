@@ -1,4 +1,4 @@
-"""Declarative harness specs, context management, and artifact offloading."""
+"""Declarative harness specs, context management, artifact offloading, and tools."""
 
 from agent_eval_workbench.harness.artifacts import ArtifactHandle, ArtifactStore
 from agent_eval_workbench.harness.context import (
@@ -11,6 +11,18 @@ from agent_eval_workbench.harness.context import (
     StaticPrefix,
     compute_static_prefix_sha256,
     compute_tool_schema_sha256,
+)
+from agent_eval_workbench.harness.idempotency import (
+    IdempotencyConflictError,
+    IdempotencyError,
+    IdempotencyLedger,
+    IdempotencyPendingError,
+    IdempotencyRecord,
+    IdempotencyStateError,
+    IdempotencyStatus,
+    IdempotencyTerminalError,
+    IdempotencyUncertainError,
+    ObservedStatus,
 )
 from agent_eval_workbench.harness.memory import (
     MemoryContaminationError,
@@ -33,6 +45,17 @@ from agent_eval_workbench.harness.spec import (
     RuntimePolicySpec,
     ToolPolicySpec,
 )
+from agent_eval_workbench.harness.tools import (
+    DecisionSource,
+    DeferredToolDiscovery,
+    MCPToolAdapter,
+    RiskLevel,
+    ToolCallOutcome,
+    ToolCallStatus,
+    ToolDefinition,
+    ToolMiddlewarePipeline,
+    ToolRegistry,
+)
 
 __all__ = [
     "ArtifactHandle",
@@ -44,22 +67,41 @@ __all__ = [
     "ContextRender",
     "ContextStrategy",
     "DEFAULT_PROTECTED_ENTITY_PATTERNS",
+    "DecisionSource",
+    "DeferredToolDiscovery",
     "HarnessSpec",
+    "IdempotencyConflictError",
+    "IdempotencyError",
+    "IdempotencyLedger",
+    "IdempotencyPendingError",
+    "IdempotencyRecord",
+    "IdempotencyStateError",
+    "IdempotencyStatus",
+    "IdempotencyTerminalError",
+    "IdempotencyUncertainError",
+    "MCPToolAdapter",
     "MemoryContaminationError",
     "MemoryIsolationMode",
     "MemoryManager",
     "MemoryPolicySpec",
     "MemorySnapshot",
     "MemorySplitOverlapError",
+    "ObservedStatus",
     "PrefixStabilityGuard",
     "PrefixStabilityViolationError",
     "ProceduralEntry",
     "ProceduralMemory",
+    "RiskLevel",
     "RuntimePolicySpec",
     "SemanticDocument",
     "SemanticPolicyStore",
     "StaticPrefix",
+    "ToolCallOutcome",
+    "ToolCallStatus",
+    "ToolDefinition",
+    "ToolMiddlewarePipeline",
     "ToolPolicySpec",
+    "ToolRegistry",
     "WorkingMemory",
     "compute_static_prefix_sha256",
     "compute_tool_schema_sha256",
