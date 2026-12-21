@@ -11,7 +11,6 @@ import pytest
 
 from agent_eval_workbench.attribution import (
     AGENT_RX_CATEGORIES,
-    AGENT_RX_TO_MAST,
     INV_BUDGET_EXHAUSTED,
     INV_ENTITY_INVENTION_OR_LOSS,
     INV_GUARDRAIL_TRIGGERED,
@@ -250,25 +249,38 @@ def test_d03_embedded_json_leak_firewall_blocks_before_attributor() -> None:
 
 
 def test_d06_distinct_taxonomy_frozen_mapping_and_agent_rx_category() -> None:
+    from agent_eval_workbench.attribution.taxonomy import RULE_PRIORITY_TABLE, AgentRxCategory
+
     assert len(RootCauseCategory) == 10 and len(AGENT_RX_CATEGORIES) == 9
-    assert AGENT_RX_CATEGORIES[7] is RootCauseCategory.GUARDRAIL_TRIGGERED
+    assert AGENT_RX_CATEGORIES[7] is AgentRxCategory.GUARDRAILS_TRIGGERED
+    assert AGENT_RX_CATEGORIES[8] is AgentRxCategory.SYSTEM_FAILURE
     assert len(MAST_BASE_CODES) == 14 and MAST_EXT_CODES
     assert set(MAST_BASE_CODES) <= set(MAST_TO_AGENT_RX)
     assert set(MAST_FAILURE_MODES) <= set(MAST_TO_AGENT_RX)
-    assert AGENT_RX_TO_MAST[RootCauseCategory.STEP_REPETITION_LOOP] == ("1.3", "1.5")
-    assert AGENT_RX_TO_MAST[RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD] == ("2.3", "2.4", "2.5")
-    assert AGENT_RX_TO_MAST[RootCauseCategory.INVALID_TOOL_INVOCATION] == ("1.1",)
-    assert AGENT_RX_TO_MAST[RootCauseCategory.GUARDRAIL_TRIGGERED] == ("1.2",)
-    assert AGENT_RX_TO_MAST[RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP] == ("3.1", "3.2", "3.3")
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.STEP_REPETITION_LOOP.value] == ("1.3", "1.5")
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD.value] == (
+        "2.3",
+        "2.4",
+        "2.5",
+    )
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.INVALID_TOOL_INVOCATION.value] == ("1.1",)
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.GUARDRAIL_TRIGGERED.value] == ("1.2",)
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP.value] == (
+        "3.1",
+        "3.2",
+        "3.3",
+    )
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC.value] == ("1.1", "1.2")
     result = Stage2RootCauseLocator().locate(_bad())
     top = result.root_cause_candidates[0]
-    assert top.agent_rx_category == "invalid_tool_invocation"
-    assert result.agent_rx_category == "invalid_tool_invocation"
+    assert top.agent_rx_category == AgentRxCategory.INVALID_INVOCATION.value
+    assert result.agent_rx_category == AgentRxCategory.INVALID_INVOCATION.value
     assert top.agent_rx_category in {category.value for category in AGENT_RX_CATEGORIES}
     err = {"category": "infra_error", "message": "down"}
     sim = _trace([_step(0, "Sandbox", at="tool_env", role="tool", error=err)], status="infra_error")
     sim_top = Stage2RootCauseLocator().locate(sim).root_cause_candidates[0]
-    assert sim_top.category == "simulator_or_system_failure" and sim_top.agent_rx_category is None
+    assert sim_top.category == "simulator_or_system_failure"
+    assert sim_top.agent_rx_category == AgentRxCategory.SYSTEM_FAILURE.value
 
 
 def test_d07_entity_guard_and_schema_success_false_positives() -> None:
@@ -509,3 +521,143 @@ def test_ground_truth_firewall_blocks_deeply_nested_encoded_json() -> None:
         too_deep = json.dumps(too_deep)
     with pytest.raises(ValueError, match="nesting too deep"):
         assert_no_ground_truth_leak({"content": too_deep})
+
+
+def test_d08_cross_step_tool_output_error_and_recovery() -> None:
+    trace_err = _trace(
+        [
+            _step(0, "A", tool_calls=[_call("c1", "search", {"q": "x"})]),
+            _step(
+                1,
+                "Env",
+                at="tool_env",
+                role="tool",
+                tool_outputs=[
+                    {
+                        "call_id": "c1",
+                        "tool_name": "search",
+                        "status": "tool_error",
+                        "output": "missing required argument: q",
+                    }
+                ],
+            ),
+        ]
+    )
+    violations = [
+        e
+        for e in GuardCheckedConstraintEngine().check(trace_err)
+        if e.constraint_id == INV_INVALID and e.violated
+    ]
+    assert violations and violations[0].step_index == 0
+
+    trace_rec = _trace(
+        [
+            _step(
+                0,
+                "A",
+                tool_calls=[_call("c1", "fetch", {"url": "A"})],
+                tool_outputs=[
+                    {
+                        "call_id": "c1",
+                        "tool_name": "fetch",
+                        "status": "injected_fault",
+                        "output": "timeout",
+                        "injected_fault_type": "timeout",
+                    }
+                ],
+            ),
+            _step(1, "A", tool_calls=[_call("c2", "fetch", {"url": "A"})]),
+            _step(
+                2,
+                "Env",
+                at="tool_env",
+                role="tool",
+                tool_outputs=[
+                    {"call_id": "c2", "tool_name": "fetch", "status": "ok", "output": "done"}
+                ],
+            ),
+        ]
+    )
+    sim_v = [
+        e
+        for e in GuardCheckedConstraintEngine().check(trace_rec)
+        if e.constraint_id == INV_SIMULATOR_OR_SYSTEM_FAILURE and e.violated
+    ]
+    assert sim_v and sim_v[0].recovered_at_step == 2
+
+
+def test_d09_frontier_matching_respects_arg_match_mode() -> None:
+    from agent_eval_workbench.evaluation import (
+        MilestoneDAGSpec,
+        MilestoneEvaluation,
+        MilestoneNode,
+    )
+
+    spec = MilestoneDAGSpec(
+        nodes=[
+            MilestoneNode(
+                node_id="n1",
+                tool_name="fetch",
+                required_args={"order_id": "ORD-7"},
+                arg_match_mode="superset",
+            )
+        ],
+    )
+    ev = MilestoneEvaluation(
+        progress_score=0.0,
+        efficiency_score=None,
+        guardrail_violated=False,
+        guardrail_violations=[],
+        satisfied_nodes=[],
+        unsatisfied_nodes=["n1"],
+        unmet_frontier_nodes=["n1"],
+        matched_events=[],
+        milestone_dag_passed=False,
+    )
+    trace = _trace(
+        [
+            _step(
+                0,
+                "A",
+                tool_calls=[_call("c1", "fetch", {"order_id": "ORD-7", "user_id": "u1"})],
+                tool_outputs=[
+                    {
+                        "call_id": "c1",
+                        "tool_name": "fetch",
+                        "status": "tool_error",
+                        "output": "invalid argument: bad user",
+                    }
+                ],
+            )
+        ]
+    )
+    res = Stage2RootCauseLocator().locate(trace, milestone_spec=spec, milestone_evaluation=ev)
+    assert res.verification_status == "rule_supported"
+    assert res.root_cause_candidates[0].blocks_dag_frontier is True
+
+
+def test_d05_runtime_on_step_end_hook_receives_redacted_step() -> None:
+    import asyncio
+
+    from agent_eval_workbench import harness as h
+    from agent_eval_workbench.security import SecretRedactor
+
+    marker = "SYNTH_RUNTIME_HOOK_SECRET_987654"
+    redactor = SecretRedactor(extra_literals=[marker])
+    spec = h.HarnessSpec(
+        name="d05-hook",
+        version="1",
+        context=h.ContextPolicySpec(
+            strategy="raw_append",
+            max_messages=10,
+            max_chars=10000,
+            offload_threshold_chars=4096,
+        ),
+    )
+    runtime = h.HarnessRuntime(spec, redactor=redactor, trace_id="trace-d05-hook-01")
+    captured: list[Any] = []
+    runtime.hooks.register("on_step_end", lambda payload: captured.append(payload["step"]))
+    asyncio.run(runtime.run([f"leaked value {marker}"]))
+    assert captured
+    for rec in captured:
+        assert marker not in json.dumps(rec.model_dump(mode="json"))

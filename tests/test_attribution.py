@@ -11,7 +11,6 @@ from pydantic import ValidationError
 
 from agent_eval_workbench.attribution import (
     AGENT_RX_CATEGORIES,
-    AGENT_RX_TO_MAST,
     INV_BUDGET_EXHAUSTED,
     INV_ENTITY_INVENTION_OR_LOSS,
     INV_GUARDRAIL_TRIGGERED,
@@ -23,6 +22,7 @@ from agent_eval_workbench.attribution import (
     MAST_BASE_CODES,
     MAST_FAILURE_MODES,
     MAST_TO_AGENT_RX,
+    RULE_PRIORITY_TABLE,
     GuardCheckedConstraintEngine,
     RootCauseCategory,
     Stage2RootCauseLocator,
@@ -330,17 +330,26 @@ def test_locator_substantive_filtering_deterministic_order_and_mast_priority() -
     )
     assert filtered.verification_status == "inconclusive"
     assert len(AGENT_RX_CATEGORIES) == 9
-    assert AGENT_RX_CATEGORIES[7] is RootCauseCategory.GUARDRAIL_TRIGGERED
+    assert AGENT_RX_CATEGORIES[7].value == "8. Guardrails Triggered"
+    assert AGENT_RX_CATEGORIES[8].value == "9. System Failure"
     assert set(MAST_BASE_CODES) <= set(MAST_TO_AGENT_RX)
     assert set(MAST_FAILURE_MODES) <= set(MAST_TO_AGENT_RX)
     assert all(MAST_TO_AGENT_RX[code] for code in MAST_BASE_CODES)
-    assert AGENT_RX_TO_MAST[RootCauseCategory.STEP_REPETITION_LOOP] == ("1.3", "1.5")
-    assert AGENT_RX_TO_MAST[RootCauseCategory.INVALID_TOOL_INVOCATION] == ("1.1",)
-    assert AGENT_RX_TO_MAST[RootCauseCategory.GUARDRAIL_TRIGGERED] == ("1.2",)
-    assert AGENT_RX_TO_MAST[RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD] == ("2.3", "2.4", "2.5")
-    assert AGENT_RX_TO_MAST[RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP] == ("3.1", "3.2", "3.3")
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.STEP_REPETITION_LOOP.value] == ("1.3", "1.5")
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.INVALID_TOOL_INVOCATION.value] == ("1.1",)
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.GUARDRAIL_TRIGGERED.value] == ("1.2",)
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD.value] == (
+        "2.3",
+        "2.4",
+        "2.5",
+    )
+    assert RULE_PRIORITY_TABLE[RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP.value] == (
+        "3.1",
+        "3.2",
+        "3.3",
+    )
     primary, secondary = resolve_mast_codes(RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC)
-    assert primary == "EXT_DISOBEY_TASK_OR_ROLE_SPEC" and secondary == ["EXT_BUDGET_EXHAUSTED"]
+    assert primary == "1.1" and secondary == ["1.2"]
     combined_primary, combined_secondary = mast_codes_for_categories(
         [RootCauseCategory.GUARDRAIL_TRIGGERED, RootCauseCategory.INVALID_TOOL_INVOCATION]
     )

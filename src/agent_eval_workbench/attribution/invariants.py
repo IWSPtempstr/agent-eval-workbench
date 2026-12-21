@@ -107,11 +107,20 @@ class GuardCheckedConstraintEngine:
             step["delayed"] = [o for cid, o in step["out_by_id"].items() if cid not in call_ids]
             steps.append(step)
         steps.sort(key=lambda item: item["step_index"])
+        all_outputs: dict[str, tuple[dict[str, Any], int]] = {}
+        for step in steps:
+            for cid, out in step["out_by_id"].items():
+                all_outputs.setdefault(cid, (out, step["step_index"]))
         all_events: list[dict[str, Any]] = []
         for step in steps:
             for call in step["calls"]:
-                out = step["out_by_id"].get(call.get("call_id"))
+                cid = call.get("call_id")
+                out = step["out_by_id"].get(cid)
+                out_step = step["step_index"] if out is not None else None
+                if out is None and cid in all_outputs:
+                    out, out_step = all_outputs[cid]
                 event = _event(step, call, out, len(all_events))
+                event["output_step_index"] = out_step
                 all_events.append(event)
                 step["events"].append(event)
 
@@ -256,7 +265,10 @@ class GuardCheckedConstraintEngine:
                     emit(guard, step, True, "trajectory_status:guardrail_halted")
 
             for event in events:
-                if event["output_value"] is not None:
+                if (
+                    event.get("output_step_index") == step["step_index"]
+                    and event["output_value"] is not None
+                ):
                     _collect_entities(event["output_value"], observed_entities)
             for out in step["delayed"]:
                 if out.get("output") is not None:
@@ -265,7 +277,10 @@ class GuardCheckedConstraintEngine:
                 _collect_entities(step.get("content") or "", observed_entities)
             id_tools = {str(x) for x in (policy.get("identity_tools") or _DEFAULT_IDENTITY_TOOLS)}
             if any(
-                e["ok"] and e["tool_name"] in id_tools and _identity_ok(e["output_value"])
+                e.get("output_step_index") == step["step_index"]
+                and e["ok"]
+                and e["tool_name"] in id_tools
+                and _identity_ok(e["output_value"])
                 for e in events
             ):
                 verified_identity = True
@@ -310,7 +325,11 @@ class GuardCheckedConstraintEngine:
                     continue
                 if not candidate["ok"] or (cid, candidate["occ"]) in violation_occs:
                     continue
-                records[index] = record[:10] + (candidate["step_index"],) + record[11:]
+                rec_step = max(
+                    candidate["step_index"],
+                    candidate.get("output_step_index") or candidate["step_index"],
+                )
+                records[index] = record[:10] + (rec_step,) + record[11:]
                 break
 
         entries: list[ValidationLogEntry] = []

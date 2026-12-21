@@ -34,18 +34,34 @@ class RootCauseCategory(StrEnum):
     SIMULATOR_OR_SYSTEM_FAILURE = "simulator_or_system_failure"
 
 
-# AgentRx has nine agent-side categories; Guardrails Triggered is the eighth (no simulator layer).
-AGENT_RX_CATEGORIES: tuple[RootCauseCategory, ...] = (
-    RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC,
-    RootCauseCategory.STEP_REPETITION_LOOP,
-    RootCauseCategory.CONTEXT_OR_HISTORY_LOSS,
-    RootCauseCategory.UNDERSPECIFIED_NO_CLARIFICATION,
-    RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD,
-    RootCauseCategory.REASONING_ACTION_MISMATCH,
-    RootCauseCategory.INVALID_TOOL_INVOCATION,
-    RootCauseCategory.GUARDRAIL_TRIGGERED,
-    RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP,
-)
+class AgentRxCategory(StrEnum):
+    """Official nine microsoft/AgentRx failure taxonomy categories."""
+
+    INSTRUCTION_PLAN_ADHERENCE = "1. Instruction / Plan Adherence"
+    INVENTION_OF_INFORMATION = "2. Invention of Information"
+    INVALID_INVOCATION = "3. Invalid Invocation"
+    MISINTERPRETATION_OF_OUTPUT = "4. Misinterpretation of Output"
+    INTENT_PLAN_MISALIGNMENT = "5. Intent-Plan Misalignment"
+    UNDER_SPECIFIED_INTENT = "6. Under-specified Intent"
+    INTENT_NOT_SUPPORTED = "7. Intent Not Supported"
+    GUARDRAILS_TRIGGERED = "8. Guardrails Triggered"
+    SYSTEM_FAILURE = "9. System Failure"
+
+
+AGENT_RX_CATEGORIES: tuple[AgentRxCategory, ...] = tuple(AgentRxCategory)
+
+CATEGORY_TO_AGENT_RX: dict[RootCauseCategory, AgentRxCategory] = {
+    RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC: AgentRxCategory.INSTRUCTION_PLAN_ADHERENCE,
+    RootCauseCategory.STEP_REPETITION_LOOP: AgentRxCategory.INTENT_PLAN_MISALIGNMENT,
+    RootCauseCategory.CONTEXT_OR_HISTORY_LOSS: AgentRxCategory.INVENTION_OF_INFORMATION,
+    RootCauseCategory.UNDERSPECIFIED_NO_CLARIFICATION: AgentRxCategory.UNDER_SPECIFIED_INTENT,
+    RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD: AgentRxCategory.MISINTERPRETATION_OF_OUTPUT,
+    RootCauseCategory.REASONING_ACTION_MISMATCH: AgentRxCategory.INTENT_PLAN_MISALIGNMENT,
+    RootCauseCategory.INVALID_TOOL_INVOCATION: AgentRxCategory.INVALID_INVOCATION,
+    RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP: AgentRxCategory.INSTRUCTION_PLAN_ADHERENCE,
+    RootCauseCategory.GUARDRAIL_TRIGGERED: AgentRxCategory.GUARDRAILS_TRIGGERED,
+    RootCauseCategory.SIMULATOR_OR_SYSTEM_FAILURE: AgentRxCategory.SYSTEM_FAILURE,
+}
 
 MAST_BASE_CODES: tuple[str, ...] = (
     "1.1",
@@ -74,10 +90,7 @@ MAST_FAILURE_MODES: tuple[str, ...] = MAST_BASE_CODES + MAST_EXT_CODES
 
 # Frozen crosswalk: ordered code list per workbench category (index 0 is primary).
 RULE_PRIORITY_TABLE: dict[str, tuple[str, ...]] = {
-    RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC.value: (
-        "EXT_DISOBEY_TASK_OR_ROLE_SPEC",
-        "EXT_BUDGET_EXHAUSTED",
-    ),
+    RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC.value: ("1.1", "1.2"),
     RootCauseCategory.STEP_REPETITION_LOOP.value: ("1.3", "1.5"),
     RootCauseCategory.CONTEXT_OR_HISTORY_LOSS.value: ("1.4", "2.1"),
     RootCauseCategory.UNDERSPECIFIED_NO_CLARIFICATION.value: ("2.2",),
@@ -89,15 +102,21 @@ RULE_PRIORITY_TABLE: dict[str, tuple[str, ...]] = {
     RootCauseCategory.SIMULATOR_OR_SYSTEM_FAILURE.value: ("EXT_SIMULATOR_OR_SYSTEM_FAILURE",),
 }
 
-AGENT_RX_TO_MAST: dict[RootCauseCategory, tuple[str, ...]] = {
-    category: RULE_PRIORITY_TABLE[category.value] for category in AGENT_RX_CATEGORIES
+AGENT_RX_TO_MAST: dict[AgentRxCategory, tuple[str, ...]] = {
+    AgentRxCategory.INSTRUCTION_PLAN_ADHERENCE: ("1.1", "1.2", "3.1", "3.2", "3.3"),
+    AgentRxCategory.INVENTION_OF_INFORMATION: ("1.4", "2.1"),
+    AgentRxCategory.INVALID_INVOCATION: ("1.1",),
+    AgentRxCategory.MISINTERPRETATION_OF_OUTPUT: ("2.3", "2.4", "2.5"),
+    AgentRxCategory.INTENT_PLAN_MISALIGNMENT: ("1.3", "1.5", "2.6"),
+    AgentRxCategory.UNDER_SPECIFIED_INTENT: ("2.2",),
+    AgentRxCategory.INTENT_NOT_SUPPORTED: ("1.1",),
+    AgentRxCategory.GUARDRAILS_TRIGGERED: ("1.2",),
+    AgentRxCategory.SYSTEM_FAILURE: ("EXT_SIMULATOR_OR_SYSTEM_FAILURE",),
 }
 rule_priority_table = RULE_PRIORITY_TABLE
 
-MAST_TO_AGENT_RX: dict[str, tuple[RootCauseCategory, ...]] = {
-    code: tuple(
-        category for category in AGENT_RX_CATEGORIES if code in RULE_PRIORITY_TABLE[category.value]
-    )
+MAST_TO_AGENT_RX: dict[str, tuple[AgentRxCategory, ...]] = {
+    code: tuple(cat for cat in AGENT_RX_CATEGORIES if code in AGENT_RX_TO_MAST[cat])
     for code in MAST_FAILURE_MODES
 }
 
@@ -158,13 +177,12 @@ def _milestone_requires_write(milestone_spec: Any) -> bool:
     return any(bool(_get(node, "requires_mutating_write", False)) for node in nodes)
 
 
-def agent_rx_category_for(category: RootCauseCategory | str | None) -> RootCauseCategory | None:
-    """Return the AgentRx category for a workbench category, or None when outside the nine."""
+def agent_rx_category_for(category: RootCauseCategory | str | None) -> AgentRxCategory | None:
+    """Return the official AgentRx category for a workbench category."""
 
     if category is None:
         return None
-    normalized = normalize_category(category)
-    return normalized if normalized in AGENT_RX_CATEGORIES else None
+    return CATEGORY_TO_AGENT_RX.get(normalize_category(category))
 
 
 def tool_schema_type_matches(value: Any, expected: Any) -> bool:
@@ -330,6 +348,8 @@ def mast_codes_for_categories(
 __all__ = [
     "AGENT_RX_CATEGORIES",
     "AGENT_RX_TO_MAST",
+    "AgentRxCategory",
+    "CATEGORY_TO_AGENT_RX",
     "CONSTRAINT_IDS",
     "CONSTRAINT_SEVERITY",
     "CONSTRAINT_TO_CATEGORY",

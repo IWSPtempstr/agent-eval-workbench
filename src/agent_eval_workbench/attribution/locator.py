@@ -7,7 +7,6 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from agent_eval_workbench.attribution.entities import _normalize_target, _target_args
 from agent_eval_workbench.attribution.invariants import GuardCheckedConstraintEngine
 from agent_eval_workbench.attribution.taxonomy import (
     CONSTRAINT_TO_CATEGORY,
@@ -16,6 +15,7 @@ from agent_eval_workbench.attribution.taxonomy import (
     resolve_mast_codes,
 )
 from agent_eval_workbench.attribution.taxonomy import RootCauseCategory as Category
+from agent_eval_workbench.evaluation.trajectory_match import arguments_match
 from agent_eval_workbench.schemas.results import (
     AttributionResult,
     EvidenceReference,
@@ -89,12 +89,12 @@ def _entry_note(entry: ValidationLogEntry) -> str | None:
 
 def _frontier_specs(
     milestone_evaluation: Any, milestone_spec: Any
-) -> tuple[list[tuple[str, str]], bool]:
+) -> tuple[list[tuple[str, Mapping[str, Any] | None, str]], bool]:
     frontier = list(_get(milestone_evaluation, "unmet_frontier_nodes", []) or [])
     if not frontier or milestone_spec is None:
         return [], False
     frontier_ids = {str(node) for node in frontier}
-    specs: list[tuple[str, str]] = []
+    specs: list[tuple[str, Mapping[str, Any] | None, str]] = []
     has_non_tool_node = False
     for node in _get(milestone_spec, "nodes", []) or []:
         node_id = str(_get(node, "node_id", ""))
@@ -104,23 +104,20 @@ def _frontier_specs(
         if not tool_name:
             has_non_tool_node = True
             continue
-        required = _get(node, "required_args", {}) or {}
-        target = _normalize_target(_target_args(required)) if isinstance(required, Mapping) else ""
-        specs.append((tool_name, target))
+        required = _get(node, "required_args", None)
+        req_map = dict(required) if isinstance(required, Mapping) and required else None
+        mode = str(_get(node, "arg_match_mode", "subset") or "subset")
+        specs.append((tool_name, req_map, mode))
     return specs, has_non_tool_node
 
 
-def _entry_target(entry: ValidationLogEntry, raw_trajectory: Mapping[str, Any]) -> str:
+def _entry_args(entry: ValidationLogEntry, raw_trajectory: Mapping[str, Any]) -> Mapping[str, Any]:
     evidence = entry.evidence
     if isinstance(evidence, Mapping):
-        for key in ("target",):
-            value = evidence.get(key)
-            if isinstance(value, str) and value:
-                return value
         for key in ("arguments", "args", "required_args"):
             value = evidence.get(key)
             if isinstance(value, Mapping):
-                return _normalize_target(_target_args(value))
+                return value
     call_id = _evidence_call_id(entry)
     if call_id:
         for step in raw_trajectory.get("steps") or []:
@@ -128,22 +125,25 @@ def _entry_target(entry: ValidationLogEntry, raw_trajectory: Mapping[str, Any]) 
                 if str(_get(call, "call_id", "")) == call_id:
                     arguments = _get(call, "arguments", {}) or {}
                     if isinstance(arguments, Mapping):
-                        return _normalize_target(_target_args(arguments))
-    return ""
+                        return arguments
+    return {}
 
 
 def _matches_frontier(
-    entry: ValidationLogEntry, raw_trajectory: Mapping[str, Any], specs: list[tuple[str, str]]
+    entry: ValidationLogEntry,
+    raw_trajectory: Mapping[str, Any],
+    specs: list[tuple[str, Mapping[str, Any] | None, str]],
 ) -> bool:
     tool_name = _evidence_tool_name(entry)
     if not tool_name:
         return False
-    for frontier_tool, frontier_target in specs:
+    actual_args = _entry_args(entry, raw_trajectory)
+    for frontier_tool, required_args, mode in specs:
         if tool_name != frontier_tool:
             continue
-        if not frontier_target:
+        if not required_args:
             return True
-        if _entry_target(entry, raw_trajectory) == frontier_target:
+        if actual_args and arguments_match(dict(actual_args), dict(required_args), mode):  # type: ignore[arg-type]
             return True
     return False
 

@@ -321,7 +321,10 @@ class HarnessRuntime:
         span = hashlib.sha256(f"{trace_id}:{index}".encode()).hexdigest()[:16]
         d = {"step_index": index, "span_id": span}
         d.update(fields, checkpoint_ref=ck.checkpoint_ref)
-        record = tr.StepRecord(**d)
+        raw_record = tr.StepRecord(**d)
+        record = tr.StepRecord.model_validate(
+            self.redactor.redact_obj(raw_record.model_dump(mode="json"))
+        )
         steps.append(record)
         self._next_step_index += 1
         self.hooks.emit("on_step_end", {"step_index": index, "step": record})

@@ -21,6 +21,7 @@ from agent_eval_workbench.attribution.locator import Stage2RootCauseLocator
 from agent_eval_workbench.attribution.taxonomy import (
     AGENT_RX_CATEGORIES,
     AGENT_RX_TO_MAST,
+    CATEGORY_TO_AGENT_RX,
     CONSTRAINT_IDS,
     CONSTRAINT_SEVERITY,
     CONSTRAINT_TO_CATEGORY,
@@ -29,6 +30,7 @@ from agent_eval_workbench.attribution.taxonomy import (
     MAST_FAILURE_MODES,
     MAST_TO_AGENT_RX,
     RULE_PRIORITY_TABLE,
+    AgentRxCategory,
     RootCauseCategory,
     ValidationLogEntry,
     agent_rx_category_for,
@@ -41,6 +43,8 @@ from agent_eval_workbench.attribution.taxonomy import (
 __all__ = [
     "AGENT_RX_CATEGORIES",
     "AGENT_RX_TO_MAST",
+    "AgentRxCategory",
+    "CATEGORY_TO_AGENT_RX",
     "CONSTRAINT_IDS",
     "CONSTRAINT_SEVERITY",
     "CONSTRAINT_TO_CATEGORY",
