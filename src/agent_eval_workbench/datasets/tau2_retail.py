@@ -50,6 +50,7 @@ class ToolExecutionResult:
     is_mutating: bool
     injected_fault_type: str | None = None
     fault_event: FaultInjectionEvent | None = None
+    error_context: Any = None
 
 
 def _to_mutable(value: Any) -> Any:
@@ -300,6 +301,7 @@ class Tau2RetailEnv(StatefulSandbox):
                     is_mutating=is_mutating,
                     injected_fault_type=after.fault_type.value,
                     fault_event=after,
+                    error_context=error_context,
                 )
 
         if not succeeded:
@@ -309,6 +311,7 @@ class Tau2RetailEnv(StatefulSandbox):
                 output=output,
                 commit_status=commit_status,
                 is_mutating=is_mutating,
+                error_context=output["error"],
             )
         return ToolExecutionResult(
             tool_name=tool_name,

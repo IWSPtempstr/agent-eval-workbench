@@ -1,4 +1,4 @@
-"""Tau2 dataset models, loader, retail environment, reward, and calibration exports."""
+"""Tau2 dataset models, loader, domain environments, reward, and calibration exports."""
 
 from agent_eval_workbench.datasets.calibration_set import (
     CalibrationDatasetBuilder,
@@ -17,11 +17,13 @@ from agent_eval_workbench.datasets.tau2 import (
     Tau2DatasetLoader,
     Tau2Task,
 )
+from agent_eval_workbench.datasets.tau2_airline import Tau2AirlineEnv
 from agent_eval_workbench.datasets.tau2_retail import (
     MUTATING_TOOLS,
     Tau2RetailEnv,
     ToolExecutionResult,
 )
+from agent_eval_workbench.datasets.tau2_telecom import Tau2TelecomEnv
 from agent_eval_workbench.datasets.who_and_when import (
     SUBSET_LABELS,
     SUBSET_ORDER,
@@ -48,9 +50,11 @@ __all__ = [
     "SUBSET_ORDER",
     "SplitName",
     "SuiteType",
+    "Tau2AirlineEnv",
     "Tau2Dataset",
     "Tau2DatasetLoader",
     "Tau2RetailEnv",
+    "Tau2TelecomEnv",
     "Tau2Task",
     "ToolExecutionResult",
     "WhoAndWhenDataset",

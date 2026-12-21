@@ -8,7 +8,19 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
 
+from agent_eval_workbench.datasets.tau2_airline import (
+    MUTATING_TOOLS as AIRLINE_MUTATING_TOOLS,
+)
+from agent_eval_workbench.datasets.tau2_airline import (
+    Tau2AirlineEnv,
+)
 from agent_eval_workbench.datasets.tau2_retail import MUTATING_TOOLS, Tau2RetailEnv
+from agent_eval_workbench.datasets.tau2_telecom import (
+    MUTATING_TOOLS as TELECOM_MUTATING_TOOLS,
+)
+from agent_eval_workbench.datasets.tau2_telecom import (
+    Tau2TelecomEnv,
+)
 from agent_eval_workbench.sandbox.state_machine import (
     StateDiff,
     StatefulSandbox,
@@ -103,14 +115,37 @@ def _evaluate_text_criteria(
     }
 
 
-def _call_signature(call: Any) -> tuple[str, str] | None:
+_ENV_BY_DOMAIN = {
+    "retail": Tau2RetailEnv,
+    "airline": Tau2AirlineEnv,
+    "telecom": Tau2TelecomEnv,
+}
+_MUTATING_TOOLS_BY_DOMAIN = {
+    "retail": MUTATING_TOOLS,
+    "airline": AIRLINE_MUTATING_TOOLS,
+    "telecom": TELECOM_MUTATING_TOOLS,
+}
+
+
+def _env_class_for_domain(domain: str) -> type[Any]:
+    return _ENV_BY_DOMAIN.get(domain, Tau2RetailEnv)
+
+
+def _mutating_tools_for_domain(domain: str) -> frozenset[str]:
+    return _MUTATING_TOOLS_BY_DOMAIN.get(domain, MUTATING_TOOLS)
+
+
+def _call_signature(
+    call: Any, mutating_tools: frozenset[str] | None = None
+) -> tuple[str, str] | None:
+    active_mutating = MUTATING_TOOLS if mutating_tools is None else mutating_tools
     if isinstance(call, Mapping):
         name = call.get("tool_name", call.get("name"))
         arguments = call.get("arguments", {})
     else:
         name = getattr(call, "tool_name", getattr(call, "name", None))
         arguments = getattr(call, "arguments", {})
-    if not isinstance(name, str) or name not in MUTATING_TOOLS:
+    if not isinstance(name, str) or name not in active_mutating:
         return None
     if arguments is None:
         arguments = {}
@@ -118,10 +153,11 @@ def _call_signature(call: Any) -> tuple[str, str] | None:
 
 
 def _evaluate_action_basis(task: Tau2Task, tool_calls: Sequence[Any] | None) -> dict[str, Any]:
+    mutating_tools = _mutating_tools_for_domain(task.domain)
     reference = {
         (action.tool_name, canonical_json(dict(action.arguments)))
         for action in task.reference_actions
-        if action.tool_name in MUTATING_TOOLS
+        if action.tool_name in mutating_tools
     }
     if tool_calls is None:
         return {
@@ -129,7 +165,11 @@ def _evaluate_action_basis(task: Tau2Task, tool_calls: Sequence[Any] | None) -> 
             "reason": "tool_calls are required to evaluate ACTION basis",
             "missing_actions": sorted(reference),
         }
-    actual = {signature for call in tool_calls if (signature := _call_signature(call)) is not None}
+    actual = {
+        signature
+        for call in tool_calls
+        if (signature := _call_signature(call, mutating_tools)) is not None
+    }
     missing = sorted(reference - actual)
     unexpected = sorted(actual - reference)
     return {
@@ -161,7 +201,7 @@ def _ungradable_reason(components: Mapping[str, Mapping[str, Any]]) -> str:
 
 
 def _resolve_actual_state(
-    env: Tau2RetailEnv | None, actual_state: Mapping[str, Any] | None
+    env: Any | None, actual_state: Mapping[str, Any] | None
 ) -> Mapping[str, Any] | None:
     if env is not None:
         return env.get_state()
@@ -175,7 +215,7 @@ class BenchmarkRewardPolicy:
         self,
         task: Tau2Task,
         *,
-        env: Tau2RetailEnv | None = None,
+        env: Any | None = None,
         actual_state: Mapping[str, Any] | None = None,
         initial_state: Mapping[str, Any] | None = None,
         agent_output: str | None = None,
@@ -230,7 +270,7 @@ class BenchmarkRewardPolicy:
     def _evaluate_db(
         task: Tau2Task,
         *,
-        env: Tau2RetailEnv | None,
+        env: Any | None,
         actual_state: Mapping[str, Any] | None,
         base_initial: Mapping[str, Any],
     ) -> tuple[dict[str, Any], str, str, StateDiff]:
@@ -243,7 +283,7 @@ class BenchmarkRewardPolicy:
         else:
             raise ValueError("DB reward evaluation requires either env or actual_state")
 
-        expected_env = Tau2RetailEnv(base_initial)
+        expected_env = _env_class_for_domain(task.domain)(base_initial)
         for action in task.reference_actions:
             expected_env.apply_reference_action(action.tool_name, action.arguments)
         expected = expected_env.get_state()
