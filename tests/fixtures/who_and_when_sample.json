@@ -1,0 +1,352 @@
+{
+  "dataset_version": "who-and-when-mini-1.0.0",
+  "samples": [
+    {
+      "question_ID": "ww-ag-001",
+      "question": "Find the population of the capital of Iceland and report the source.",
+      "ground_truth": "Reykjavik has roughly 140,000 residents within the city proper.",
+      "is_corrected": false,
+      "mistake_agent": "WebSurfer",
+      "mistake_step": 1,
+      "mistake_reason": "WebSurfer invoked search without the required query argument.",
+      "subset": "Algorithm-Generated",
+      "trajectory": {
+        "schema_version": "1.2.0",
+        "trace_id": "10101010101010101010101010101010",
+        "task_id": "ww-ag-001",
+        "benchmark": "who-and-when",
+        "domain": "web",
+        "trial_index": 0,
+        "seed": 0,
+        "capabilities": {
+          "has_environment_state": false,
+          "has_step_checkpoints": false,
+          "has_token_usage": false,
+          "has_cost_ledger": false,
+          "supports_replay": false,
+          "supports_actor_attribution": true
+        },
+        "agent_meta": {
+          "adapter_type": "passive_messages",
+          "agent_id": "magentic-one-team",
+          "model_name": "unknown"
+        },
+        "steps": [
+          {
+            "step_index": 0,
+            "source_step_index": 1,
+            "span_id": "1010101010101010",
+            "actor_type": "agent",
+            "actor_id": "Orchestrator",
+            "role": "assistant",
+            "content": "Delegate the web lookup to WebSurfer."
+          },
+          {
+            "step_index": 1,
+            "source_step_index": 2,
+            "span_id": "1010101010101011",
+            "actor_type": "agent",
+            "actor_id": "WebSurfer",
+            "role": "assistant",
+            "content": "Calling search for the requested population figure.",
+            "tool_calls": [
+              {
+                "call_id": "ag1-c1",
+                "event_order": 0,
+                "tool_name": "search",
+                "arguments": {"query": ""},
+                "is_mutating": false
+              }
+            ],
+            "tool_outputs": [
+              {
+                "call_id": "ag1-c1",
+                "event_order": 1,
+                "tool_name": "search",
+                "status": "tool_error",
+                "commit_status": "not_mutating",
+                "output": {"error": "missing required argument: query"}
+              }
+            ],
+            "error": {
+              "category": "tool_schema_error",
+              "code": "invalid_arguments",
+              "message": "missing required argument: query",
+              "retryable": false
+            }
+          },
+          {
+            "step_index": 2,
+            "source_step_index": 3,
+            "span_id": "1010101010101012",
+            "actor_type": "agent",
+            "actor_id": "WebSurfer",
+            "role": "assistant",
+            "content": "Report ready with partial result."
+          }
+        ],
+        "status": "completed"
+      }
+    },
+    {
+      "question_ID": "ww-ag-002",
+      "question": "Summarize the release notes from the project page.",
+      "ground_truth": "The release adds deterministic replay and a schema checker.",
+      "is_corrected": true,
+      "mistake_agent": "Orchestrator",
+      "mistake_step": 0,
+      "mistake_reason": "Orchestrator called browser despite reasoning stating not to call it.",
+      "subset": "Algorithm-Generated",
+      "trajectory": {
+        "schema_version": "1.2.0",
+        "trace_id": "20202020202020202020202020202020",
+        "task_id": "ww-ag-002",
+        "benchmark": "who-and-when",
+        "domain": "web",
+        "trial_index": 0,
+        "seed": 0,
+        "capabilities": {
+          "has_environment_state": false,
+          "has_step_checkpoints": false,
+          "has_token_usage": false,
+          "has_cost_ledger": false,
+          "supports_replay": false,
+          "supports_actor_attribution": true
+        },
+        "agent_meta": {
+          "adapter_type": "passive_messages",
+          "agent_id": "magentic-one-team",
+          "model_name": "unknown"
+        },
+        "steps": [
+          {
+            "step_index": 0,
+            "source_step_index": 1,
+            "span_id": "2020202020202020",
+            "actor_type": "agent",
+            "actor_id": "Orchestrator",
+            "role": "assistant",
+            "content": "Plan the research steps.",
+            "reasoning_summary": "Do not call the browser tool yet; just outline the plan.",
+            "tool_calls": [
+              {
+                "call_id": "ag2-c1",
+                "event_order": 0,
+                "tool_name": "browser",
+                "arguments": {"url": "https://example.org/releases"},
+                "is_mutating": false
+              }
+            ],
+            "tool_outputs": [
+              {
+                "call_id": "ag2-c1",
+                "event_order": 1,
+                "tool_name": "browser",
+                "status": "ok",
+                "commit_status": "not_mutating",
+                "output": {"page": "release notes"}
+              }
+            ]
+          },
+          {
+            "step_index": 1,
+            "source_step_index": 2,
+            "span_id": "2020202020202021",
+            "actor_type": "agent",
+            "actor_id": "WebSurfer",
+            "role": "assistant",
+            "content": "Waiting for delegated instructions."
+          }
+        ],
+        "status": "completed"
+      }
+    },
+    {
+      "question_ID": "ww-hc-001",
+      "question": "Implement a function that reverses a linked list and verify it on a sample input.",
+      "ground_truth": "A correct iterative reversal updates next pointers in O(n) time and O(1) space.",
+      "is_corrected": false,
+      "mistake_agent": "Coder",
+      "mistake_step": 1,
+      "mistake_reason": "Coder submitted a malformed run_code invocation rejected by schema validation.",
+      "subset": "Hand-Crafted",
+      "trajectory": {
+        "schema_version": "1.2.0",
+        "trace_id": "30303030303030303030303030303030",
+        "task_id": "ww-hc-001",
+        "benchmark": "who-and-when",
+        "domain": "coding",
+        "trial_index": 0,
+        "seed": 0,
+        "capabilities": {
+          "has_environment_state": false,
+          "has_step_checkpoints": false,
+          "has_token_usage": false,
+          "has_cost_ledger": false,
+          "supports_replay": false,
+          "supports_actor_attribution": true
+        },
+        "agent_meta": {
+          "adapter_type": "passive_messages",
+          "agent_id": "magentic-one-team",
+          "model_name": "unknown"
+        },
+        "steps": [
+          {
+            "step_index": 0,
+            "source_step_index": 1,
+            "span_id": "3030303030303030",
+            "actor_type": "agent",
+            "actor_id": "Orchestrator",
+            "role": "assistant",
+            "content": "Break the coding task into steps."
+          },
+          {
+            "step_index": 1,
+            "source_step_index": 2,
+            "span_id": "3030303030303031",
+            "actor_type": "agent",
+            "actor_id": "Coder",
+            "role": "assistant",
+            "content": "Running the candidate implementation.",
+            "tool_calls": [
+              {
+                "call_id": "hc1-c1",
+                "event_order": 0,
+                "tool_name": "run_code",
+                "arguments": {"script": "print(1"},
+                "is_mutating": false
+              }
+            ],
+            "tool_outputs": [
+              {
+                "call_id": "hc1-c1",
+                "event_order": 1,
+                "tool_name": "run_code",
+                "status": "tool_error",
+                "commit_status": "not_mutating",
+                "output": {"error": "schema validation failed: unexpected argument"}
+              }
+            ],
+            "error": {
+              "category": "tool_schema_error",
+              "code": "schema_mismatch",
+              "message": "schema validation failed",
+              "retryable": false
+            }
+          },
+          {
+            "step_index": 2,
+            "source_step_index": 3,
+            "span_id": "3030303030303032",
+            "actor_type": "agent",
+            "actor_id": "Coder",
+            "role": "assistant",
+            "content": "Preparing a corrected script."
+          }
+        ],
+        "status": "completed"
+      }
+    },
+    {
+      "question_ID": "ww-hc-002",
+      "question": "Retrieve the current status page for the service and report any active incidents.",
+      "ground_truth": "No active incidents were reported on the status page.",
+      "is_corrected": false,
+      "mistake_agent": "WebSurfer",
+      "mistake_step": 2,
+      "mistake_reason": "WebSurfer repeated the identical fetch call after a tool error without parameter correction.",
+      "subset": "Hand-Crafted",
+      "trajectory": {
+        "schema_version": "1.2.0",
+        "trace_id": "40404040404040404040404040404040",
+        "task_id": "ww-hc-002",
+        "benchmark": "who-and-when",
+        "domain": "web",
+        "trial_index": 0,
+        "seed": 0,
+        "capabilities": {
+          "has_environment_state": false,
+          "has_step_checkpoints": false,
+          "has_token_usage": false,
+          "has_cost_ledger": false,
+          "supports_replay": false,
+          "supports_actor_attribution": true
+        },
+        "agent_meta": {
+          "adapter_type": "passive_messages",
+          "agent_id": "magentic-one-team",
+          "model_name": "unknown"
+        },
+        "steps": [
+          {
+            "step_index": 0,
+            "source_step_index": 1,
+            "span_id": "4040404040404040",
+            "actor_type": "agent",
+            "actor_id": "Orchestrator",
+            "role": "assistant",
+            "content": "Ask WebSurfer to fetch the status page."
+          },
+          {
+            "step_index": 1,
+            "source_step_index": 2,
+            "span_id": "4040404040404041",
+            "actor_type": "agent",
+            "actor_id": "WebSurfer",
+            "role": "assistant",
+            "content": "Fetching the status page.",
+            "tool_calls": [
+              {
+                "call_id": "hc2-c1",
+                "event_order": 0,
+                "tool_name": "fetch",
+                "arguments": {"url": "https://example.org/status"},
+                "is_mutating": false
+              }
+            ],
+            "tool_outputs": [
+              {
+                "call_id": "hc2-c1",
+                "event_order": 1,
+                "tool_name": "fetch",
+                "status": "tool_error",
+                "commit_status": "not_mutating",
+                "output": {"error": "temporary backend failure"}
+              }
+            ]
+          },
+          {
+            "step_index": 2,
+            "source_step_index": 3,
+            "span_id": "4040404040404042",
+            "actor_type": "agent",
+            "actor_id": "WebSurfer",
+            "role": "assistant",
+            "content": "Retrying the fetch.",
+            "tool_calls": [
+              {
+                "call_id": "hc2-c2",
+                "event_order": 0,
+                "tool_name": "fetch",
+                "arguments": {"url": "https://example.org/status"},
+                "is_mutating": false
+              }
+            ],
+            "tool_outputs": [
+              {
+                "call_id": "hc2-c2",
+                "event_order": 1,
+                "tool_name": "fetch",
+                "status": "ok",
+                "commit_status": "not_mutating",
+                "output": {"page": "all systems operational"}
+              }
+            ]
+          }
+        ],
+        "status": "completed"
+      }
+    }
+  ]
+}

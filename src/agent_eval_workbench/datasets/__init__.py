@@ -22,6 +22,17 @@ from agent_eval_workbench.datasets.tau2_retail import (
     Tau2RetailEnv,
     ToolExecutionResult,
 )
+from agent_eval_workbench.datasets.who_and_when import (
+    SUBSET_LABELS,
+    SUBSET_ORDER,
+    WhoAndWhenDataset,
+    WhoAndWhenGroundTruth,
+    WhoAndWhenLoader,
+    WhoAndWhenSample,
+    WhoAndWhenSubset,
+    assert_no_ground_truth_leak,
+    normalize_subset,
+)
 
 __all__ = [
     "BenchmarkRewardEvaluation",
@@ -33,6 +44,8 @@ __all__ = [
     "MUTATING_TOOLS",
     "ReferenceAction",
     "RewardBasis",
+    "SUBSET_LABELS",
+    "SUBSET_ORDER",
     "SplitName",
     "SuiteType",
     "Tau2Dataset",
@@ -40,4 +53,11 @@ __all__ = [
     "Tau2RetailEnv",
     "Tau2Task",
     "ToolExecutionResult",
+    "WhoAndWhenDataset",
+    "WhoAndWhenGroundTruth",
+    "WhoAndWhenLoader",
+    "WhoAndWhenSample",
+    "WhoAndWhenSubset",
+    "assert_no_ground_truth_leak",
+    "normalize_subset",
 ]

@@ -180,11 +180,12 @@
 
 ### T-013 — 实现 Guard-Checked 失败归因、`AgentRx`/`MAST` 映射与 `Who&When` 双子集自评
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-004`, `T-010`
-- 涉及文件：`src/agent_eval_workbench/datasets/who_and_when.py`, `src/agent_eval_workbench/attribution/{taxonomy,invariants,locator,benchmark}.py`, `tests/fixtures/who_and_when_sample.json`, `tests/test_attribution.py`
+- 涉及文件：`src/agent_eval_workbench/datasets/{__init__,who_and_when}.py`, `src/agent_eval_workbench/attribution/{__init__,taxonomy,invariants,locator,benchmark}.py`, `tests/fixtures/who_and_when_sample.json`, `tests/test_attribution.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_attribution.py -q`
 - 预期证据：自愈过滤、实质性过滤、`inconclusive` 兜底、一对多主标签优先级、`Who&When` 真值防泄露断言及双子集指标全部通过。
+- 实际证据：`ruff check .`（`All checks passed!`）、`ruff format --check .`（`94 files already formatted`）、`pytest -q`（**`378 passed in 2.27s`**）；全部源文件 ≤400L、测试文件 444L ≤450L（随 Phase 2B 整体提交 Codex 独立审核）。
 
 ### T-014 — 实现成对 `counterfactual_replay`（Control vs Treatment）与重复次数统计
 
