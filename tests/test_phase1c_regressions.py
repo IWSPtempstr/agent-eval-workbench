@@ -44,8 +44,6 @@ def test_p1_01_memory_manager_gates_direct_procedural_writes() -> None:
     for task_id, split in (("eval-1", "eval"), ("eval-1", "train"), ("train-1", "eval")):
         with pytest.raises(h.MemoryContaminationError):
             continual.procedural_memory.record(task_id=task_id, split=split, content="bad")
-        with pytest.raises(h.MemoryContaminationError):
-            preloaded.record(task_id=task_id, split=split, content="bad")
     assert continual.procedural_memory.list_entries() == []
     assert preloaded.list_entries() == []
 
@@ -221,3 +219,47 @@ def test_p2_03_replay_merge_preserves_other_bundle_trajectories() -> None:
     assert len(other) == 1 and other[0].steps[0].content == "answer-b"
     trace_ids = {t.trace_id for t in engine.last_bundle.trajectories}
     assert resumed.replay_trace_id in trace_ids and len(engine.last_bundle.trajectories) == 3
+
+
+def test_p101_shared_procedural_memory_cannot_bypass_clean_room() -> None:
+    shared = h.ProceduralMemory()
+    clean = h.MemoryManager(
+        h.MemoryPolicySpec(isolation_mode="clean_room", enable_l3_procedural=False),
+        procedural_memory=shared,
+    )
+    continual = h.MemoryManager(
+        h.MemoryPolicySpec(isolation_mode="continual_ablation", enable_l3_procedural=True),
+        train_task_ids=("train-1",),
+        eval_task_ids=("eval-1",),
+        procedural_memory=shared,
+    )
+    with pytest.raises(h.MemoryContaminationError):
+        clean.procedural_memory.record(task_id="train-1", split="train", content="bypass")
+    entry = continual.procedural_memory.record(task_id="train-1", split="train", content="ok")
+    assert entry.task_id == "train-1"
+    with pytest.raises(h.MemoryContaminationError):
+        clean.procedural_memory.record(task_id="train-1", split="train", content="still blocked")
+
+
+def test_p106_restored_budget_guard_never_collides_reservation_ids() -> None:
+    guard = h.ConcurrentBudgetGuard(1.0)
+    r1 = asyncio.run(guard.reserve(0.3))
+    r2 = asyncio.run(guard.reserve(0.2))
+    snap = guard.snapshot_state()
+
+    restored = h.ConcurrentBudgetGuard(1.0)
+    restored.restore_state(snap)
+    r3 = asyncio.run(restored.reserve(0.1))
+    assert r3 not in {r1, r2}
+    snap_after = restored.snapshot_state()
+    assert len(snap_after["reservations"]) == 3
+    assert snap_after["reserved_usd"] == pytest.approx(sum(snap_after["reservations"].values()))
+    assert snap_after["reserved_usd"] == pytest.approx(0.6)
+
+
+def test_p201a_budget_settle_rejects_overshoot_above_max() -> None:
+    guard = h.ConcurrentBudgetGuard(1.0)
+    rid = asyncio.run(guard.reserve(1.0))
+    with pytest.raises(h.BudgetExceededError):
+        asyncio.run(guard.settle(rid, 1.0 + 5e-13))
+    assert guard.spent_usd == 0.0 and guard.reserved_usd == 1.0

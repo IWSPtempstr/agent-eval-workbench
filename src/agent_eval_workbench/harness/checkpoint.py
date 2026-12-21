@@ -211,10 +211,11 @@ class ConcurrentBudgetGuard:
             if self._spent + self._reserved + estimate > self._max:
                 raise BudgetExceededError("reservation exceeds remaining budget")
             self._counter += 1
-            reservation_id = f"res-{self._counter:06d}"
-            self._reservations[reservation_id] = estimate
+            while (rid := f"res-{self._counter:06d}") in self._reservations:
+                self._counter += 1
+            self._reservations[rid] = estimate
             self._reserved += estimate
-        return reservation_id
+        return rid
 
     async def settle(self, reservation_id: str, actual_usd: float) -> None:
         actual = _num(actual_usd, "actual_usd")
@@ -222,7 +223,7 @@ class ConcurrentBudgetGuard:
             if reservation_id not in self._reservations:
                 raise KeyError(f"unknown reservation_id: {reservation_id}")
             outstanding = self._reserved - self._reservations[reservation_id]
-            if self._spent + outstanding + actual > self._max + 1e-12:
+            if self._spent + outstanding + actual > self._max:
                 raise BudgetExceededError("settled spend would exceed max_agent_cost_usd")
             self._reservations.pop(reservation_id)
             self._reserved = sum(self._reservations.values())
@@ -244,6 +245,7 @@ class ConcurrentBudgetGuard:
                 "reserved_usd": self._reserved,
                 "max_budget_usd": self._max,
                 "reservations": dict(self._reservations),
+                "counter": self._counter,
             }
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
@@ -262,9 +264,12 @@ class ConcurrentBudgetGuard:
         reservations = {str(k): _num(v, "reservation") for k, v in raw.items()}
         if not math.isclose(sum(reservations.values()), reserved, rel_tol=0, abs_tol=1e-9):
             raise ValueError("budget state reservations do not match reserved_usd")
+        raw_cnt = state.get("counter", 0)
+        if isinstance(raw_cnt, bool) or not isinstance(raw_cnt, int) or raw_cnt < 0:
+            raise ValueError("invalid budget state counter")
         with self._lock:
-            self._spent, self._reserved = spent, reserved
-            self._reservations = reservations
+            self._spent, self._reserved, self._reservations = spent, reserved, reservations
+            self._counter = raw_cnt
 
 
 class CircuitBreaker:

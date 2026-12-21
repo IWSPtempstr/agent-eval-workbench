@@ -163,8 +163,6 @@ def _entry_body(entry: ProceduralEntry) -> str:
 
 
 class ProceduralMemory:
-    _write_guard: Any = staticmethod(lambda **_: None)
-
     def __init__(self, redactor: SecretRedactor | None = None) -> None:
         self._redactor = redactor if redactor is not None else SecretRedactor()
         self._entries: dict[str, ProceduralEntry] = {}
@@ -178,7 +176,6 @@ class ProceduralMemory:
         )
 
     def record(self, *, task_id, split, content, entry_id=None, tags=()):
-        self._write_guard(task_id=task_id, split=split)
         if not isinstance(task_id, str) or not task_id.strip():
             raise ValueError("task_id must be a non-empty string")
         if entry_id is not None and (not isinstance(entry_id, str) or not entry_id.strip()):
@@ -263,6 +260,26 @@ def _normalize_task_ids(values, name) -> tuple[str, ...]:
     return tuple(sorted(set(items)))
 
 
+class _GuardedProceduralMemory:
+    def __init__(self, store: ProceduralMemory, guard: Any) -> None:
+        self._store, self._guard = store, guard
+
+    def record(self, *, task_id, split, content, entry_id=None, tags=()):
+        self._guard(task_id=task_id, split=split)
+        return self._store.record(
+            task_id=task_id, split=split, content=content, entry_id=entry_id, tags=tags
+        )
+
+    def list_entries(self, *, split=None, task_id=None) -> list[ProceduralEntry]:
+        return self._store.list_entries(split=split, task_id=task_id)
+
+    def snapshot_state(self) -> dict[str, Any]:
+        return self._store.snapshot_state()
+
+    def restore_state(self, snapshot: Mapping[str, Any]) -> None:
+        self._store.restore_state(snapshot)
+
+
 class MemoryManager:
     """Policy-driven coordination of L1/L2/L3 memory with contamination guards."""
 
@@ -278,9 +295,8 @@ class MemoryManager:
         self.semantic_store = kwargs.pop("semantic_store", None) or SemanticPolicyStore(
             (), kb_version="empty"
         )
-        pm = kwargs.pop("procedural_memory", None)
-        self.procedural_memory = pm or ProceduralMemory(self._redactor)
-        self.procedural_memory._write_guard = self._guard_procedural_write
+        pm = kwargs.pop("procedural_memory", None) or ProceduralMemory(self._redactor)
+        self.procedural_memory = _GuardedProceduralMemory(pm, self._guard_procedural_write)
         if kwargs:
             raise TypeError(f"unexpected MemoryManager arguments: {sorted(kwargs)}")
         if self.policy.isolation_mode == "clean_room" and self.procedural_memory.list_entries():
