@@ -9,7 +9,8 @@ context:
   protected_entity_patterns:
     - '#[A-Z]\d{4,}\b'
     - '\b(?:user|account|customer)[ _-]?id\s*[:=]\s*[A-Za-z0-9_.-]{2,}'
-    - '\b(?:user|usr|account|customer)[ _-]?\d{3,}\b'
+    - '\border(?:[ _-]?id)?\s*[:=#]\s*[A-Za-z0-9_-]{2,}\b'
+    - '\b(?:user|usr|account|customer|order)[ _-]?\d{3,}\b'
     - '\b(?:reservation|booking|confirmation)[ _-]?(?:id|code|number|no)\s*[:=#]?\s*[A-Za-z0-9_-]{3,}\b'
 memory:
   isolation_mode: clean_room

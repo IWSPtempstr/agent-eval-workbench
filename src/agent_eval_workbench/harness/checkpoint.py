@@ -208,7 +208,7 @@ class ConcurrentBudgetGuard:
     async def reserve(self, estimated_usd: float) -> str:
         estimate = _num(estimated_usd, "estimated_usd")
         with self._lock:
-            if self._spent + self._reserved + estimate > self._max + 1e-12:
+            if self._spent + self._reserved + estimate > self._max:
                 raise BudgetExceededError("reservation exceeds remaining budget")
             self._counter += 1
             reservation_id = f"res-{self._counter:06d}"
@@ -237,12 +237,13 @@ class ConcurrentBudgetGuard:
             self._reserved = sum(self._reservations.values())
         return None
 
-    def snapshot_state(self) -> dict[str, float]:
+    def snapshot_state(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "spent_usd": self._spent,
                 "reserved_usd": self._reserved,
                 "max_budget_usd": self._max,
+                "reservations": dict(self._reservations),
             }
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
@@ -255,9 +256,15 @@ class ConcurrentBudgetGuard:
             raise ValueError("budget state max_budget_usd does not match guard")
         if spent + reserved > maximum + 1e-9:
             raise ValueError("budget state is internally inconsistent")
+        raw = state.get("reservations")
+        if not isinstance(raw, Mapping):
+            raise ValueError("invalid budget state reservations")
+        reservations = {str(k): _num(v, "reservation") for k, v in raw.items()}
+        if not math.isclose(sum(reservations.values()), reserved, rel_tol=0, abs_tol=1e-9):
+            raise ValueError("budget state reservations do not match reserved_usd")
         with self._lock:
             self._spent, self._reserved = spent, reserved
-            self._reservations = {"__restored__": reserved} if reserved > 0 else {}
+            self._reservations = reservations
 
 
 class CircuitBreaker:

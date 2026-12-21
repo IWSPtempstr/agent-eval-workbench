@@ -116,9 +116,8 @@ class HarnessRuntime:
         r = self.redactor
         self.memory_manager = c.get("memory_manager") or MemoryManager(self.spec.memory, redactor=r)
         self.idempotency_ledger = c.get("idempotency_ledger") or IdempotencyLedger(redactor=r)
-        self.fault_injector = c.get("fault_injector") or DeterministicFaultInjector(
-            seed=f"seed:{self.seed}"
-        )
+        fi = c.get("fault_injector")
+        self.fault_injector = fi or DeterministicFaultInjector(seed=f"seed:{self.seed}")
         pipeline = c.get("tool_pipeline")
         if pipeline is None:
             registry = ToolRegistry()
@@ -187,12 +186,11 @@ class HarnessRuntime:
             checkpoint = StepCheckpoint.model_validate(dict(checkpoint))
         if not isinstance(checkpoint, StepCheckpoint):
             raise TypeError("checkpoint must be a StepCheckpoint or mapping")
-        for comp, attr in (
-            (self.context_manager, "context_state"),
-            (self.memory_manager, "memory_state"),
-            (self.artifact_store, "artifact_state"),
-            (self.idempotency_ledger, "idempotency_state"),
-        ):
+        if checkpoint.harness_spec_sha256 != self.spec.spec_sha256:
+            raise ValueError("checkpoint harness spec sha256 does not match runtime spec")
+        comps = {"context_state": self.context_manager, "memory_state": self.memory_manager}
+        comps.update(artifact_state=self.artifact_store, idempotency_state=self.idempotency_ledger)
+        for attr, comp in comps.items():
             comp.restore_state(getattr(checkpoint, attr))
         self.sandbox.set_state(json.loads(canonical_json(checkpoint.db_state)))
         if self.fault_injector:
@@ -255,11 +253,9 @@ class HarnessRuntime:
         return record
 
     async def run(self, model_responder=None, responder=None, **opts):
-        for key in ("trace_id", "task_id", "domain", "trial_index", "seed"):
+        for key in ("trace_id", "task_id", "domain", "trial_index", "seed", "benchmark"):
             if opts.get(key) is not None:
                 setattr(self, key, opts[key])
-        if opts.get("benchmark") is not None:
-            self.benchmark = opts["benchmark"]
         cand = model_responder if model_responder is not None else responder
         cand = self.model_responder if cand is None else cand
         if cand is None:
@@ -311,7 +307,11 @@ class HarnessRuntime:
                 msg = {"status": status, "reason": "reservation refused"}
                 self.hooks.emit("on_circuit_break", msg)
                 break
-            norm = _normalize(await self._call(cand, self._messages(), index), index)
+            try:
+                norm = _normalize(await self._call(cand, self._messages(), index), index)
+            except BaseException:
+                await self.budget_guard.release(rid)
+                raise
             cost = norm["cost"]
             try:
                 await self.budget_guard.settle(rid, 0.0 if cost is None else _num(cost, "cost"))
@@ -366,8 +366,7 @@ class HarnessRuntime:
         if not steps:
             message = str(self.circuit_breaker._reason or status)
             ed = {"category": "guardrail_violation", "code": status, "message": message}
-            ed["retryable"] = False
-            err = tr.StepErrorInfo(**ed)
+            err = tr.StepErrorInfo(**ed, retryable=False)
             sd = {"actor_type": "system", "actor_id": "harness", "role": "system"}
             sd.update(content=message, error=err)
             self._emit_step(steps, self._next_step_index, resolved, **sd)

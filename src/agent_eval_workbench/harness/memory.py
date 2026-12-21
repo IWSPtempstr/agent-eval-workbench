@@ -163,6 +163,8 @@ def _entry_body(entry: ProceduralEntry) -> str:
 
 
 class ProceduralMemory:
+    _write_guard: Any = staticmethod(lambda **_: None)
+
     def __init__(self, redactor: SecretRedactor | None = None) -> None:
         self._redactor = redactor if redactor is not None else SecretRedactor()
         self._entries: dict[str, ProceduralEntry] = {}
@@ -176,6 +178,7 @@ class ProceduralMemory:
         )
 
     def record(self, *, task_id, split, content, entry_id=None, tags=()):
+        self._write_guard(task_id=task_id, split=split)
         if not isinstance(task_id, str) or not task_id.strip():
             raise ValueError("task_id must be a non-empty string")
         if entry_id is not None and (not isinstance(entry_id, str) or not entry_id.strip()):
@@ -269,16 +272,15 @@ class MemoryManager:
         self._train_task_ids = _normalize_task_ids(kwargs.pop("train_task_ids", ()), "train")
         self._eval_task_ids = _normalize_task_ids(kwargs.pop("eval_task_ids", ()), "eval")
         if self.policy.isolation_mode == "continual_ablation":
-            overlap = sorted(set(self._train_task_ids) & set(self._eval_task_ids))
-            if overlap:
+            if overlap := sorted(set(self._train_task_ids) & set(self._eval_task_ids)):
                 raise MemorySplitOverlapError(f"train/eval task ids overlap: {overlap}")
         self.working_memory = kwargs.pop("working_memory", None) or WorkingMemory(self._redactor)
         self.semantic_store = kwargs.pop("semantic_store", None) or SemanticPolicyStore(
             (), kb_version="empty"
         )
-        self.procedural_memory = kwargs.pop("procedural_memory", None) or ProceduralMemory(
-            self._redactor
-        )
+        pm = kwargs.pop("procedural_memory", None)
+        self.procedural_memory = pm or ProceduralMemory(self._redactor)
+        self.procedural_memory._write_guard = self._guard_procedural_write
         if kwargs:
             raise TypeError(f"unexpected MemoryManager arguments: {sorted(kwargs)}")
         if self.policy.isolation_mode == "clean_room" and self.procedural_memory.list_entries():
@@ -288,16 +290,17 @@ class MemoryManager:
         if not self.policy.enable_l3_procedural:
             raise RuntimeError("L3 procedural memory is disabled by MemoryPolicySpec")
 
-    def record_procedural(self, *, task_id, split, content, entry_id=None, tags=()):
+    def _guard_procedural_write(self, *, task_id, split):
         if self.policy.isolation_mode == "clean_room":
             raise MemoryContaminationError("clean_room isolation forbids procedural memory writes")
         self._require_l3_enabled()
-        if split != "train":
-            raise MemoryContaminationError("only train-split experience may be written to L3")
-        if task_id not in self._train_task_ids:
+        if split != "train" or task_id not in self._train_task_ids:
             raise MemoryContaminationError(f"task {task_id!r} cannot write to procedural memory")
+
+    def record_procedural(self, *, task_id, split, content, entry_id=None, tags=()):
+        self._guard_procedural_write(task_id=task_id, split=split)
         return self.procedural_memory.record(
-            task_id=task_id, split="train", content=content, entry_id=entry_id, tags=tags
+            task_id=task_id, split=split, content=content, entry_id=entry_id, tags=tags
         )
 
     def query_procedural(self, task_id, *, text=None, limit=None) -> list[ProceduralEntry]:
@@ -369,12 +372,8 @@ class MemoryManager:
         else:
             raise ValueError("memory snapshot must be a MemorySnapshot or mapping")
         p = self.policy
-        if (
-            state.isolation_mode != p.isolation_mode
-            or state.enable_l1_working != p.enable_l1_working
-            or state.enable_l2_semantic != p.enable_l2_semantic
-            or state.enable_l3_procedural != p.enable_l3_procedural
-        ):
+        keys = ("isolation_mode", "enable_l1_working", "enable_l2_semantic", "enable_l3_procedural")
+        if any(getattr(state, k) != getattr(p, k) for k in keys):
             raise ValueError("memory snapshot policy does not match MemoryManager policy")
         if (
             tuple(state.train_task_ids),

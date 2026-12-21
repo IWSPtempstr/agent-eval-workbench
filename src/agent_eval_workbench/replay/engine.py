@@ -111,8 +111,10 @@ def _merge_trajectory(original, resumed, replay_id, trace_id, mode, from_step):
 def _merge_bundle(bundle, replay_bundle, trajectory):
     snaps = {**(bundle.snapshots or {}), **(replay_bundle.snapshots or {})}
     meta = {**(bundle.execution_metadata or {}), **(replay_bundle.execution_metadata or {})}
+    trajectories = [t for t in bundle.trajectories if t.trace_id != trajectory.trace_id]
+    trajectories.append(trajectory)
     return tr.EvalBundle(
-        trajectories=[trajectory],
+        trajectories=trajectories,
         snapshots=snaps,
         cassette=bundle.cassette,
         artifacts=bundle.artifacts,

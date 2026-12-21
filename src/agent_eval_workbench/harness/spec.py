@@ -19,7 +19,8 @@ MemoryIsolationMode = Literal["clean_room", "continual_ablation"]
 DEFAULT_PROTECTED_ENTITY_PATTERNS: tuple[str, ...] = (
     r"#[A-Z]\d{4,}\b",
     r"\b(?:user|account|customer)[ _-]?id\s*[:=]\s*[A-Za-z0-9_.-]{2,}",
-    r"\b(?:user|usr|account|customer)[ _-]?\d{3,}\b",
+    r"\border(?:[ _-]?id)?\s*[:=#]\s*[A-Za-z0-9_-]{2,}\b",
+    r"\b(?:user|usr|account|customer|order)[ _-]?\d{3,}\b",
     r"\b(?:reservation|booking|confirmation)[ _-]?(?:id|code|number|no)\s*[:=#]?\s*"
     r"[A-Za-z0-9_-]{3,}\b",
 )
