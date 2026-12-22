@@ -12,10 +12,13 @@ from agent_eval_workbench.bundle.normalize import (
     _as_float,
     _as_int,
     _build_cross_tab,
+    _legacy_eval_passed,
     _normalize_milestone_dag,
     _normalize_suite,
     _normalize_who_and_when,
     _sanitize_function_arguments,
+    evaluation_labels_explicitly_null,
+    resolve_evaluation_labels,
 )
 from agent_eval_workbench.metrics.stability import (
     TERMINAL_ACCEPTED_STATUSES,
@@ -210,8 +213,21 @@ class _AssemblyMixin:
                 "_cost_per_run": [],
             }
 
+        seen_trials: set[tuple[str, str, int]] = set()
         for trace in trajectories:
             key = (trace["model"], trace["domain"], trace["suite"])
+            trial_key = (
+                str(trace.get("model") or "unknown"),
+                str(trace.get("task_id") or ""),
+                _as_int(trace.get("trial_index")) or 0,
+            )
+            if trial_key in seen_trials:
+                raise ValueError(
+                    "duplicate trial identity in report: "
+                    f"model={trial_key[0]!r}, task_id={trial_key[1]!r}, "
+                    f"trial_index={trial_key[2]}"
+                )
+            seen_trials.add(trial_key)
             cell = cells.setdefault(key, new_cell(*key))
             cell["n_trajectories"] += 1
             evaluation = trace.get("evaluation") or {}
@@ -517,33 +533,46 @@ def _trial_outcome(
         verdict = "fail"
     else:
         verdict = None
+    if evaluation_labels_explicitly_null(evaluation):
+        verdict = "ungradable"
     status = str(trace.get("status") or "completed")
     if status not in _TRIAL_STATUSES:
         status = "completed"
-    passed = None if verdict == "ungradable" or pass_value is None else pass_value == 1
+    benchmark_passed, workbench_passed = resolve_evaluation_labels(
+        evaluation, _legacy_eval_passed(evaluation)
+    )
+    source_raw = evaluation.get("score_label_source")
+    source = source_raw.strip().lower() if isinstance(source_raw, str) else None
+    if source not in ("benchmark_passed", "workbench_passed"):
+        source = "benchmark_passed"
     return {
         "task_id": str(trace.get("task_id") or trace.get("trace_id") or "unknown"),
         "trial_index": _as_int(trace.get("trial_index")) or 0,
         "domain": str(trace.get("domain") or "default"),
         "status": status,
         "verdict": verdict,
-        "score_label_source": "benchmark_passed",
-        "benchmark_passed": passed,
-        "workbench_passed": passed,
+        "score_label_source": source,
+        "benchmark_passed": benchmark_passed,
+        "workbench_passed": workbench_passed,
     }
 
 
 def _build_stability_curve(raw_outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     outcomes: list[TrialOutcome] = []
-    used_indices: dict[str, set[int]] = {}
+    seen: set[tuple[str, int]] = set()
     for raw in raw_outcomes:
-        task_id = raw["task_id"]
-        index = raw["trial_index"]
-        used = used_indices.setdefault(task_id, set())
-        while index in used:
-            index += 1
-        used.add(index)
-        outcomes.append(TrialOutcome.model_validate({**raw, "trial_index": index}))
+        task_id = str(raw["task_id"])
+        index = _as_int(raw.get("trial_index")) or 0
+        identity = (task_id, index)
+        if identity in seen:
+            raise ValueError(
+                "duplicate trial identity in stability curve: "
+                f"task_id={task_id!r}, trial_index={index}"
+            )
+        seen.add(identity)
+        outcomes.append(
+            TrialOutcome.model_validate({**raw, "task_id": task_id, "trial_index": index})
+        )
     task_ids = sorted({outcome.task_id for outcome in outcomes})
     points: list[dict[str, Any]] = []
     for k in range(1, _CURVE_MAX_K + 1):
@@ -568,20 +597,12 @@ def _build_stability_curve(raw_outcomes: list[dict[str, Any]]) -> list[dict[str,
 def _pass_value(evaluation: Mapping[str, Any]) -> int | None:
     if not evaluation:
         return None
-    verdict = evaluation.get("verdict")
-    if isinstance(verdict, str):
-        lowered = verdict.lower()
-        if lowered == "pass":
-            return 1
-        if lowered == "fail":
-            return 0
-        if lowered == "ungradable":
-            return None
-    for key in ("benchmark_passed", "workbench_passed"):
-        value = evaluation.get(key)
-        if isinstance(value, bool):
-            return 1 if value else 0
-    return None
+    benchmark_passed, _workbench_passed = resolve_evaluation_labels(
+        evaluation, _legacy_eval_passed(evaluation)
+    )
+    if benchmark_passed is None:
+        return None
+    return 1 if benchmark_passed else 0
 
 
 def _select_targets(

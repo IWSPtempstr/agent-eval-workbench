@@ -96,6 +96,41 @@ def _validate_recorded_bundle(document: Any) -> EvalBundle:
         raise CLIConfigError(f"invalid recorded EvalBundle schema: {exc}") from exc
 
 
+def validate_offline_external_cassette(
+    source: CassetteSource,
+    *,
+    current_meta: Mapping[str, Any],
+    current_adapter: str,
+    model_explicit: bool,
+) -> None:
+    """Reject mismatched cassettes before any external adapter is constructed."""
+
+    if source.is_response_cassette:
+        if source.response_metadata:
+            mismatch = _metadata_mismatch(source.response_metadata, current_meta)
+            if mismatch is not None:
+                raise CassetteMismatchCliError(mismatch)
+        if current_adapter not in {"reference", "harness"}:
+            raise CassetteMismatchCliError(
+                f"cassette contains no recorded adapter responses for {current_adapter}"
+            )
+        if not source.task_responses:
+            raise CassetteMismatchCliError("cassette contains no recorded responses")
+        return
+    if source.bundles:
+        _select_cassette_bundle(
+            source,
+            current_meta=current_meta,
+            current_adapter=current_adapter,
+            model_explicit=model_explicit,
+            input_signature=None,
+        )
+        return
+    raise CassetteMismatchCliError(
+        f"cassette contains no recorded adapter responses for {current_adapter}"
+    )
+
+
 def _select_cassette_bundle(
     source: CassetteSource,
     *,

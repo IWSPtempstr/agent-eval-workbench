@@ -34,11 +34,14 @@ from agent_eval_workbench.cli_run_cassette import (
     _metadata_mismatch,
     _select_cassette_bundle,
     _write_cassette_bundle,
+    validate_offline_external_cassette,
 )
 from agent_eval_workbench.cli_run_exec import (
     assemble_eval_bundle,
+    assistant_tool_call_message,
     build_cost_result,
     build_domain_env,
+    build_domain_tool_declarations,
     build_external_adapter,
     evaluate_trajectory,
     load_target_object,
@@ -142,6 +145,9 @@ def _run_reference_trial(
                 task_id=task_id,
                 trial_index=trial_index,
             )
+            tools = build_domain_tool_declarations(
+                env, domain=str(task.get("domain") or "retail"), task_id=task_id
+            )
             initial_hash = env.get_data_hash()
             messages: list[dict[str, Any]] = [
                 {"role": "user", "content": str(task["user_instructions"])}
@@ -154,7 +160,7 @@ def _run_reference_trial(
                     task_id=task_id,
                     step_index=step_index,
                     messages=messages,
-                    tools=[],
+                    tools=tools,
                     metadata={"seed": seed, "cache_bypassed": bool(no_cache)},
                 )
                 try:
@@ -169,7 +175,7 @@ def _run_reference_trial(
                 calls = _tool_calls_from_response(response, step_index)
                 outputs: list[ToolOutputRecord] = []
                 if calls:
-                    messages.append({"role": "assistant", "content": response.content or ""})
+                    messages.append(assistant_tool_call_message(response, calls))
                     for call in calls:
                         result = env.execute_tool(
                             task_id, step_index, call.tool_name, dict(call.arguments)
@@ -298,18 +304,6 @@ def execute_run(
         raise CLIConfigError("--fault-rate must be between 0.0 and 1.0")
     if max_budget_usd is not None and max_budget_usd <= 0:
         raise CLIConfigError("--max-budget-usd must be > 0")
-    if adapter in _EXTERNAL_ADAPTERS:
-        if adapter in {"callable", "langgraph", "openai_agents"}:
-            if adapter_target is None:
-                raise CLIConfigError(
-                    f"adapter {adapter} requires --adapter-target module:attr "
-                    "(missing target configuration)"
-                )
-            load_target_object(adapter_target)
-        elif adapter == "stdio" and not adapter_cmd:
-            raise CLIConfigError("adapter stdio requires --adapter-cmd (missing target command)")
-        elif adapter == "http" and not adapter_url:
-            raise CLIConfigError("adapter http requires --adapter-url (missing target URL)")
     domains = _parse_domains(domain)
     redactor = SecretRedactor()
     effective_model = (
@@ -341,6 +335,25 @@ def execute_run(
         current_meta["dataset_sha256"] = _file_sha256(dataset_path)
     if cassette_source is not None and cassette_source.fingerprint is not None:
         current_meta["cassette_sha256"] = cassette_source.fingerprint
+    if offline and cassette_source is not None and adapter in _EXTERNAL_ADAPTERS:
+        validate_offline_external_cassette(
+            cassette_source,
+            current_meta=current_meta,
+            current_adapter=adapter,
+            model_explicit=model is not None,
+        )
+    if adapter in _EXTERNAL_ADAPTERS:
+        if adapter in {"callable", "langgraph", "openai_agents"}:
+            if adapter_target is None:
+                raise CLIConfigError(
+                    f"adapter {adapter} requires --adapter-target module:attr "
+                    "(missing target configuration)"
+                )
+            load_target_object(adapter_target)
+        elif adapter == "stdio" and not adapter_cmd:
+            raise CLIConfigError("adapter stdio requires --adapter-cmd (missing target command)")
+        elif adapter == "http" and not adapter_url:
+            raise CLIConfigError("adapter http requires --adapter-url (missing target URL)")
 
     if adapter in {"passive_otel", "passive_messages"}:
         if input_path is None:

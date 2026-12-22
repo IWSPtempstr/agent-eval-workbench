@@ -275,22 +275,69 @@ def _as_list(value: Any) -> list[Any]:
     return [value]
 
 
+_LABEL_KEYS = ("benchmark_passed", "workbench_passed", "score_label_source")
+
+
+def evaluation_labels_explicitly_null(evaluation: Mapping[str, Any] | None) -> bool:
+    """Return True when all three label fields are present and explicitly null."""
+
+    return isinstance(evaluation, Mapping) and all(
+        key in evaluation and evaluation[key] is None for key in _LABEL_KEYS
+    )
+
+
+def resolve_evaluation_labels(
+    evaluation: Mapping[str, Any] | None, legacy_passed: bool | None
+) -> tuple[bool | None, bool | None]:
+    """Resolve benchmark/workbench labels separately, keeping explicit nulls null."""
+
+    if not evaluation:
+        return None, None
+    if evaluation_labels_explicitly_null(evaluation):
+        return None, None
+    present_benchmark = "benchmark_passed" in evaluation
+    present_workbench = "workbench_passed" in evaluation
+    present_source = "score_label_source" in evaluation
+    benchmark_raw = evaluation.get("benchmark_passed")
+    benchmark_passed = benchmark_raw if isinstance(benchmark_raw, bool) else None
+    workbench_raw = evaluation.get("workbench_passed")
+    workbench_passed = workbench_raw if isinstance(workbench_raw, bool) else None
+    source_raw = evaluation.get("score_label_source")
+    source = source_raw.strip().lower() if isinstance(source_raw, str) else None
+    if not (present_benchmark or present_workbench or present_source):
+        if legacy_passed is not None:
+            benchmark_passed = legacy_passed
+        return benchmark_passed, workbench_passed
+    if source == "benchmark_passed" and not present_benchmark and legacy_passed is not None:
+        benchmark_passed = legacy_passed
+    elif source == "workbench_passed" and not present_workbench and legacy_passed is not None:
+        workbench_passed = legacy_passed
+    return benchmark_passed, workbench_passed
+
+
 def _pass_value(evaluation: Mapping[str, Any]) -> int | None:
     if not evaluation:
         return None
+    benchmark_passed, _workbench_passed = resolve_evaluation_labels(
+        evaluation, _legacy_eval_passed(evaluation)
+    )
+    if benchmark_passed is None:
+        return None
+    return 1 if benchmark_passed else 0
+
+
+def _legacy_eval_passed(evaluation: Mapping[str, Any]) -> bool | None:
     verdict = evaluation.get("verdict")
     if isinstance(verdict, str):
-        lowered = verdict.lower()
+        lowered = verdict.strip().lower()
         if lowered == "pass":
-            return 1
+            return True
         if lowered == "fail":
-            return 0
-        if lowered == "ungradable":
-            return None
-    for key in ("benchmark_passed", "workbench_passed"):
+            return False
+    for key in ("benchmark_passed", "workbench_passed", "passed"):
         value = evaluation.get(key)
         if isinstance(value, bool):
-            return 1 if value else 0
+            return value
     return None
 
 

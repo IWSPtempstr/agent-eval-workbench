@@ -176,6 +176,41 @@ def normalize_tool_call(
     }
 
 
+def _redact_arguments_string(value: str, redactor: SecretRedactor) -> str:
+    stripped = value.strip()
+    if stripped:
+        try:
+            parsed = json.loads(stripped)
+        except (TypeError, ValueError):
+            return redactor.redact_text(value)
+        redacted = redactor.redact_obj(parsed)
+        try:
+            return json.dumps(redacted, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return redactor.redact_text(value)
+    return redactor.redact_text(value)
+
+
+def sanitize_embedded_json_fields(obj: Any, redactor: SecretRedactor | None = None) -> Any:
+    """Recursively redact JSON-encoded argument strings nested inside tool calls."""
+
+    active_redactor = redactor or SecretRedactor()
+    if isinstance(obj, Mapping):
+        return {
+            key: (
+                _redact_arguments_string(value, active_redactor)
+                if str(key) == "arguments" and isinstance(value, str)
+                else sanitize_embedded_json_fields(value, active_redactor)
+            )
+            for key, value in obj.items()
+        }
+    if isinstance(obj, list):
+        return [sanitize_embedded_json_fields(item, active_redactor) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(sanitize_embedded_json_fields(item, active_redactor) for item in obj)
+    return obj
+
+
 def normalize_usage(raw_usage: Any) -> dict[str, Any] | None:
     """Convert framework usage objects or mappings into a plain dict."""
     if raw_usage is None:
@@ -365,4 +400,5 @@ __all__ = [
     "message_to_mapping",
     "normalize_tool_call",
     "normalize_usage",
+    "sanitize_embedded_json_fields",
 ]

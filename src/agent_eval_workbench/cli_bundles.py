@@ -200,8 +200,6 @@ def summarize_bundle(
     explicit_efficiency = _as_float(metric_value("efficiency_score"))
     if explicit_efficiency is not None:
         summary.efficiency_score = explicit_efficiency
-    explicit_raw_cps = _as_float(metric_value("raw_cps", "cost_per_solved"))
-    explicit_cost_per_solved = _as_float(metric_value("cost_per_solved"))
     explicit_cal_cps = _as_float(metric_value("calibrated_est_cps"))
     explicit_cost_per_run = _as_float(metric_value("cost_per_run"))
     explicit_prefix = _as_float(metric_value("prefix_cache_hit_rate"))
@@ -214,10 +212,6 @@ def summarize_bundle(
         summary.efficiency_score = _mean(efficiency_values)
     raw_cps_values = [rec.raw_cps for rec in records]
     cal_values = [rec.calibrated_est_cps for rec in records]
-    if explicit_raw_cps is not None:
-        summary.raw_cps = explicit_raw_cps
-    elif raw_cps_values and any(value is not None for value in raw_cps_values):
-        summary.raw_cps = _mean(raw_cps_values)
     if explicit_cal_cps is not None:
         summary.calibrated_est_cps = explicit_cal_cps
     elif cal_values and any(value is not None for value in cal_values):
@@ -242,12 +236,14 @@ def summarize_bundle(
         usable_spend = [value for value in spend if value is not None]
         if usable_spend and len(usable_spend) == len(records):
             computed_cost_per_solved = sum(usable_spend) / solved
-    if explicit_cost_per_solved is not None:
-        summary.cost_per_solved = explicit_cost_per_solved
-    elif summary.raw_cps is not None:
-        summary.cost_per_solved = summary.raw_cps
-    else:
+    recomputed_raw_cps = computed_cost_per_solved
+    if recomputed_raw_cps is None:
+        recomputed_raw_cps = _mean(raw_cps_values)
+    summary.raw_cps = recomputed_raw_cps
+    if computed_cost_per_solved is not None:
         summary.cost_per_solved = computed_cost_per_solved
+    else:
+        summary.cost_per_solved = recomputed_raw_cps
 
     summary.guardrail_violations = sum(
         max(0, int(rec.guardrail_violation_count)) for rec in records

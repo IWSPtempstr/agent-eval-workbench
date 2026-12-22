@@ -225,6 +225,45 @@ def build_domain_tools(
     ]
 
 
+def build_domain_tool_declarations(env: Any, *, domain: str, task_id: str) -> list[dict[str, Any]]:
+    """Build OpenAI function-tool declarations from the active domain sandbox."""
+
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": dict(tool.input_schema),
+            },
+        }
+        for tool in build_domain_tools(env, domain=domain, task_id=task_id)
+    ]
+
+
+def assistant_tool_call_message(
+    response: StepResponse, calls: Sequence[ToolCallRecord]
+) -> dict[str, Any]:
+    """Build the assistant history message that issued the given tool calls."""
+
+    return {
+        "role": "assistant",
+        "content": response.content or "",
+        "tool_calls": [
+            {
+                "id": call.call_id,
+                "call_id": call.call_id,
+                "type": "function",
+                "function": {
+                    "name": call.tool_name,
+                    "arguments": canonical_json(dict(call.arguments)),
+                },
+            }
+            for call in calls
+        ],
+    }
+
+
 def evaluate_trajectory(
     task: Tau2Task | None,
     trajectory: TrajectoryIR,
@@ -522,6 +561,9 @@ def run_external_adapter_trial(
             task_id=task_id,
             trial_index=trial_index,
         )
+        tools = build_domain_tool_declarations(
+            env, domain=str(task.get("domain") or "retail"), task_id=task_id
+        )
         initial_hash = env.get_data_hash()
         messages: list[dict[str, Any]] = [
             {"role": "user", "content": str(task["user_instructions"])}
@@ -535,7 +577,7 @@ def run_external_adapter_trial(
                     task_id=task_id,
                     step_index=step_index,
                     messages=messages,
-                    tools=[],
+                    tools=tools,
                     metadata={"seed": seed, "cache_bypassed": bool(no_cache)},
                 )
                 try:
@@ -550,7 +592,7 @@ def run_external_adapter_trial(
                 calls = _calls_from_response(response, step_index)
                 outputs: list[ToolOutputRecord] = []
                 if calls:
-                    messages.append({"role": "assistant", "content": response.content or ""})
+                    messages.append(assistant_tool_call_message(response, calls))
                     for call in calls:
                         result = env.execute_tool(
                             task_id, step_index, call.tool_name, dict(call.arguments)

@@ -25,6 +25,7 @@ from agent_eval_workbench.adapters.base import (
     StepResponse,
     await_sync,
     coerce_step_request,
+    sanitize_embedded_json_fields,
 )
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
@@ -380,7 +381,10 @@ class SubprocessStdioAdapter(AgentAdapter):
     def _exchange(self, request: StepRequest) -> StepResponse:
         process = self._ensure_process()
         assert process.stdin is not None
-        payload = self.redactor.redact_obj(_strip_reasoning_fields(request.model_dump(mode="json")))
+        payload = sanitize_embedded_json_fields(
+            self.redactor.redact_obj(_strip_reasoning_fields(request.model_dump(mode="json"))),
+            self.redactor,
+        )
         try:
             encoded = (
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -620,7 +624,10 @@ class SubprocessHttpAdapter(AgentAdapter):
         return self._parse_step_response(response)
 
     def _step_payload(self, request: StepRequest) -> dict[str, Any]:
-        payload = self.redactor.redact_obj(_strip_reasoning_fields(request.model_dump(mode="json")))
+        payload = sanitize_embedded_json_fields(
+            self.redactor.redact_obj(_strip_reasoning_fields(request.model_dump(mode="json"))),
+            self.redactor,
+        )
         return payload
 
     def step(self, request: StepRequest) -> StepResponse:

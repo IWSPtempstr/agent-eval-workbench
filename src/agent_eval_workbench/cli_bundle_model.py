@@ -11,6 +11,8 @@ from agent_eval_workbench.bundle.normalize import (
     _as_float,
     _as_int,
     _normalize_suite,
+    evaluation_labels_explicitly_null,
+    resolve_evaluation_labels,
 )
 from agent_eval_workbench.cli_common import CLIConfigError, parse_json_document
 from agent_eval_workbench.schemas.primitives import canonical_json
@@ -459,7 +461,7 @@ def _normalize_verdict_token(raw: Any) -> tuple[str | None, bool | None]:
 
 
 def _verdict_from_eval(evaluation: Mapping[str, Any] | None) -> tuple[str | None, bool | None]:
-    if not evaluation:
+    if not evaluation or evaluation_labels_explicitly_null(evaluation):
         return None, None
     raw = None
     for key in (
@@ -488,24 +490,7 @@ def _labels_from_eval(
 ) -> tuple[bool | None, bool | None]:
     """Keep benchmark_passed and workbench_passed strictly separate."""
 
-    if not evaluation:
-        return None, None
-    benchmark = evaluation.get("benchmark_passed")
-    benchmark_passed = benchmark if isinstance(benchmark, bool) else None
-    workbench = evaluation.get("workbench_passed")
-    workbench_passed = workbench if isinstance(workbench, bool) else None
-    source = evaluation.get("score_label_source")
-    if isinstance(source, str):
-        token = source.strip().lower()
-        if token == "benchmark_passed" and benchmark_passed is None and legacy_passed is not None:
-            benchmark_passed = legacy_passed
-        if token == "workbench_passed" and workbench_passed is None and legacy_passed is not None:
-            workbench_passed = legacy_passed
-    if benchmark_passed is None and workbench_passed is None and legacy_passed is not None:
-        # Legacy evaluation records carry only a single verdict/passed value.
-        # Populate only the benchmark lens rather than collapsing both lenses.
-        benchmark_passed = legacy_passed
-    return benchmark_passed, workbench_passed
+    return resolve_evaluation_labels(evaluation, legacy_passed)
 
 
 def _finalize_record(rec: RunRecord) -> None:
