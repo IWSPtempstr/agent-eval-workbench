@@ -116,7 +116,7 @@ jobs:
 
   pages:
     name: Deploy static evaluation report to GitHub Pages
-    needs: eval-regression-gate
+    needs: [eval-regression-gate, ui-build-check]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

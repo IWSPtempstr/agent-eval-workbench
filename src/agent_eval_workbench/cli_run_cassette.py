@@ -15,7 +15,7 @@ from agent_eval_workbench.cli_cassette import (
 )
 from agent_eval_workbench.cli_common import (
     CassetteMismatchCliError,
-    redact_payload,
+    CLIConfigError,
     redacted_bundle,
     write_eval_bundle,
     write_json_file,
@@ -87,6 +87,15 @@ def _metadata_mismatch(stored: Mapping[str, Any], current: Mapping[str, Any]) ->
     return None
 
 
+def _validate_recorded_bundle(document: Any) -> EvalBundle:
+    if not isinstance(document, Mapping):
+        raise CLIConfigError("recorded EvalBundle cassette entry must be a JSON object")
+    try:
+        return EvalBundle.model_validate(dict(document))
+    except (ValidationError, ValueError, TypeError) as exc:
+        raise CLIConfigError(f"invalid recorded EvalBundle schema: {exc}") from exc
+
+
 def _select_cassette_bundle(
     source: CassetteSource,
     *,
@@ -99,6 +108,7 @@ def _select_cassette_bundle(
         raise CassetteMismatchCliError("cassette contains no recorded EvalBundle snapshot")
     reasons: list[str] = []
     for bundle in source.bundles:
+        _validate_recorded_bundle(bundle)
         stored_meta = bundle_cli_metadata(bundle)
         if stored_meta:
             mismatch = _metadata_mismatch(stored_meta, current_meta)
@@ -175,14 +185,5 @@ def _write_cassette_bundle(
 
 def _emit_bundle_document(document: Any, out: str | Path, redactor: SecretRedactor) -> Path:
     target = Path(out)
-    try:
-        bundle = EvalBundle.model_validate(dict(document))
-    except (ValidationError, ValueError, TypeError):
-        bundle = None
-    if bundle is not None:
-        return write_eval_bundle(bundle, target, redactor=redactor)
-    cleaned = redact_payload(document, redactor, context="cassette output")
-    if target.exists() and target.is_dir() or target.suffix == "":
-        target.mkdir(parents=True, exist_ok=True)
-        return write_json_file(target / "bundle.eval.json", cleaned, redactor=redactor)
-    return write_json_file(target, cleaned, redactor=redactor)
+    bundle = _validate_recorded_bundle(document)
+    return write_eval_bundle(bundle, target, redactor=redactor)

@@ -74,6 +74,18 @@ def run_cmd(
         ),
     ] = "reference",
     model: Annotated[str | None, typer.Option("--model", help="Model name.")] = None,
+    adapter_target: Annotated[
+        str | None,
+        typer.Option(
+            "--adapter-target", help="module:attr target for callable/langgraph/openai_agents."
+        ),
+    ] = None,
+    adapter_cmd: Annotated[
+        str | None, typer.Option("--adapter-cmd", help="Subprocess command for stdio adapter.")
+    ] = None,
+    adapter_url: Annotated[
+        str | None, typer.Option("--adapter-url", help="Base URL for http adapter service.")
+    ] = None,
     trials: Annotated[int, typer.Option("--trials", min=1, help="Number of trials.")] = 5,
     concurrency: Annotated[
         int, typer.Option("--concurrency", min=1, help="Concurrent workers.")
@@ -109,6 +121,9 @@ def run_cmd(
             harness_path=harness,
             adapter=adapter,
             model=model,
+            adapter_target=adapter_target,
+            adapter_cmd=adapter_cmd,
+            adapter_url=adapter_url,
             trials=trials,
             concurrency=concurrency,
             seed=seed,
@@ -197,6 +212,20 @@ def replay_cmd(
     trials: Annotated[
         int, typer.Option("--trials", min=1, help="Paired counterfactual trials per arm.")
     ] = 1,
+    responder_target: Annotated[
+        str | None,
+        typer.Option(
+            "--responder-target",
+            help="Optional module:attr callable for intervention-aware counterfactual replay.",
+        ),
+    ] = None,
+    response_map: Annotated[
+        str | None,
+        typer.Option(
+            "--response-map",
+            help="Optional offline response-map JSON path/stdin for counterfactual replay.",
+        ),
+    ] = None,
     out: Annotated[Path | None, typer.Option("--out", help="Replay output bundle path.")] = None,
 ) -> None:
     """Restore pre-step environment snapshot and perform single-step replay."""
@@ -213,6 +242,8 @@ def replay_cmd(
             override_context_policy=override_context_policy,
             trials=trials,
             out=out,
+            responder=responder_target,
+            response_map=response_map,
         )
         typer.echo(str(path))
         return 0

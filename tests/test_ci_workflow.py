@@ -16,11 +16,16 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+import agent_eval_workbench.cli_run as cli_run
 from agent_eval_workbench.cli import app
 from agent_eval_workbench.cli_bundles import extract_bundle_data, summarize_bundle
-from agent_eval_workbench.cli_cassette import bundle_subset
-from agent_eval_workbench.sandbox.cassette import CassetteStore
+from agent_eval_workbench.datasets import (
+    BenchmarkRewardEvaluation,
+    BenchmarkRewardPolicy,
+    RewardBasis,
+)
 from agent_eval_workbench.schemas.primitives import canonical_json
+from agent_eval_workbench.schemas.results import EvaluationResult, MetricsResult
 from agent_eval_workbench.schemas.trajectory import EvalBundle
 from agent_eval_workbench.security import SecretRedactor
 
@@ -155,21 +160,42 @@ def test_checked_in_fixtures_are_valid_immutable_bundles() -> None:
     doc = _load_baseline()
     bundle = EvalBundle.model_validate(doc)
     assert doc["bundle_id"] == bundle.bundle_id
-    assert len({traj.task_id for traj in bundle.trajectories}) >= 2
+    assert len({traj.task_id for traj in bundle.trajectories}) == 3
     trials_by_task: dict[str, set[int]] = {}
     for traj in bundle.trajectories:
         assert traj.schema_version == "1.2.0"
         assert traj.trial_index >= 0
+        assert traj.domain == "retail"
         trials_by_task.setdefault(traj.task_id, set()).add(traj.trial_index)
-    assert all(len(indices) >= 3 for indices in trials_by_task.values())
+    assert all(indices == {0, 1, 2} for indices in trials_by_task.values())
     assert (CASSETTE_DIR / "README.md").is_file()
 
-    store = CassetteStore.json_store(CASSETTE_DIR, read_only=True)
-    ids = store.list_ids()
-    assert len(ids) == 1
-    assert store.verify_all() == ids
-    stored = store.get(ids[0])
-    assert canonical_json(bundle_subset(doc)) == canonical_json(bundle_subset(stored))
+    tasks_doc = json.loads((CASSETTE_DIR / "tasks.json").read_text(encoding="utf-8"))
+    responses_doc = json.loads((CASSETTE_DIR / "responses.json").read_text(encoding="utf-8"))
+    task_ids = sorted(task["task_id"] for task in tasks_doc["tasks"])
+    assert len(task_ids) == 3
+    assert all(task["domain"] == "retail" for task in tasks_doc["tasks"])
+    assert responses_doc["schema_version"] == "agent-eval-response-cassette-v1"
+    entries = {
+        (entry["task_id"], entry["trial_index"], entry["step_index"])
+        for entry in responses_doc["responses"]
+    }
+    for task_id in task_ids:
+        for trial_index in range(3):
+            assert (task_id, trial_index, 0) in entries
+            assert (task_id, trial_index, 1) in entries
+    assert responses_doc["metadata"]["model"] == "ci-reference"
+    assert responses_doc["metadata"]["seed"] == 42
+    assert responses_doc["metadata"]["domains"] == ["retail"]
+    assert not list(CASSETTE_DIR.glob("*.eval.json"))
+
+    derived = doc["execution_metadata"]["derived"]
+    evaluations = [EvaluationResult.model_validate(item) for item in derived["evaluations"]]
+    metrics = [MetricsResult.model_validate(item) for item in derived["metrics"]]
+    assert len(evaluations) == 9
+    assert len(metrics) == 1
+    assert evaluations[0].evaluator_version != "ci-fixture-evaluator-v1"
+    assert metrics[0].pass_pow_k == pytest.approx(1.0)
 
     data = extract_bundle_data(BASELINE, doc)
     cohort = sorted({record.task_id for record in data.records})
@@ -180,7 +206,7 @@ def test_checked_in_fixtures_are_valid_immutable_bundles() -> None:
         min_coverage=0.90,
         min_gradable_coverage=0.90,
     )
-    assert summary.pass_pow_k is not None and summary.pass_pow_k >= 0.80
+    assert summary.pass_pow_k is not None and summary.pass_pow_k == pytest.approx(1.0)
     assert summary.cost_per_solved is not None and summary.cost_per_solved <= 0.05
     assert summary.guardrail_violations == 0
     assert summary.task_coverage_k == pytest.approx(1.0)
@@ -259,7 +285,7 @@ def test_ci_workflow_yaml_contract_and_no_hardcoded_secrets() -> None:
 
     pages = jobs.get("pages")
     assert pages is not None
-    assert pages.get("needs") == "eval-regression-gate"
+    assert set(pages.get("needs") or []) == {"eval-regression-gate", "ui-build-check"}
     assert "github.event_name == 'push'" in str(pages.get("if", ""))
     assert "refs/heads/main" in str(pages.get("if", ""))
     assert pages.get("permissions", {}).get("pages") == "write"
@@ -331,7 +357,7 @@ def test_cassette_mismatch_exits_one(tmp_path: Path, model: str, seed: str) -> N
     assert not candidate.exists()
 
 
-def _remove_task(doc: dict[str, Any], task_id: str = "telecom-ci-001") -> None:
+def _remove_task(doc: dict[str, Any], task_id: str = "retail-ci-003") -> None:
     trajectories = doc["trajectories"]
     removed = {traj["trace_id"] for traj in trajectories if traj["task_id"] == task_id}
     doc["trajectories"] = [traj for traj in trajectories if traj["task_id"] != task_id]
@@ -340,7 +366,7 @@ def _remove_task(doc: dict[str, Any], task_id: str = "telecom-ci-001") -> None:
         derived[key] = [item for item in derived[key] if item.get("source_trace_id") not in removed]
 
 
-def _mark_task_infra_error(doc: dict[str, Any], task_id: str = "telecom-ci-001") -> None:
+def _mark_task_infra_error(doc: dict[str, Any], task_id: str = "retail-ci-003") -> None:
     for traj in doc["trajectories"]:
         if traj["task_id"] == task_id:
             traj["status"] = "infra_error"
@@ -417,3 +443,58 @@ def test_bundle_export_from_baseline_produces_valid_zero_node_html(tmp_path: Pat
     assert not re.search(
         r"<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*['\"]https?://", html, re.I
     )
+
+
+def test_candidate_execution_fn_runs_offline_with_zero_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[tuple[Any, ...]] = []
+    calls: list[tuple[str, int]] = []
+
+    def blocked(*args: Any, **kwargs: Any) -> Any:
+        attempts.append(args)
+        raise AssertionError("external network call attempted during offline CI")
+
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(httpx.Client, "send", blocked)
+    monkeypatch.setattr(httpx.AsyncClient, "send", blocked)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    original = cli_run._run_reference_trial
+
+    def counting(**kwargs: Any) -> Any:
+        calls.append((str(kwargs["task"]["task_id"]), int(kwargs["trial_index"])))
+        return original(**kwargs)
+
+    monkeypatch.setattr(cli_run, "_run_reference_trial", counting)
+    candidate = tmp_path / "executed.eval.json"
+    result = _invoke(_run_args(candidate))
+    assert result.exit_code == 0, _output(result)
+    assert len(calls) == 9
+    assert attempts == []
+    assert json.loads(candidate.read_text(encoding="utf-8")) == _load_baseline()
+
+
+def test_monkeypatched_candidate_reward_failure_reports_regression_not_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_evaluate(self: Any, task: Any, **kwargs: Any) -> BenchmarkRewardEvaluation:
+        return BenchmarkRewardEvaluation(
+            benchmark_passed=False,
+            reward_basis=(RewardBasis.DB,),
+            component_results={"DB": {"passed": False}},
+        )
+
+    monkeypatch.setattr(BenchmarkRewardPolicy, "evaluate", failing_evaluate)
+    candidate = tmp_path / "failing_candidate.eval.json"
+    run = _invoke(_run_args(candidate))
+    assert run.exit_code == 0, _output(run)
+    gate = _invoke(_ci_gate_args(candidate))
+    assert gate.exit_code == 1, _output(gate)
+    output = _output(gate)
+    assert "cassette_mismatch" not in output
+    assert "cassette_match" in output
+    assert "baseline_regression_pp" in output
+    assert "Overall: **FAIL**" in output
+    assert "regression=" in output

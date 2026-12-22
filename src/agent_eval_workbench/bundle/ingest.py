@@ -386,10 +386,31 @@ class _IngestMixin:
         raise TypeError("Unrecognized report run mapping")
 
     def _add_bundle_data(self, data: Mapping[str, Any], ctx: Mapping[str, Any]) -> None:
+        execution_meta = data.get("execution_metadata")
+        if not isinstance(execution_meta, Mapping):
+            execution_meta = {}
+        suite_by_trace = execution_meta.get("suite_by_trace")
+        task_suites = execution_meta.get("task_suites")
+        task_metadata = execution_meta.get("task_metadata")
         for key in _BUNDLE_TRAJECTORY_KEYS:
             if key in data:
                 for item in _as_list(data.get(key)):
-                    self._add_single_trajectory_entry(item, ctx)
+                    item_ctx = dict(ctx)
+                    if isinstance(item, Mapping):
+                        trace_id = item.get("trace_id")
+                        task_id = item.get("task_id") or item.get("taskId")
+                        suite = item.get("suite") or item.get("suite_type")
+                        if suite is None and isinstance(suite_by_trace, Mapping):
+                            suite = suite_by_trace.get(trace_id)
+                        if suite is None and isinstance(task_suites, Mapping):
+                            suite = task_suites.get(task_id)
+                        if suite is None and isinstance(task_metadata, Mapping):
+                            meta = task_metadata.get(task_id)
+                            if isinstance(meta, Mapping):
+                                suite = meta.get("suite_type") or meta.get("suite")
+                        if suite is not None:
+                            item_ctx["suite"] = _normalize_suite(suite)
+                    self._add_single_trajectory_entry(item, item_ctx)
                 break
         sources: list[Mapping[str, Any]] = [data]
         execution = data.get("execution_metadata")

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -38,6 +39,9 @@ class AnnotationPayload(BaseModel):
     note: str | None = None
     reviewer: str | None = None
     step_index: int | None = Field(default=None, ge=0)
+    raw_judge_label: str | None = None
+    hybrid_judge_label: str | None = None
+    judge_version: str | None = None
 
 
 def _discover_bundle_files(runs_dir: Path) -> list[Path]:
@@ -138,6 +142,26 @@ def create_app(
         Path(annotations_out) if annotations_out is not None else root / "annotations.jsonl"
     )
     app = FastAPI(title="Agent Eval Workbench Local Viewer", docs_url=None, redoc_url=None)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        del request
+        safe_errors: list[dict[str, Any]] = []
+        for error in exc.errors():
+            location = [str(part) for part in error.get("loc", ())]
+            message = active_redactor.redact_text(str(error.get("msg", "invalid request")))
+            safe_errors.append(
+                {
+                    "loc": location,
+                    "type": str(error.get("type", "validation_error")),
+                    "msg": message,
+                }
+            )
+        payload = active_redactor.redact_obj({"detail": safe_errors})
+        active_redactor.assert_no_secrets(canonical_json(payload), context="validation error")
+        return JSONResponse(status_code=422, content=payload)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

@@ -24,6 +24,7 @@ from agent_eval_workbench.security import SecretRedactor
 _HUMAN_KEYS = ("human_label", "ground_truth", "expected_verdict", "label", "human_verdict")
 _RAW_KEYS = (
     "raw_judge_verdict",
+    "raw_judge_label",
     "raw_verdict",
     "judge_verdict",
     "raw_label",
@@ -32,7 +33,35 @@ _RAW_KEYS = (
     "verdict",
     "eval_verdict",
 )
-_HYBRID_KEYS = ("hybrid_judge_verdict", "hybrid_verdict", "hybrid_label")
+_HYBRID_KEYS = (
+    "hybrid_judge_verdict",
+    "hybrid_judge_label",
+    "hybrid_verdict",
+    "hybrid_label",
+)
+_EVAL_RAW_KEYS = (
+    "raw_judge_verdict",
+    "raw_judge_label",
+    "raw_verdict",
+    "raw_label",
+    "judge_verdict",
+    "judge_label",
+    "verdict",
+    "eval_verdict",
+    "evaluation_verdict",
+    "prediction",
+    "benchmark_passed",
+    "passed",
+)
+_EVAL_HYBRID_KEYS = (
+    "hybrid_judge_verdict",
+    "hybrid_judge_label",
+    "hybrid_verdict",
+    "hybrid_label",
+    "workbench_passed",
+    "verdict",
+    "passed",
+)
 _POS = {"pass", "passed", "positive", "pos", "success", "ok", "true"}
 _NEG = {"fail", "failed", "negative", "neg", "failure", "false"}
 _UNGRADABLE = {"ungradable", "unscorable", "invalid", "unknown", "none", "not_applicable"}
@@ -182,29 +211,79 @@ def _extract_eval_verdicts_from_doc(doc: Any) -> list[str] | None:
     return None
 
 
-def _extract_eval_bundle_verdicts(path: str | Path) -> tuple[str, list[str]]:
+def _explicit_label(record: Mapping[str, Any], keys: Sequence[str]) -> str | None:
+    for key in keys:
+        if key in record and record[key] is not None:
+            return _normalize_label(record[key])
+    return None
+
+
+def _labels_from_evaluation(
+    evaluation: Mapping[str, Any],
+) -> tuple[str | None, str | None]:
+    raw: Any = None
+    for key in _EVAL_RAW_KEYS:
+        if key in evaluation and evaluation[key] is not None:
+            raw = evaluation[key]
+            break
+    hybrid: Any = None
+    for key in _EVAL_HYBRID_KEYS:
+        if key in evaluation and evaluation[key] is not None:
+            hybrid = evaluation[key]
+            break
+    raw_label = _normalize_label(raw) if raw is not None else None
+    hybrid_label = _normalize_label(hybrid) if hybrid is not None else None
+    if raw_label is not None and hybrid_label is None:
+        hybrid_label = raw_label
+    if hybrid_label is not None and raw_label is None:
+        raw_label = hybrid_label
+    return raw_label, hybrid_label
+
+
+def _extract_eval_bundle_verdicts(
+    path: str | Path,
+) -> tuple[str, list[str], dict[str, dict[str, str | None]]]:
     resolved = resolve_bundle_file(path)
     document = parse_json_document(resolved)
     bundle = extract_bundle_data(resolved, document)
     verdicts: list[str] = []
+    by_trace: dict[str, dict[str, str | None]] = {}
     for rec in bundle.records:
+        evaluation = dict(rec.evaluation or {})
+        if rec.verdict is not None and "verdict" not in evaluation:
+            evaluation["verdict"] = rec.verdict
+        if rec.benchmark_passed is not None and "benchmark_passed" not in evaluation:
+            evaluation["benchmark_passed"] = rec.benchmark_passed
+        if rec.workbench_passed is not None and "workbench_passed" not in evaluation:
+            evaluation["workbench_passed"] = rec.workbench_passed
+        if evaluation:
+            raw_label, hybrid_label = _labels_from_evaluation(evaluation)
+            by_trace[rec.trace_id] = {
+                "raw_judge_label": raw_label,
+                "hybrid_judge_label": hybrid_label,
+            }
+            if rec.evaluation:
+                raw = None
+                for key in ("verdict", "eval_verdict", "evaluation_verdict", "prediction"):
+                    if rec.evaluation.get(key) is not None:
+                        raw = rec.evaluation[key]
+                        break
+                if raw is None:
+                    raw = rec.evaluation.get("benchmark_passed")
+                verdicts.append(_normalize_label(raw))
+                continue
         if rec.evaluation:
-            raw = None
-            for key in ("verdict", "eval_verdict", "evaluation_verdict", "prediction"):
-                if rec.evaluation.get(key) is not None:
-                    raw = rec.evaluation[key]
-                    break
-            if raw is None:
-                raw = rec.evaluation.get("benchmark_passed")
-            verdicts.append(_normalize_label(raw))
+            verdicts.append(_normalize_label(None))
         elif rec.verdict is not None:
             verdicts.append(_normalize_label(rec.verdict))
+        elif rec.trace_id in by_trace:
+            verdicts.append(_normalize_label(by_trace[rec.trace_id].get("raw_judge_label")))
     if not verdicts:
         embedded = _extract_eval_verdicts_from_doc(document)
         if embedded is not None:
             verdicts = embedded
     bundle_id = document.get("bundle_id") if isinstance(document, Mapping) else None
-    return str(bundle_id or resolved.stem), verdicts
+    return str(bundle_id or resolved.stem), verdicts, by_trace
 
 
 def _matrix_metrics(matrix: Any) -> dict[str, Any]:
@@ -269,19 +348,44 @@ def execute_calibrate(
     samples = _extract_samples(document)
     if not samples:
         raise CLIConfigError(f"calibration dataset contains no samples: {dataset_path}")
+    eval_bundle_id = "eval-bundle"
+    eval_verdicts: list[str] | None = None
+    eval_by_trace: dict[str, dict[str, str | None]] = {}
+    if eval_bundle is not None:
+        eval_bundle_id, eval_verdicts, eval_by_trace = _extract_eval_bundle_verdicts(eval_bundle)
+
     human: list[str] = []
     raw_labels: list[str] = []
     hybrid_labels: list[str] = []
+    unmatched_trace_ids: set[str] = set()
+    matched_trace_ids: set[str] = set()
     for sample in samples:
         human.append(_label_from_record(sample, _HUMAN_KEYS))
-        raw_label = _label_from_record(sample, _RAW_KEYS)
+        trace_id_value = (
+            sample.get("trace_id") or sample.get("source_trace_id") or sample.get("traceId")
+        )
+        trace_id = str(trace_id_value) if trace_id_value is not None else None
+        joined: dict[str, str | None] | None = None
+        if trace_id is not None and eval_bundle is not None:
+            joined = eval_by_trace.get(trace_id)
+            if joined is None:
+                unmatched_trace_ids.add(trace_id)
+            else:
+                matched_trace_ids.add(trace_id)
+        raw_explicit = _explicit_label(sample, _RAW_KEYS)
+        hybrid_explicit = _explicit_label(sample, _HYBRID_KEYS)
+        raw_label = raw_explicit
+        if raw_label is None and joined is not None:
+            raw_label = joined.get("raw_judge_label")
+        if raw_label is None:
+            raw_label = _label_from_record(sample, _RAW_KEYS)
+        hybrid_label = hybrid_explicit
+        if hybrid_label is None and joined is not None:
+            hybrid_label = joined.get("hybrid_judge_label")
+        if hybrid_label is None:
+            hybrid_label = raw_label
         raw_labels.append(raw_label)
-        hybrid_explicit = None
-        for key in _HYBRID_KEYS:
-            if key in sample and sample[key] is not None:
-                hybrid_explicit = _normalize_label(sample[key])
-                break
-        hybrid_labels.append(hybrid_explicit if hybrid_explicit is not None else raw_label)
+        hybrid_labels.append(hybrid_label)
 
     calibration_dataset_id = (
         document.get("calibration_dataset_id")
@@ -291,12 +395,15 @@ def execute_calibrate(
     judge_version = (
         document.get("judge_version")
         if isinstance(document, Mapping) and document.get("judge_version")
-        else "judge-v1"
+        else next(
+            (
+                str(sample["judge_version"])
+                for sample in samples
+                if sample.get("judge_version") is not None
+            ),
+            "judge-v1",
+        )
     )
-    eval_bundle_id = "eval-bundle"
-    eval_verdicts: list[str] | None = None
-    if eval_bundle is not None:
-        eval_bundle_id, eval_verdicts = _extract_eval_bundle_verdicts(eval_bundle)
     if eval_verdicts is None and isinstance(document, Mapping):
         eval_verdicts = _extract_eval_verdicts_from_doc(document)
     if eval_verdicts is None:
@@ -367,6 +474,8 @@ def execute_calibrate(
         "hybrid_metrics": hybrid_matrix_metrics,
         "raw_vs_hybrid": comparison.model_dump(mode="json"),
         "sample_count": len(samples),
+        "matched_trace_count": len(matched_trace_ids),
+        "unmatched_trace_ids": sorted(unmatched_trace_ids),
         "notes": _collect_notes(samples),
     }
     redactor = SecretRedactor()

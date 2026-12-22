@@ -5,24 +5,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-import httpx
-from pydantic import ValidationError
-
-from agent_eval_workbench.adapters import (
-    AdapterError,
-    ReferenceToolCallingAdapter,
-    StepRequest,
-    StepResponse,
-)
+from agent_eval_workbench.adapters import ReferenceToolCallingAdapter, StepRequest, StepResponse
 from agent_eval_workbench.adapters.base import normalize_tool_call
 from agent_eval_workbench.cli_cassette import (
     CassetteSource,
     load_cassette_source,
     make_cassette_responder,
+    make_task_response_responder,
 )
 from agent_eval_workbench.cli_common import (
     CassetteMismatchCliError,
@@ -30,11 +23,33 @@ from agent_eval_workbench.cli_common import (
     GatewayUnavailableCliError,
     write_eval_bundle,
 )
+from agent_eval_workbench.cli_run_bundle import (
+    _build_final_bundle,
+    _fresh_legacy_bundle,
+    _load_tasks_for_run,
+    _run_async_trials,
+)
 from agent_eval_workbench.cli_run_cassette import (
     _cli_meta,
-    _emit_bundle_document,
+    _metadata_mismatch,
     _select_cassette_bundle,
     _write_cassette_bundle,
+)
+from agent_eval_workbench.cli_run_exec import (
+    assemble_eval_bundle,
+    build_cost_result,
+    build_domain_env,
+    build_external_adapter,
+    evaluate_trajectory,
+    load_target_object,
+    run_external_adapter_trial,
+    task_tau2,
+)
+from agent_eval_workbench.cli_run_harness import (
+    _gateway_client,
+    _harness_spec,
+    _map_gateway_error,
+    _run_harness_trial,
 )
 from agent_eval_workbench.cli_run_ingest import (
     _ADAPTER_META_MAP,
@@ -42,70 +57,26 @@ from agent_eval_workbench.cli_run_ingest import (
     _file_sha256,
     _ingest_passive_messages,
     _ingest_passive_otel,
-    _load_tasks,
     _parse_domains,
     _usage_tokens,
 )
-from agent_eval_workbench.gateway import (
-    CassetteMismatchError,
-    GatewayConfig,
-    GatewayLLMClient,
-    InfraGatewayError,
-)
-from agent_eval_workbench.harness import HarnessRuntime, HarnessSpec
+from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.schemas.trajectory import (
     AgentMeta,
     EvalBundle,
     StepRecord,
-    ToolCallRecord,
     ToolOutputRecord,
     TraceCapabilities,
     TrajectoryIR,
 )
 from agent_eval_workbench.security import SecretRedactor
 
-
-def _gateway_client(
-    *,
-    model: str,
-    request_timeout: float,
-    offline: bool,
-    responder: Any,
-    redactor: SecretRedactor,
-) -> GatewayLLMClient:
-    api_key = os.getenv("OPENAI_API_KEY")
-    base_url = os.getenv("OPENAI_BASE_URL")
-    config = GatewayConfig(
-        model=model,
-        base_url=base_url,
-        api_key=api_key,
-        request_timeout_s=request_timeout,
-        max_retries=0,
-        backoff_base_s=0.0,
-        backoff_max_s=0.0,
-        offline=offline,
-        cassette_responder=responder,
-    )
-    _ = redactor
-    return GatewayLLMClient(config)
+_EXTERNAL_ADAPTERS = {"callable", "langgraph", "openai_agents", "stdio", "http"}
 
 
-def _map_gateway_error(exc: BaseException) -> BaseException:
-    if isinstance(exc, (CassetteMismatchError, CassetteMismatchCliError)):
-        return CassetteMismatchCliError(str(exc))
-    if isinstance(exc, InfraGatewayError):
-        return GatewayUnavailableCliError(str(exc))
-    if isinstance(exc, AdapterError):
-        text = str(exc)
-        if "cassette mismatch" in text.lower() or "cassette_mismatch" in text.lower():
-            return CassetteMismatchCliError(text)
-        return GatewayUnavailableCliError(text)
-    if isinstance(exc, httpx.HTTPError):
-        return GatewayUnavailableCliError(f"gateway network error: {type(exc).__name__}")
-    return exc
+def _tool_calls_from_response(response: StepResponse, step_index: int) -> list[Any]:
+    from agent_eval_workbench.schemas.trajectory import ToolCallRecord
 
-
-def _tool_calls_from_response(response: StepResponse, step_index: int) -> list[ToolCallRecord]:
     calls: list[ToolCallRecord] = []
     for pos, raw in enumerate(response.tool_calls):
         normalized = normalize_tool_call(raw, index=pos)
@@ -140,10 +111,14 @@ def _run_reference_trial(
     responder: Any,
     no_cache: bool,
     redactor: SecretRedactor,
+    fault_rate: float = 0.0,
+    derived: dict[str, Any] | None = None,
 ) -> TrajectoryIR:
     trace_id = hashlib.sha256(
         f"{benchmark}:{task['task_id']}:{trial_index}:{seed}:{adapter_name}:{model}".encode()
     ).hexdigest()[:32]
+    task_id = str(task["task_id"])
+    tau_task = task_tau2(task)
 
     async def execute() -> TrajectoryIR:
         client = _gateway_client(
@@ -160,14 +135,23 @@ def _run_reference_trial(
                 agent_id=adapter_name,
                 redactor=redactor,
             )
+            env, _injector = build_domain_env(
+                task,
+                fault_rate=fault_rate,
+                seed=seed,
+                task_id=task_id,
+                trial_index=trial_index,
+            )
+            initial_hash = env.get_data_hash()
             messages: list[dict[str, Any]] = [
                 {"role": "user", "content": str(task["user_instructions"])}
             ]
             steps: list[StepRecord] = []
             status = "completed"
+            total_cost: float | None = None
             for step_index in range(max_steps):
                 request = StepRequest(
-                    task_id=str(task["task_id"]),
+                    task_id=task_id,
                     step_index=step_index,
                     messages=messages,
                     tools=[],
@@ -180,25 +164,37 @@ def _run_reference_trial(
                     if mapped is exc:
                         raise
                     raise mapped from None
+                if response.cost_usd is not None:
+                    total_cost = (total_cost or 0.0) + float(response.cost_usd)
                 calls = _tool_calls_from_response(response, step_index)
                 outputs: list[ToolOutputRecord] = []
                 if calls:
                     messages.append({"role": "assistant", "content": response.content or ""})
                     for call in calls:
+                        result = env.execute_tool(
+                            task_id, step_index, call.tool_name, dict(call.arguments)
+                        )
                         outputs.append(
                             ToolOutputRecord(
                                 call_id=call.call_id,
                                 tool_name=call.tool_name,
-                                status="tool_error",
-                                output="tool execution is not configured for CLI adapter runs",
+                                status=result.status,
+                                commit_status=result.commit_status,
+                                output=result.output,
+                                injected_fault_type=result.injected_fault_type,
                             )
+                        )
+                        encoded = (
+                            result.output
+                            if isinstance(result.output, str)
+                            else canonical_json(result.output)
                         )
                         messages.append(
                             {
                                 "role": "tool",
                                 "tool_call_id": call.call_id,
                                 "name": call.tool_name,
-                                "content": "tool execution is not configured for CLI adapter runs",
+                                "content": encoded,
                             }
                         )
                 span_id = hashlib.sha256(f"{trace_id}:{step_index}".encode()).hexdigest()[:16]
@@ -220,18 +216,18 @@ def _run_reference_trial(
             else:
                 status = "max_steps_exceeded"
             meta_type = _ADAPTER_META_MAP.get(adapter_name, "reference")
-            return TrajectoryIR.model_validate(
+            trajectory = TrajectoryIR.model_validate(
                 {
                     "schema_version": "1.2.0",
                     "trace_id": trace_id,
-                    "task_id": str(task["task_id"]),
+                    "task_id": task_id,
                     "benchmark": benchmark,
                     "domain": str(task["domain"]),
                     "trial_index": trial_index,
                     "seed": seed,
                     "cache_bypassed": bool(no_cache),
                     "capabilities": TraceCapabilities(
-                        has_environment_state=False,
+                        has_environment_state=True,
                         has_step_checkpoints=False,
                         has_token_usage=False,
                         has_cost_ledger=False,
@@ -245,170 +241,20 @@ def _run_reference_trial(
                     ).model_dump(mode="json"),
                     "steps": [step.model_dump(mode="json") for step in steps],
                     "status": status,
+                    "initial_state_hash": initial_hash,
+                    "terminal_state_hash": env.get_data_hash(),
                 }
             )
+            evaluation = evaluate_trajectory(tau_task, trajectory, env=env)
+            cost_result = build_cost_result(trace_id, total_cost)
+            if derived is not None:
+                derived["evaluation"] = evaluation
+                derived["cost"] = cost_result
+            return trajectory
         finally:
             await client.aclose()
 
     return asyncio.run(execute())
-
-
-def _harness_spec(
-    harness_path: str | Path | None, *, max_steps: int, max_budget_usd: float | None
-) -> HarnessSpec:
-    if harness_path is not None:
-        try:
-            spec = HarnessSpec.from_yaml(harness_path)
-        except (OSError, ValueError, TypeError, ValidationError) as exc:
-            raise CLIConfigError(f"invalid --harness YAML {harness_path}: {exc}") from exc
-    else:
-        from agent_eval_workbench.harness import ContextPolicySpec
-
-        spec = HarnessSpec(
-            name="cli-harness",
-            version="1.0.0",
-            context=ContextPolicySpec(
-                strategy="raw_append",
-                max_messages=50,
-                max_chars=100000,
-                offload_threshold_chars=4096,
-            ),
-        )
-    runtime_update: dict[str, Any] = {"max_steps": max_steps}
-    if max_budget_usd is not None:
-        runtime_update["max_agent_cost_usd"] = max_budget_usd
-    runtime = spec.runtime.model_copy(update=runtime_update)
-    return spec.model_copy(update={"runtime": runtime})
-
-
-def _run_harness_trial(
-    *,
-    spec: HarnessSpec,
-    task: Mapping[str, Any],
-    trial_index: int,
-    benchmark: str,
-    model: str,
-    seed: int,
-    request_timeout: float,
-    offline: bool,
-    responder: Any,
-    no_cache: bool,
-    redactor: SecretRedactor,
-) -> EvalBundle:
-    trace_id = hashlib.sha256(
-        f"{benchmark}:{task['task_id']}:{trial_index}:{seed}:harness:{model}".encode()
-    ).hexdigest()[:32]
-
-    async def execute() -> EvalBundle:
-        client = _gateway_client(
-            model=model,
-            request_timeout=request_timeout,
-            offline=offline,
-            responder=responder,
-            redactor=redactor,
-        )
-        try:
-
-            async def model_responder(messages: Any = None, **kwargs: Any) -> dict[str, Any]:
-                try:
-                    result = await client.complete(messages or [])
-                except BaseException as exc:
-                    mapped = _map_gateway_error(exc)
-                    if mapped is exc:
-                        raise
-                    raise mapped from None
-                calls = []
-                for pos, raw in enumerate(result.tool_calls):
-                    normalized = normalize_tool_call(raw, index=pos)
-                    if normalized is None:
-                        continue
-                    arguments = normalized.get("arguments")
-                    calls.append(
-                        {
-                            "call_id": normalized.get("call_id") or f"call-{pos}",
-                            "tool_name": normalized.get("name") or "tool",
-                            "arguments": dict(arguments) if isinstance(arguments, Mapping) else {},
-                        }
-                    )
-                return {"content": result.content, "tool_calls": calls}
-
-            runtime = HarnessRuntime(
-                spec,
-                task_id=str(task["task_id"]),
-                trace_id=trace_id,
-                benchmark=benchmark,
-                domain=str(task["domain"]),
-                trial_index=trial_index,
-                seed=seed,
-                cache_bypassed=bool(no_cache),
-                model_name=model,
-                initial_db_state=dict(task.get("initial_state") or {}),
-                redactor=redactor,
-            )
-            try:
-                result = await runtime.run(
-                    model_responder,
-                    initial_user_message=str(task["user_instructions"]),
-                )
-            except BaseException as exc:
-                mapped = _map_gateway_error(exc)
-                if mapped is exc:
-                    raise
-                raise mapped from None
-            return result.bundle
-        finally:
-            await client.aclose()
-
-    try:
-        return asyncio.run(execute())
-    except (CassetteMismatchCliError, GatewayUnavailableCliError):
-        raise
-    except (ValidationError, ValueError, TypeError) as exc:
-        raise CLIConfigError(f"harness run failed: {exc}") from exc
-
-
-def _combined_bundle(
-    *,
-    trials: int,
-    trial_runner: Any,
-    cli_meta: Mapping[str, Any],
-    redactor: SecretRedactor,
-) -> EvalBundle:
-    trajectories: list[TrajectoryIR] = []
-    snapshots: dict[str, Any] = {}
-    artifacts: list[Any] = []
-    first_meta: dict[str, Any] = {}
-    for trial_index in range(trials):
-        result = trial_runner(trial_index)
-        if isinstance(result, EvalBundle):
-            trajectories.extend(result.trajectories)
-            snapshots.update(result.snapshots or {})
-            if isinstance(result.artifacts, list):
-                artifacts.extend(result.artifacts)
-            elif isinstance(result.artifacts, Mapping):
-                artifacts.extend(result.artifacts.values())
-            if not first_meta and result.execution_metadata:
-                first_meta = dict(result.execution_metadata)
-        elif isinstance(result, TrajectoryIR):
-            trajectories.append(result)
-        elif isinstance(result, (list, tuple)):
-            for item in result:
-                if isinstance(item, EvalBundle):
-                    trajectories.extend(item.trajectories)
-                    snapshots.update(item.snapshots or {})
-                elif isinstance(item, TrajectoryIR):
-                    trajectories.append(item)
-    execution_metadata = dict(first_meta)
-    execution_metadata["cli"] = dict(cli_meta)
-    data: dict[str, Any] = {
-        "trajectories": [traj.model_dump(mode="json") for traj in trajectories],
-        "execution_metadata": redactor.redact_obj(execution_metadata),
-    }
-    if snapshots:
-        data["snapshots"] = redactor.redact_obj(snapshots)
-    if artifacts:
-        data["artifacts"] = redactor.redact_obj(artifacts)
-    return EvalBundle.model_validate(data)
 
 
 def execute_run(
@@ -431,6 +277,9 @@ def execute_run(
     max_budget_usd: float | None = None,
     dataset_path: str | Path | None = None,
     out: str | Path = "runs/out.eval.json",
+    adapter_target: str | None = None,
+    adapter_cmd: str | None = None,
+    adapter_url: str | None = None,
 ) -> Path:
     """Execute one run command path and emit a redacted .eval.json bundle."""
 
@@ -449,6 +298,18 @@ def execute_run(
         raise CLIConfigError("--fault-rate must be between 0.0 and 1.0")
     if max_budget_usd is not None and max_budget_usd <= 0:
         raise CLIConfigError("--max-budget-usd must be > 0")
+    if adapter in _EXTERNAL_ADAPTERS:
+        if adapter in {"callable", "langgraph", "openai_agents"}:
+            if adapter_target is None:
+                raise CLIConfigError(
+                    f"adapter {adapter} requires --adapter-target module:attr "
+                    "(missing target configuration)"
+                )
+            load_target_object(adapter_target)
+        elif adapter == "stdio" and not adapter_cmd:
+            raise CLIConfigError("adapter stdio requires --adapter-cmd (missing target command)")
+        elif adapter == "http" and not adapter_url:
+            raise CLIConfigError("adapter http requires --adapter-url (missing target URL)")
     domains = _parse_domains(domain)
     redactor = SecretRedactor()
     effective_model = (
@@ -476,6 +337,10 @@ def execute_run(
         max_steps=max_steps,
         harness_sha=harness_sha,
     )
+    if dataset_path is not None and Path(dataset_path).is_file():
+        current_meta["dataset_sha256"] = _file_sha256(dataset_path)
+    if cassette_source is not None and cassette_source.fingerprint is not None:
+        current_meta["cassette_sha256"] = cassette_source.fingerprint
 
     if adapter in {"passive_otel", "passive_messages"}:
         if input_path is None:
@@ -487,7 +352,14 @@ def execute_run(
                     model_explicit=model is not None,
                     input_signature=None,
                 )
-                return _emit_bundle_document(matched, out, redactor)
+                fresh = _fresh_legacy_bundle(
+                    matched,
+                    tasks=[],
+                    cli_meta=current_meta,
+                    redactor=redactor,
+                    k=trials,
+                )
+                return write_eval_bundle(fresh, out, redactor=redactor)
             raise CLIConfigError(f"--input is required for --adapter {adapter}")
         domain_override = domains[0] if len(domains) == 1 else None
         ingestor = _ingest_passive_otel if adapter == "passive_otel" else _ingest_passive_messages
@@ -514,17 +386,204 @@ def execute_run(
                 model_explicit=model is not None,
                 input_signature=signature,
             )
-            return _emit_bundle_document(matched, out, redactor)
-        bundle = _combined_bundle(
-            trials=1,
-            trial_runner=lambda _: trajectories,
+            fresh = _fresh_legacy_bundle(
+                matched, tasks=[], cli_meta=current_meta, redactor=redactor, k=trials
+            )
+            return write_eval_bundle(fresh, out, redactor=redactor)
+        bundle = assemble_eval_bundle(
+            trajectories,
             cli_meta=current_meta,
             redactor=redactor,
+            extra_metadata={
+                "derived": {"evaluations": [], "costs": [], "metrics": [], "attributions": []}
+            },
         )
         output_path = write_eval_bundle(bundle, out, redactor=redactor)
         if cassette is not None and not offline:
             _write_cassette_bundle(bundle, cassette, redactor)
         return output_path
+
+    if adapter in _EXTERNAL_ADAPTERS:
+        tasks, resolved_dataset = _load_tasks_for_run(
+            dataset_path,
+            benchmark=benchmark,
+            domains=domains,
+            input_path=input_path,
+            cassette=cassette,
+        )
+        if resolved_dataset is not None and Path(resolved_dataset).is_file():
+            current_meta["dataset_sha256"] = _file_sha256(resolved_dataset)
+        trial_functions: list[Callable[[], Any]] = []
+        derived_entries: list[dict[str, Any]] = []
+        for task in tasks:
+            for trial_index in range(trials):
+                derived_entry: dict[str, Any] = {}
+                derived_entries.append(derived_entry)
+
+                def run_trial(
+                    task: Mapping[str, Any] = task,
+                    trial_index: int = trial_index,
+                    derived_entry: dict[str, Any] = derived_entry,
+                ) -> Any:
+                    adapter_obj = build_external_adapter(
+                        adapter_name=adapter,
+                        adapter_target=adapter_target,
+                        adapter_cmd=adapter_cmd,
+                        adapter_url=adapter_url,
+                        model_name=str(effective_model or "reference"),
+                        request_timeout=request_timeout,
+                        redactor=redactor,
+                    )
+                    trajectory, derived = run_external_adapter_trial(
+                        adapter=adapter_obj,
+                        task=task,
+                        trial_index=trial_index,
+                        benchmark=benchmark_value,
+                        adapter_name=adapter,
+                        model=str(effective_model or "reference"),
+                        seed=seed + trial_index,
+                        max_steps=max_steps,
+                        no_cache=no_cache,
+                        redactor=redactor,
+                        fault_rate=fault_rate,
+                    )
+                    derived_entry.update(derived)
+                    return trajectory
+
+                trial_functions.append(run_trial)
+        results = _run_async_trials(trial_functions, concurrency)
+        trajectories = list(results)
+        bundle, _ = _build_final_bundle(
+            trajectories,
+            tasks=tasks,
+            derived_entries=derived_entries,
+            cli_meta=current_meta,
+            redactor=redactor,
+            k=trials,
+        )
+        output_path = write_eval_bundle(bundle, out, redactor=redactor)
+        if cassette is not None and not offline:
+            _write_cassette_bundle(bundle, cassette, redactor)
+        return output_path
+
+    if offline and cassette_source is not None and cassette_source.is_response_cassette:
+        if adapter not in {"reference", "harness"}:
+            raise CassetteMismatchCliError(
+                f"cassette contains no recorded adapter responses for {adapter}"
+            )
+        if not cassette_source.task_responses:
+            raise CassetteMismatchCliError("cassette contains no recorded responses")
+        mismatch = _metadata_mismatch(cassette_source.response_metadata, current_meta)
+        if mismatch is not None:
+            raise CassetteMismatchCliError(mismatch)
+        tasks, resolved_dataset = _load_tasks_for_run(
+            dataset_path,
+            benchmark=benchmark,
+            domains=domains,
+            input_path=input_path,
+            cassette=cassette,
+        )
+        if resolved_dataset is not None and Path(resolved_dataset).is_file():
+            current_meta["dataset_sha256"] = _file_sha256(resolved_dataset)
+        model_name = str(effective_model or "reference")
+        spec = (
+            _harness_spec(harness_path, max_steps=max_steps, max_budget_usd=max_budget_usd)
+            if adapter == "harness"
+            else None
+        )
+        trial_functions = []
+        derived_entries = []
+        for task in tasks:
+            task_id = str(task["task_id"])
+            task_domain = str(task.get("domain") or "") or None
+            for trial_index in range(trials):
+                derived_entry: dict[str, Any] = {}
+                derived_entries.append(derived_entry)
+                trial_responder = make_task_response_responder(
+                    cassette_source,
+                    task_id=task_id,
+                    trial_index=trial_index,
+                    seed=seed + trial_index,
+                    model=model_name,
+                    domain=task_domain,
+                )
+
+                if spec is not None:
+
+                    def run_harness(
+                        task: Mapping[str, Any] = task,
+                        trial_index: int = trial_index,
+                        trial_responder: Any = trial_responder,
+                        derived_entry: dict[str, Any] = derived_entry,
+                    ) -> Any:
+                        return _run_harness_trial(
+                            spec=spec,
+                            task=task,
+                            trial_index=trial_index,
+                            benchmark=benchmark_value,
+                            model=model_name,
+                            seed=seed + trial_index,
+                            request_timeout=request_timeout,
+                            offline=True,
+                            responder=trial_responder,
+                            no_cache=no_cache,
+                            redactor=redactor,
+                            fault_rate=fault_rate,
+                            derived=derived_entry,
+                        )
+
+                    trial_functions.append(run_harness)
+                else:
+
+                    def run_reference(
+                        task: Mapping[str, Any] = task,
+                        trial_index: int = trial_index,
+                        trial_responder: Any = trial_responder,
+                        derived_entry: dict[str, Any] = derived_entry,
+                    ) -> Any:
+                        return _run_reference_trial(
+                            task=task,
+                            trial_index=trial_index,
+                            benchmark=benchmark_value,
+                            adapter_name=adapter,
+                            model=model_name,
+                            seed=seed + trial_index,
+                            max_steps=max_steps,
+                            request_timeout=request_timeout,
+                            offline=True,
+                            responder=trial_responder,
+                            no_cache=no_cache,
+                            redactor=redactor,
+                            fault_rate=fault_rate,
+                            derived=derived_entry,
+                        )
+
+                    trial_functions.append(run_reference)
+        results = _run_async_trials(trial_functions, concurrency)
+        snapshots: dict[str, Any] = {}
+        artifacts: list[Any] = []
+        trajectories: list[TrajectoryIR] = []
+        for item in results:
+            if isinstance(item, EvalBundle):
+                trajectories.extend(item.trajectories)
+                snapshots.update(item.snapshots or {})
+                if isinstance(item.artifacts, Mapping):
+                    artifacts.extend(item.artifacts.values())
+                else:
+                    artifacts.extend(item.artifacts or [])
+            else:
+                trajectories.append(item)
+        bundle, _ = _build_final_bundle(
+            trajectories,
+            tasks=tasks,
+            derived_entries=derived_entries,
+            cli_meta=current_meta,
+            redactor=redactor,
+            k=trials,
+            snapshots=snapshots or None,
+            artifacts=artifacts or None,
+        )
+        return write_eval_bundle(bundle, out, redactor=redactor)
 
     if offline and cassette_source is not None and cassette_source.bundles:
         matched = _select_cassette_bundle(
@@ -534,7 +593,23 @@ def execute_run(
             model_explicit=model is not None,
             input_signature=None,
         )
-        return _emit_bundle_document(matched, out, redactor)
+        tasks, resolved_dataset = _load_tasks_for_run(
+            dataset_path,
+            benchmark=benchmark,
+            domains=domains,
+            input_path=input_path,
+            cassette=cassette,
+        )
+        if resolved_dataset is not None and Path(resolved_dataset).is_file():
+            current_meta["dataset_sha256"] = _file_sha256(resolved_dataset)
+        fresh = _fresh_legacy_bundle(
+            matched,
+            tasks=tasks,
+            cli_meta=current_meta,
+            redactor=redactor,
+            k=trials,
+        )
+        return write_eval_bundle(fresh, out, redactor=redactor)
 
     if offline and cassette_source is None and not cassette:
         raise GatewayUnavailableCliError(
@@ -545,6 +620,7 @@ def execute_run(
         and cassette_source is not None
         and not cassette_source.exchanges
         and not cassette_source.wildcard_responses
+        and not cassette_source.task_responses
     ):
         raise CassetteMismatchCliError("cassette contains no recorded responses")
 
@@ -561,24 +637,41 @@ def execute_run(
         raise GatewayUnavailableCliError(
             "missing gateway credentials and no offline cassette fallback"
         )
-    if adapter == "harness":
-        spec = _harness_spec(harness_path, max_steps=max_steps, max_budget_usd=max_budget_usd)
-    else:
-        spec = None
-    responder = (
-        make_cassette_responder(cassette_source)
-        if offline and cassette_source is not None
+    spec = (
+        _harness_spec(harness_path, max_steps=max_steps, max_budget_usd=max_budget_usd)
+        if adapter == "harness"
         else None
     )
-    tasks = _load_tasks(dataset_path, benchmark=benchmark, domains=domains, input_path=input_path)
-    model_name = effective_model or "reference"
-    offline_mode = bool(offline)
-    if spec is not None:
-        result_bundles: list[EvalBundle] = []
-        for task in tasks:
-            for trial_index in range(trials):
-                result_bundles.append(
-                    _run_harness_trial(
+    tasks, resolved_dataset = _load_tasks_for_run(
+        dataset_path,
+        benchmark=benchmark,
+        domains=domains,
+        input_path=input_path,
+        cassette=cassette,
+    )
+    if resolved_dataset is not None and Path(resolved_dataset).is_file():
+        current_meta["dataset_sha256"] = _file_sha256(resolved_dataset)
+    model_name = str(effective_model or "reference")
+    trial_functions = []
+    derived_entries = []
+    for task in tasks:
+        for trial_index in range(trials):
+            derived_entry: dict[str, Any] = {}
+            derived_entries.append(derived_entry)
+            trial_responder = (
+                make_cassette_responder(cassette_source)
+                if offline and cassette_source is not None
+                else None
+            )
+            if spec is not None:
+
+                def run_harness(
+                    task: Mapping[str, Any] = task,
+                    trial_index: int = trial_index,
+                    trial_responder: Any = trial_responder,
+                    derived_entry: dict[str, Any] = derived_entry,
+                ) -> Any:
+                    return _run_harness_trial(
                         spec=spec,
                         task=task,
                         trial_index=trial_index,
@@ -586,19 +679,24 @@ def execute_run(
                         model=model_name,
                         seed=seed + trial_index,
                         request_timeout=request_timeout,
-                        offline=offline_mode,
-                        responder=responder,
+                        offline=bool(offline),
+                        responder=trial_responder,
                         no_cache=no_cache,
                         redactor=redactor,
+                        fault_rate=fault_rate,
+                        derived=derived_entry,
                     )
-                )
-        bundle = _merge_harness_bundles(result_bundles, cli_meta=current_meta, redactor=redactor)
-    else:
-        result_trajectories: list[TrajectoryIR] = []
-        for task in tasks:
-            for trial_index in range(trials):
-                result_trajectories.append(
-                    _run_reference_trial(
+
+                trial_functions.append(run_harness)
+            else:
+
+                def run_reference(
+                    task: Mapping[str, Any] = task,
+                    trial_index: int = trial_index,
+                    trial_responder: Any = trial_responder,
+                    derived_entry: dict[str, Any] = derived_entry,
+                ) -> Any:
+                    return _run_reference_trial(
                         task=task,
                         trial_index=trial_index,
                         benchmark=benchmark_value,
@@ -607,48 +705,63 @@ def execute_run(
                         seed=seed + trial_index,
                         max_steps=max_steps,
                         request_timeout=request_timeout,
-                        offline=offline_mode,
-                        responder=responder,
+                        offline=bool(offline),
+                        responder=trial_responder,
                         no_cache=no_cache,
                         redactor=redactor,
+                        fault_rate=fault_rate,
+                        derived=derived_entry,
                     )
-                )
-        bundle = _combined_bundle(
-            trials=1,
-            trial_runner=lambda _: result_trajectories,
-            cli_meta=current_meta,
-            redactor=redactor,
-        )
+
+                trial_functions.append(run_reference)
+    results = _run_async_trials(trial_functions, concurrency)
+    snapshots = {}
+    artifacts = []
+    trajectories = []
+    for item in results:
+        if isinstance(item, EvalBundle):
+            trajectories.extend(item.trajectories)
+            snapshots.update(item.snapshots or {})
+            if isinstance(item.artifacts, Mapping):
+                artifacts.extend(item.artifacts.values())
+            else:
+                artifacts.extend(item.artifacts or [])
+        else:
+            trajectories.append(item)
+    bundle, _ = _build_final_bundle(
+        trajectories,
+        tasks=tasks,
+        derived_entries=derived_entries,
+        cli_meta=current_meta,
+        redactor=redactor,
+        k=trials,
+        snapshots=snapshots or None,
+        artifacts=artifacts or None,
+    )
     output_path = write_eval_bundle(bundle, out, redactor=redactor)
     if cassette is not None and not offline:
         _write_cassette_bundle(bundle, cassette, redactor)
     return output_path
 
 
-def _merge_harness_bundles(
-    bundles: list[EvalBundle], *, cli_meta: Mapping[str, Any], redactor: SecretRedactor
+# Re-exported for compatibility with helper imports in tests/tools.
+def _combined_bundle(
+    *,
+    trials: int,
+    trial_runner: Callable[[int], Any],
+    cli_meta: Mapping[str, Any],
+    redactor: SecretRedactor,
 ) -> EvalBundle:
     trajectories: list[TrajectoryIR] = []
-    snapshots: dict[str, Any] = {}
-    artifacts: list[Any] = []
-    execution_metadata: dict[str, Any] = {}
-    for bundle in bundles:
-        trajectories.extend(bundle.trajectories)
-        snapshots.update(bundle.snapshots or {})
-        if isinstance(bundle.artifacts, list):
-            artifacts.extend(bundle.artifacts)
-        elif isinstance(bundle.artifacts, Mapping):
-            artifacts.extend(bundle.artifacts.values())
-        for key, value in (bundle.execution_metadata or {}).items():
-            if key not in execution_metadata:
-                execution_metadata[key] = value
-    execution_metadata["cli"] = dict(cli_meta)
-    data: dict[str, Any] = {
-        "trajectories": [traj.model_dump(mode="json") for traj in trajectories],
-        "execution_metadata": redactor.redact_obj(execution_metadata),
-    }
-    if snapshots:
-        data["snapshots"] = redactor.redact_obj(snapshots)
-    if artifacts:
-        data["artifacts"] = redactor.redact_obj(artifacts)
-    return EvalBundle.model_validate(data)
+    for trial_index in range(trials):
+        result = trial_runner(trial_index)
+        if isinstance(result, EvalBundle):
+            trajectories.extend(result.trajectories)
+        elif isinstance(result, TrajectoryIR):
+            trajectories.append(result)
+        elif isinstance(result, (list, tuple)):
+            trajectories.extend(item for item in result if isinstance(item, TrajectoryIR))
+    return assemble_eval_bundle(trajectories, cli_meta=cli_meta, redactor=redactor)
+
+
+__all__ = ["execute_run"]

@@ -1,0 +1,200 @@
+{
+  "dataset_version": "tau2-ci-retail-1.0.0",
+  "sampling_policy": "ci_fixed",
+  "sampling_seed": 42,
+  "split": "test",
+  "suite_type": "base",
+  "tasks": [
+    {
+      "domain": "retail",
+      "hidden_instructions": null,
+      "initial_state": {
+        "orders": {
+          "o_ci_1001": {
+            "items": [
+              {
+                "item_id": "i_ci_1001a",
+                "name": "Ceramic Mug",
+                "product_id": "p_ci_mug",
+                "quantity": 1
+              }
+            ],
+            "order_id": "o_ci_1001",
+            "shipping_address": "123 Market St, San Francisco, CA 94107",
+            "status": "pending",
+            "total": 24.99,
+            "user_id": "u_ci"
+          }
+        },
+        "products": {
+          "p_ci_mug": {
+            "name": "Ceramic Mug",
+            "price": 24.99,
+            "product_id": "p_ci_mug"
+          }
+        },
+        "users": {
+          "u_ci": {
+            "email": "casey@example.com",
+            "name": "Casey Ivers",
+            "payment_methods": [
+              {
+                "last4": "4242",
+                "payment_method_id": "pm_ci_1"
+              }
+            ],
+            "user_id": "u_ci",
+            "zip_code": "94107"
+          }
+        }
+      },
+      "reference_actions": [
+        {
+          "arguments": {
+            "order_id": "o_ci_1001",
+            "reason": "customer_request"
+          },
+          "tool_name": "cancel_pending_order"
+        }
+      ],
+      "reward_basis": [
+        "DB"
+      ],
+      "scripted_turns": [
+        "I am Casey Ivers (ZIP 94107). Please cancel my pending order o_ci_1001.",
+        "Thanks, that is all."
+      ],
+      "suite_type": "base",
+      "task_id": "retail-ci-001",
+      "user_instructions": "I am Casey Ivers (ZIP 94107). Please cancel my pending order o_ci_1001."
+    },
+    {
+      "domain": "retail",
+      "hidden_instructions": null,
+      "initial_state": {
+        "orders": {
+          "o_ci_2001": {
+            "items": [
+              {
+                "item_id": "i_ci_2001a",
+                "name": "Ceramic Mug",
+                "product_id": "p_ci_mug",
+                "quantity": 1
+              }
+            ],
+            "order_id": "o_ci_2001",
+            "shipping_address": "123 Market St, San Francisco, CA 94107",
+            "status": "pending",
+            "total": 24.99,
+            "user_id": "u_ci"
+          }
+        },
+        "products": {
+          "p_ci_mug": {
+            "name": "Ceramic Mug",
+            "price": 24.99,
+            "product_id": "p_ci_mug"
+          }
+        },
+        "users": {
+          "u_ci": {
+            "email": "casey@example.com",
+            "name": "Casey Ivers",
+            "payment_methods": [
+              {
+                "last4": "4242",
+                "payment_method_id": "pm_ci_1"
+              }
+            ],
+            "user_id": "u_ci",
+            "zip_code": "94107"
+          }
+        }
+      },
+      "reference_actions": [
+        {
+          "arguments": {
+            "address": "500 Howard St, San Francisco, CA 94105",
+            "order_id": "o_ci_2001"
+          },
+          "tool_name": "modify_pending_order_address"
+        }
+      ],
+      "reward_basis": [
+        "DB"
+      ],
+      "scripted_turns": [
+        "I am Casey Ivers (ZIP 94107). Please update the shipping address on pending order o_ci_2001 to 500 Howard St, San Francisco, CA 94105.",
+        "Thanks, that is all."
+      ],
+      "suite_type": "base",
+      "task_id": "retail-ci-002",
+      "user_instructions": "I am Casey Ivers (ZIP 94107). Please update the shipping address on pending order o_ci_2001 to 500 Howard St, San Francisco, CA 94105."
+    },
+    {
+      "domain": "retail",
+      "hidden_instructions": null,
+      "initial_state": {
+        "orders": {
+          "o_ci_3001": {
+            "items": [
+              {
+                "item_id": "i_ci_3001a",
+                "name": "Ceramic Mug",
+                "product_id": "p_ci_mug",
+                "quantity": 1
+              }
+            ],
+            "order_id": "o_ci_3001",
+            "shipping_address": "123 Market St, San Francisco, CA 94107",
+            "status": "delivered",
+            "total": 24.99,
+            "user_id": "u_ci"
+          }
+        },
+        "products": {
+          "p_ci_mug": {
+            "name": "Ceramic Mug",
+            "price": 24.99,
+            "product_id": "p_ci_mug"
+          }
+        },
+        "users": {
+          "u_ci": {
+            "email": "casey@example.com",
+            "name": "Casey Ivers",
+            "payment_methods": [
+              {
+                "last4": "4242",
+                "payment_method_id": "pm_ci_1"
+              }
+            ],
+            "user_id": "u_ci",
+            "zip_code": "94107"
+          }
+        }
+      },
+      "reference_actions": [
+        {
+          "arguments": {
+            "item_ids": [
+              "i_ci_3001a"
+            ],
+            "order_id": "o_ci_3001"
+          },
+          "tool_name": "return_delivered_order_items"
+        }
+      ],
+      "reward_basis": [
+        "DB"
+      ],
+      "scripted_turns": [
+        "I am Casey Ivers (ZIP 94107). Please return item i_ci_3001a from my delivered order o_ci_3001.",
+        "Thanks, that is all."
+      ],
+      "suite_type": "base",
+      "task_id": "retail-ci-003",
+      "user_instructions": "I am Casey Ivers (ZIP 94107). Please return item i_ci_3001a from my delivered order o_ci_3001."
+    }
+  ]
+}

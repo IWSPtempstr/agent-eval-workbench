@@ -1,0 +1,418 @@
+{
+  "metadata": {
+    "adapter": "reference",
+    "benchmark": "tau2-bench",
+    "domains": [
+      "retail"
+    ],
+    "max_steps": 30,
+    "model": "ci-reference",
+    "seed": 42,
+    "trials": 3
+  },
+  "responses": [
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "order_id": "o_ci_1001",
+              "reason": "customer_request"
+            },
+            "id": "call-retail-ci-001-0-0",
+            "name": "cancel_pending_order",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 42,
+      "step_index": 0,
+      "task_id": "retail-ci-001",
+      "trial_index": 0
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "Order o_ci_1001 has been cancelled.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 42,
+      "step_index": 1,
+      "task_id": "retail-ci-001",
+      "trial_index": 0
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "order_id": "o_ci_1001",
+              "reason": "customer_request"
+            },
+            "id": "call-retail-ci-001-1-0",
+            "name": "cancel_pending_order",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 43,
+      "step_index": 0,
+      "task_id": "retail-ci-001",
+      "trial_index": 1
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "Order o_ci_1001 has been cancelled.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 43,
+      "step_index": 1,
+      "task_id": "retail-ci-001",
+      "trial_index": 1
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "order_id": "o_ci_1001",
+              "reason": "customer_request"
+            },
+            "id": "call-retail-ci-001-2-0",
+            "name": "cancel_pending_order",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 44,
+      "step_index": 0,
+      "task_id": "retail-ci-001",
+      "trial_index": 2
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "Order o_ci_1001 has been cancelled.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 44,
+      "step_index": 1,
+      "task_id": "retail-ci-001",
+      "trial_index": 2
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "address": "500 Howard St, San Francisco, CA 94105",
+              "order_id": "o_ci_2001"
+            },
+            "id": "call-retail-ci-002-0-0",
+            "name": "modify_pending_order_address",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 42,
+      "step_index": 0,
+      "task_id": "retail-ci-002",
+      "trial_index": 0
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "The shipping address for o_ci_2001 has been updated.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 42,
+      "step_index": 1,
+      "task_id": "retail-ci-002",
+      "trial_index": 0
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "address": "500 Howard St, San Francisco, CA 94105",
+              "order_id": "o_ci_2001"
+            },
+            "id": "call-retail-ci-002-1-0",
+            "name": "modify_pending_order_address",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 43,
+      "step_index": 0,
+      "task_id": "retail-ci-002",
+      "trial_index": 1
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "The shipping address for o_ci_2001 has been updated.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 43,
+      "step_index": 1,
+      "task_id": "retail-ci-002",
+      "trial_index": 1
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "address": "500 Howard St, San Francisco, CA 94105",
+              "order_id": "o_ci_2001"
+            },
+            "id": "call-retail-ci-002-2-0",
+            "name": "modify_pending_order_address",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 44,
+      "step_index": 0,
+      "task_id": "retail-ci-002",
+      "trial_index": 2
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "The shipping address for o_ci_2001 has been updated.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 44,
+      "step_index": 1,
+      "task_id": "retail-ci-002",
+      "trial_index": 2
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "item_ids": [
+                "i_ci_3001a"
+              ],
+              "order_id": "o_ci_3001"
+            },
+            "id": "call-retail-ci-003-0-0",
+            "name": "return_delivered_order_items",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 42,
+      "step_index": 0,
+      "task_id": "retail-ci-003",
+      "trial_index": 0
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "The return for o_ci_3001 has been processed.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 42,
+      "step_index": 1,
+      "task_id": "retail-ci-003",
+      "trial_index": 0
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "item_ids": [
+                "i_ci_3001a"
+              ],
+              "order_id": "o_ci_3001"
+            },
+            "id": "call-retail-ci-003-1-0",
+            "name": "return_delivered_order_items",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 43,
+      "step_index": 0,
+      "task_id": "retail-ci-003",
+      "trial_index": 1
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "The return for o_ci_3001 has been processed.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 43,
+      "step_index": 1,
+      "task_id": "retail-ci-003",
+      "trial_index": 1
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": null,
+        "cost_usd": 0.005,
+        "tool_calls": [
+          {
+            "arguments": {
+              "item_ids": [
+                "i_ci_3001a"
+              ],
+              "order_id": "o_ci_3001"
+            },
+            "id": "call-retail-ci-003-2-0",
+            "name": "return_delivered_order_items",
+            "type": "function"
+          }
+        ],
+        "usage": {
+          "completion_tokens": 12,
+          "prompt_tokens": 24
+        }
+      },
+      "seed": 44,
+      "step_index": 0,
+      "task_id": "retail-ci-003",
+      "trial_index": 2
+    },
+    {
+      "domain": "retail",
+      "model": "ci-reference",
+      "response": {
+        "content": "The return for o_ci_3001 has been processed.",
+        "cost_usd": 0.005,
+        "tool_calls": [],
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 30
+        }
+      },
+      "seed": 44,
+      "step_index": 1,
+      "task_id": "retail-ci-003",
+      "trial_index": 2
+    }
+  ],
+  "schema_version": "agent-eval-response-cassette-v1"
+}

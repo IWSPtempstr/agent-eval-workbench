@@ -203,6 +203,7 @@ def _load_tasks(
             {
                 "task_id": f"task-{idx + 1:03d}",
                 "domain": domain_choice or "default",
+                "suite_type": "base",
                 "user_instructions": prompt,
                 "initial_state": {},
             }
@@ -217,20 +218,15 @@ def _load_tasks(
             raw_tasks = [item for item in tasks_value if isinstance(item, Mapping)]
     elif isinstance(document, list):
         raw_tasks = [item for item in document if isinstance(item, Mapping)]
-    if raw_tasks and any(key in raw_tasks[0] for key in ("suite_type", "reference_actions")):
+    is_tau2 = bool(
+        raw_tasks and any(key in raw_tasks[0] for key in ("suite_type", "reference_actions"))
+    )
+    if is_tau2:
         try:
             from agent_eval_workbench.datasets import Tau2DatasetLoader
 
             dataset = Tau2DatasetLoader.load(path)
-            raw_tasks = [
-                {
-                    "task_id": task.task_id,
-                    "domain": task.domain,
-                    "user_instructions": task.user_instructions,
-                    "initial_state": dict(task.initial_state),
-                }
-                for task in dataset.tasks
-            ]
+            raw_tasks = [task.model_dump(mode="json") for task in dataset.tasks]
         except (ValidationError, ValueError, TypeError) as exc:
             raise CLIConfigError(f"invalid tau2 dataset {path}: {exc}") from exc
     tasks: list[dict[str, Any]] = []
@@ -244,14 +240,21 @@ def _load_tasks(
             or f"Complete task {task_id}."
         )
         initial_state = item.get("initial_state")
-        tasks.append(
+        task: dict[str, Any] = {str(key): value for key, value in item.items()}
+        task.update(
             {
                 "task_id": task_id,
                 "domain": domain,
+                "suite_type": str(item.get("suite_type") or "base"),
                 "user_instructions": str(instructions),
-                "initial_state": dict(initial_state) if isinstance(initial_state, Mapping) else {},
+                "initial_state": (
+                    dict(initial_state) if isinstance(initial_state, Mapping) else {}
+                ),
             }
         )
+        if is_tau2:
+            task["tau2_task"] = {str(key): value for key, value in item.items()}
+        tasks.append(task)
     if domains:
         allowed = set(domains)
         tasks = [task for task in tasks if task["domain"] in allowed]

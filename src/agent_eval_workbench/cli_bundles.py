@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agent_eval_workbench.bundle.normalize import _as_float, _as_int
+from agent_eval_workbench.bundle.normalize import _as_float
 from agent_eval_workbench.cli_bundle_model import (
     _STATUSES,
     BundleData,
@@ -20,8 +20,9 @@ from agent_eval_workbench.cli_bundle_model import (
 from agent_eval_workbench.cli_common import CLIConfigError
 from agent_eval_workbench.metrics.stability import (
     DEFAULT_BOOTSTRAP_SEED,
+    TERMINAL_ACCEPTED_STATUSES,
     TrialOutcome,
-    compute_stability_metrics,
+    compute_stability_curve,
 )
 
 _TRAJ_KEYS = ("trajectories", "traces", "trajectory_irs")
@@ -40,6 +41,7 @@ _CAL_KEYS = ("calibration", "calibrations")
 
 __all__ = [
     "BundleData",
+    "common_cohort_task_ids",
     "BundleSummary",
     "RunRecord",
     "expand_document_for_report",
@@ -57,40 +59,62 @@ def _mean(values: Sequence[float | None]) -> float | None:
 
 
 def _assign_unique_trials(records: Sequence[RunRecord]) -> list[TrialOutcome]:
-    by_task: dict[str, list[RunRecord]] = defaultdict(list)
-    for rec in records:
-        by_task[rec.task_id].append(rec)
-    task_domain: dict[str, str] = {}
     outcomes: list[TrialOutcome] = []
-    for task_id, group in by_task.items():
-        domain = next((rec.domain for rec in group if rec.domain), "default")
-        task_domain[task_id] = domain
-        used: set[int] = set()
-        for rec in group:
-            if rec.domain != domain:
-                rec.domain = domain
-            idx = rec.trial_index
-            while idx in used:
-                idx += 1
-            used.add(idx)
-            rec.trial_index = idx
-            verdict = rec.verdict
-            if verdict not in ("pass", "fail", "ungradable"):
-                verdict = None
-            passed = rec.passed if verdict in ("pass", "fail") else None
-            outcomes.append(
-                TrialOutcome(
-                    task_id=task_id,
-                    trial_index=idx,
-                    domain=domain,
-                    status=rec.status if rec.status in _STATUSES else "completed",
-                    verdict=verdict,
-                    score_label_source="benchmark_passed",
-                    benchmark_passed=passed,
-                    workbench_passed=passed,
-                )
+    seen: set[tuple[str, int]] = set()
+    for rec in records:
+        key = (rec.task_id, rec.trial_index)
+        if key in seen:
+            raise CLIConfigError(
+                f"duplicate trial identity: task_id={rec.task_id!r}, trial_index={rec.trial_index}"
             )
+        seen.add(key)
+        verdict = rec.verdict if rec.verdict in ("pass", "fail", "ungradable") else None
+        if rec.status not in _STATUSES:
+            raise CLIConfigError(f"invalid trial status: {rec.status!r}")
+        outcomes.append(
+            TrialOutcome(
+                task_id=rec.task_id,
+                trial_index=rec.trial_index,
+                domain=rec.domain or "default",
+                status=rec.status,
+                verdict=verdict,
+                score_label_source="benchmark_passed",
+                benchmark_passed=rec.benchmark_passed,
+                workbench_passed=rec.workbench_passed,
+            )
+        )
     return outcomes
+
+
+def _gradable_task_counts(
+    records: Sequence[RunRecord], *, score_label_source: str = "benchmark_passed"
+) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for rec in records:
+        if rec.status not in TERMINAL_ACCEPTED_STATUSES:
+            continue
+        label = getattr(rec, score_label_source, None)
+        if isinstance(label, bool):
+            counts[rec.task_id] += 1
+    return counts
+
+
+def common_cohort_task_ids(
+    base_records: Sequence[RunRecord],
+    cand_records: Sequence[RunRecord],
+    k_max: int,
+    *,
+    score_label_source: str = "benchmark_passed",
+) -> list[str]:
+    """Tasks gradable for at least k_max trials on both sides, at one fixed k."""
+
+    base_counts = _gradable_task_counts(base_records, score_label_source=score_label_source)
+    cand_counts = _gradable_task_counts(cand_records, score_label_source=score_label_source)
+    return sorted(
+        task
+        for task in set(base_counts) & set(cand_counts)
+        if base_counts[task] >= k_max and cand_counts[task] >= k_max
+    )
 
 
 def _stability_dict(result: Any) -> dict[str, Any]:
@@ -114,12 +138,18 @@ def summarize_bundle(
     *,
     k: int = 3,
     cohort_task_ids: Sequence[str] | None = None,
+    total_tasks: int | None = None,
     min_coverage: float = 0.90,
     min_gradable_coverage: float = 0.90,
     bootstrap_samples: int = 2000,
     bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> BundleSummary:
-    """Compute normalized metrics with explicit metrics overlaying derived values."""
+    """Recompute metrics strictly from validated per-trial facts.
+
+    Explicit derived metric records are ignored for pass@k, pass^k, coverage,
+    gradable coverage, and guardrail violations; these are always derived from
+    the validated trial records on one fixed cohort using one shared k_max.
+    """
 
     if k < 1:
         raise CLIConfigError("k must be >= 1")
@@ -129,47 +159,34 @@ def summarize_bundle(
         cohort = sorted({str(task) for task in cohort_task_ids})
     else:
         cohort = observed_tasks
+    expected_total = len(cohort) if total_tasks is None else int(total_tasks)
+    if expected_total < len(cohort):
+        raise CLIConfigError("total_tasks cannot be smaller than the frozen cohort")
     outcomes = _assign_unique_trials(records)
     metric = bundle.explicit_metrics
 
-    stability_k: Any = None
-    stability_1: Any = None
+    summary = BundleSummary(k=k, records=records, cohort_tasks=cohort)
     if outcomes:
-        stability_k = compute_stability_metrics(
+        curve = compute_stability_curve(
             outcomes,
-            k=k,
-            cohort_mode="fixed_cohort",
             k_max=k,
+            cohort_mode="fixed_cohort",
             frozen_task_ids=cohort,
-            total_tasks=len(cohort),
+            total_tasks=expected_total,
             min_coverage=min_coverage,
             min_gradable_coverage=min_gradable_coverage,
             bootstrap_samples=bootstrap_samples,
             bootstrap_seed=bootstrap_seed,
         )
-        stability_1 = compute_stability_metrics(
-            outcomes,
-            k=1,
-            cohort_mode="fixed_cohort",
-            k_max=1,
-            frozen_task_ids=cohort,
-            total_tasks=len(cohort),
-            min_coverage=min_coverage,
-            min_gradable_coverage=min_gradable_coverage,
-            bootstrap_samples=min(bootstrap_samples, 200),
-            bootstrap_seed=bootstrap_seed,
-        )
-    summary = BundleSummary(k=k, records=records, cohort_tasks=cohort)
-    if stability_k is not None:
+        stability_k = curve[k - 1]
+        summary.pass_at_1 = curve[0].pass_at_k
         summary.pass_at_k = stability_k.pass_at_k
         summary.pass_pow_k = stability_k.pass_pow_k
         summary.task_coverage_k = stability_k.task_coverage_k
         summary.gradable_rate = stability_k.gradable_rate
         summary.stability = _stability_dict(stability_k)
-    if stability_1 is not None:
-        summary.pass_at_1 = stability_1.pass_at_k
-    else:
-        summary.pass_at_1 = None
+        summary.stability["curve"] = [_stability_dict(point) for point in curve]
+        summary.stability_curve = [_stability_dict(point) for point in curve]
 
     def metric_value(*names: str) -> Any:
         for name in names:
@@ -177,23 +194,6 @@ def summarize_bundle(
                 return metric[name]
         return None
 
-    explicit_k = _as_int(metric.get("k"))
-    explicit_applies = explicit_k is None or explicit_k == k
-    explicit_pass_at_1 = _as_float(metric_value("pass_at_1"))
-    if explicit_pass_at_1 is not None:
-        summary.pass_at_1 = explicit_pass_at_1
-    explicit_pass_at_k = _as_float(metric_value("pass_at_k"))
-    if explicit_pass_at_k is not None and explicit_applies:
-        summary.pass_at_k = explicit_pass_at_k
-    explicit_pow = _as_float(metric_value("pass_pow_k", "pass_hat_k", "pass_k"))
-    if explicit_pow is not None and explicit_applies:
-        summary.pass_pow_k = explicit_pow
-    explicit_coverage = _as_float(metric_value("task_coverage_k", "coverage"))
-    if explicit_coverage is not None and explicit_applies:
-        summary.task_coverage_k = explicit_coverage
-    explicit_gradable = _as_float(metric_value("gradable_rate", "gradable_coverage"))
-    if explicit_gradable is not None and explicit_applies:
-        summary.gradable_rate = explicit_gradable
     explicit_progress = _as_float(metric_value("progress_score"))
     if explicit_progress is not None:
         summary.progress_score = explicit_progress
@@ -231,7 +231,7 @@ def summarize_bundle(
     summary.prefix_cache_hit_rate = (
         explicit_prefix if explicit_prefix is not None else _mean(prefix_values)
     )
-    solved = sum(1 for rec in records if rec.passed is True)
+    solved = sum(1 for rec in records if rec.benchmark_passed is True)
     summary.solved_count = solved
     computed_cost_per_solved = None
     if solved > 0:
@@ -240,7 +240,7 @@ def summarize_bundle(
             for rec in records
         ]
         usable_spend = [value for value in spend if value is not None]
-        if usable_spend:
+        if usable_spend and len(usable_spend) == len(records):
             computed_cost_per_solved = sum(usable_spend) / solved
     if explicit_cost_per_solved is not None:
         summary.cost_per_solved = explicit_cost_per_solved
@@ -249,20 +249,9 @@ def summarize_bundle(
     else:
         summary.cost_per_solved = computed_cost_per_solved
 
-    explicit_guard = bundle.explicit_guardrail_violations
-    if explicit_guard is None:
-        metric_guard = metric_value("guardrail_violations", "guardrail_violation_count")
-        if isinstance(metric_guard, int) and not isinstance(metric_guard, bool):
-            explicit_guard = metric_guard
-        elif isinstance(metric_guard, list):
-            explicit_guard = len(metric_guard)
-    if explicit_guard is not None:
-        summary.guardrail_violations = int(explicit_guard)
-    else:
-        summary.guardrail_violations = sum(
-            max(1, rec.guardrail_violation_count) if rec.guardrail_violated is True else 0
-            for rec in records
-        )
+    summary.guardrail_violations = sum(
+        max(0, int(rec.guardrail_violation_count)) for rec in records
+    )
     return summary
 
 
@@ -288,6 +277,7 @@ def summary_as_dict(summary: BundleSummary) -> dict[str, Any]:
         "guardrail_violations": summary.guardrail_violations,
         "solved_count": summary.solved_count,
         "stability": summary.stability,
+        "stability_curve": getattr(summary, "stability_curve", []),
     }
 
 

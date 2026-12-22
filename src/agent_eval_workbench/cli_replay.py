@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import Mapping
+import inspect
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,14 @@ from agent_eval_workbench.cli_common import (
     redact_payload,
     write_json_file,
 )
+from agent_eval_workbench.cli_run_exec import (
+    benchmark_reward_grader,
+    build_domain_env,
+    build_domain_tools,
+    load_target_object,
+    task_map_from_metadata,
+)
+from agent_eval_workbench.gateway.client import CassetteMismatchError
 from agent_eval_workbench.harness.checkpoint import (
     CheckpointError,
     CheckpointNotFoundError,
@@ -157,9 +166,54 @@ def _validate_step(bundle: EvalBundle, trace_id: str, from_step: int) -> None:
         raise CLIConfigError(f"missing checkpoint snapshot for {ref!r}")
 
 
-def _responder_from_trajectory(trajectory: Any) -> Any:
+def _message_text(messages: Any) -> str:
+    if not isinstance(messages, Sequence) or isinstance(messages, (str, bytes)):
+        return ""
+    parts: list[str] = []
+    for message in messages:
+        if isinstance(message, Mapping):
+            content = message.get("content")
+            if isinstance(content, str):
+                parts.append(content)
+            name = message.get("name")
+            if isinstance(name, str):
+                parts.append(name)
+        else:
+            parts.append(str(message))
+    return "\n".join(parts)
+
+
+def _messages_sequence(messages: Any) -> list[Mapping[str, Any]]:
+    if not isinstance(messages, Sequence) or isinstance(messages, (str, bytes)):
+        return []
+    return [item for item in messages if isinstance(item, Mapping)]
+
+
+def _has_injected_hint(messages: Any) -> bool:
+    for message in _messages_sequence(messages):
+        if message.get("name") == "counterfactual_hint":
+            return True
+    return False
+
+
+def _responder_from_trajectory(
+    trajectory: Any,
+    *,
+    from_step: int = 0,
+    metadata: Mapping[str, Any] | None = None,
+) -> Any:
+    """Match recorded responses by step and validate prompt/messages inputs.
+
+    Never fabricates a fallback completion: an unmatched step or altered input
+    raises an explicit CassetteMismatchError, which paired replay records as an
+    ungradable/error trial.
+    """
+
     recorded: dict[int, dict[str, Any]] = {}
+    prior_content: dict[int, list[str]] = {}
+    accumulated: list[str] = []
     for step in trajectory.steps:
+        prior_content[step.step_index] = list(accumulated)
         if step.actor_type == "agent" or step.role == "assistant":
             recorded[step.step_index] = {
                 "content": step.content,
@@ -172,15 +226,256 @@ def _responder_from_trajectory(trajectory: Any) -> Any:
                     for call in step.tool_calls
                 ],
             }
+            if isinstance(step.content, str) and step.content:
+                accumulated.append(step.content)
+    expected_system_prompt = None
+    if isinstance(metadata, Mapping):
+        value = metadata.get("system_prompt")
+        if isinstance(value, str):
+            expected_system_prompt = value
 
     def responder(messages: Any = None, step_index: int | None = None, **kwargs: Any) -> Any:
-        if step_index is not None and step_index in recorded:
-            return copy.deepcopy(recorded[step_index])
-        if step_index is not None and str(step_index) in recorded:
-            return copy.deepcopy(recorded[str(step_index)])
-        return {"content": "replay complete", "tool_calls": []}
+        if step_index is None:
+            raise CassetteMismatchError(
+                "cassette_mismatch: responder input missing step_index; "
+                "no recorded response matches"
+            )
+        try:
+            key = int(step_index)
+        except (TypeError, ValueError) as exc:
+            raise CassetteMismatchError("cassette_mismatch: invalid step_index") from exc
+        if key not in recorded:
+            raise CassetteMismatchError(
+                f"cassette_mismatch: no recorded response matches step_index={key}"
+            )
+        if not _messages_sequence(messages):
+            raise CassetteMismatchError(
+                "cassette_mismatch: no messages supplied to match recorded response"
+            )
+        if _has_injected_hint(messages):
+            raise CassetteMismatchError(
+                "cassette_mismatch: injected hint changes context; no recorded response matches"
+            )
+        if expected_system_prompt is not None:
+            system_messages = [
+                item
+                for item in _messages_sequence(messages)
+                if str(item.get("role", "")).lower() == "system"
+            ]
+            if system_messages and system_messages[0].get("content") != expected_system_prompt:
+                raise CassetteMismatchError(
+                    "cassette_mismatch: system prompt differs from recorded context"
+                )
+        text = _message_text(messages)
+        for required in prior_content.get(key, []):
+            if required and required not in text:
+                raise CassetteMismatchError(
+                    "cassette_mismatch: message history differs from recorded context"
+                )
+        return copy.deepcopy(recorded[key])
 
     return responder
+
+
+def _intervention_mismatch_responder(reason: str) -> Any:
+    def responder(messages: Any = None, step_index: int | None = None, **kwargs: Any) -> Any:
+        message = (
+            "cassette_mismatch: no recorded response matches "
+            f"intervention-modified input ({reason})"
+        )
+        raise CassetteMismatchError(message)
+
+    return responder
+
+
+def _invoke_custom_responder(
+    fn: Any,
+    messages: Any,
+    step_index: int | None,
+    extra: Mapping[str, Any],
+) -> Any:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return fn(messages=messages, step_index=step_index, **dict(extra))
+    if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()):
+        return fn(messages=messages, step_index=step_index, **dict(extra))
+    kwargs: dict[str, Any] = {}
+    if "messages" in params:
+        kwargs["messages"] = messages
+    if "step_index" in params:
+        kwargs["step_index"] = step_index
+    for name in params:
+        if name not in kwargs and name in extra:
+            kwargs[name] = extra[name]
+    if kwargs:
+        return fn(**kwargs)
+    positional = [
+        param
+        for param in params.values()
+        if param.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if positional:
+        return fn(messages)
+    return fn()
+
+
+def _wrap_custom_responder(fn: Any) -> Any:
+    async def responder(messages: Any = None, step_index: int | None = None, **kwargs: Any) -> Any:
+        outcome = _invoke_custom_responder(fn, messages, step_index, kwargs)
+        if inspect.isawaitable(outcome):
+            outcome = await outcome
+        if outcome is None:
+            raise CassetteMismatchError(
+                "cassette_mismatch: custom responder returned no matching response"
+            )
+        return outcome
+
+    return responder
+
+
+def _response_map_rule_matches(
+    condition: Mapping[str, Any],
+    *,
+    text: str,
+    system_text: str,
+    hint_text: str,
+    memory_text: str,
+    arm: str,
+) -> bool:
+    def _strings(value: Any) -> list[str]:
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return [str(item) for item in value if item is not None]
+        return [str(value)]
+
+    for key, value in condition.items():
+        if key == "arm":
+            if str(value) != arm:
+                return False
+        elif key in ("has_intervention", "intervention"):
+            if bool(value) is not (arm != "control"):
+                return False
+        elif key == "contains":
+            if any(item not in text for item in _strings(value)):
+                return False
+        elif key in ("messages_contains", "message_contains"):
+            if any(item not in text for item in _strings(value)):
+                return False
+        elif key in ("system_prompt_contains", "prompt_contains"):
+            if any(item not in system_text for item in _strings(value)):
+                return False
+        elif key in ("hint_contains", "hint"):
+            if any(str(item) not in hint_text for item in _strings(value)):
+                return False
+        elif key in ("memory_contains", "memory"):
+            if any(str(item) not in memory_text for item in _strings(value)):
+                return False
+        elif key in ("not_contains", "forbidden_contains"):
+            if any(item in text for item in _strings(value)):
+                return False
+        else:
+            return False
+    return True
+
+
+def _response_map_responder(data: Any, *, arm: str) -> Any:
+    rules: list[Mapping[str, Any]] = []
+    default_response: Any = None
+    if isinstance(data, Mapping):
+        raw_rules = data.get("rules")
+        if raw_rules is None:
+            raw_rules = data.get("responses")
+        if isinstance(raw_rules, Sequence) and not isinstance(raw_rules, (str, bytes, Mapping)):
+            for item in raw_rules:
+                if isinstance(item, Mapping):
+                    rules.append(item)
+        if "default" in data:
+            default_response = data.get("default")
+        elif "fallback" in data:
+            default_response = data.get("fallback")
+        elif any(key in data for key in ("control", "treatment")) and not rules:
+            if arm in data:
+                default_response = data[arm]
+            elif "default" in data:
+                default_response = data["default"]
+        elif not rules and any(key in data for key in ("content", "tool_calls", "response")):
+            default_response = data.get("response", data)
+
+    def responder(messages: Any = None, step_index: int | None = None, **kwargs: Any) -> Any:
+        text = _message_text(messages)
+        system_parts = [
+            str(item.get("content") or "")
+            for item in _messages_sequence(messages)
+            if str(item.get("role", "")).lower() == "system"
+        ]
+        hint_parts = [
+            str(item.get("content") or "")
+            for item in _messages_sequence(messages)
+            if item.get("name") == "counterfactual_hint"
+            or "hint" in str(item.get("name") or "").lower()
+        ]
+        memory_parts = [
+            str(item.get("content") or "")
+            for item in _messages_sequence(messages)
+            if "memory" in str(item.get("content") or "").lower()
+        ]
+        context = {
+            "text": text,
+            "system_text": "\n".join(system_parts),
+            "hint_text": "\n".join(hint_parts) or text,
+            "memory_text": "\n".join(memory_parts) or text,
+            "arm": arm,
+        }
+        for rule in rules:
+            condition = rule.get("when", rule.get("if", {}))
+            if isinstance(condition, Mapping) and _response_map_rule_matches(
+                condition,
+                text=context["text"],
+                system_text=context["system_text"],
+                hint_text=context["hint_text"],
+                memory_text=context["memory_text"],
+                arm=arm,
+            ):
+                if "response" in rule:
+                    return copy.deepcopy(rule["response"])
+                return copy.deepcopy(
+                    {key: value for key, value in rule.items() if key not in ("when", "if")}
+                )
+        if default_response is not None:
+            return copy.deepcopy(default_response)
+        raise CassetteMismatchError(
+            "cassette_mismatch: no response-map rule matched the replay input"
+        )
+
+    return responder
+
+
+def _load_response_map(value: Any) -> Any:
+    if isinstance(value, (Mapping, list)):
+        return value
+    text = str(value)
+    candidate = Path(text)
+    if candidate.is_file():
+        data = load_json_or_jsonl(candidate)
+        return data
+    return parse_json_stdin_style(text)
+
+
+def _build_replay_engine(task: Any) -> ReplayEngine:
+    if task is None:
+        return ReplayEngine()
+    env, _ = build_domain_env(
+        task.model_dump(mode="json"),
+        fault_rate=0.0,
+        seed=0,
+        task_id=task.task_id,
+        trial_index=0,
+    )
+    tools = build_domain_tools(env, domain=task.domain, task_id=task.task_id)
+    return ReplayEngine(tools=tools, sandbox=env)
 
 
 def _resolve_prompt_or_file(value: str) -> str:
@@ -267,6 +562,8 @@ def execute_replay(
     override_context_policy: str | None = None,
     trials: int = 1,
     out: str | Path | None = None,
+    responder: Any = None,
+    response_map: Any = None,
 ) -> Path:
     """Run a replay mode and persist a redacted replay artifact beside the source bundle."""
 
@@ -318,14 +615,50 @@ def execute_replay(
             override_context_policy=override_context_policy,
         )
         patch = CounterfactualPatch.model_validate(patch_data)
-        responder = _responder_from_trajectory(trajectory)
-
-        def grader(replay_trajectory: Any = None) -> bool | None:
-            if replay_trajectory is None:
-                return None
-            return replay_trajectory.status == "completed"
-
-        runner = PairedCounterfactualRunner(engine, redactor=redactor)
+        task_map = task_map_from_metadata(bundle.execution_metadata)
+        tau_task = task_map.get(trajectory.task_id)
+        custom_fn: Any = None
+        if responder is not None and response_map is not None:
+            raise CLIConfigError("pass either responder or response_map, not both")
+        if responder is not None:
+            target = responder
+            if isinstance(target, str):
+                target = load_target_object(target)
+            if not callable(target):
+                raise CLIConfigError("responder must be callable")
+            custom_fn = target
+        if custom_fn is not None:
+            control_responder = _wrap_custom_responder(custom_fn)
+            treatment_responder = _wrap_custom_responder(custom_fn)
+        elif response_map is not None:
+            map_doc = _load_response_map(response_map)
+            control_responder = _response_map_responder(map_doc, arm="control")
+            treatment_responder = _response_map_responder(map_doc, arm="treatment")
+        else:
+            source_responder = _responder_from_trajectory(
+                trajectory,
+                from_step=from_step,
+                metadata=bundle.execution_metadata,
+            )
+            control_responder = source_responder
+            interventions = [
+                name
+                for name, value in (
+                    ("override_system_prompt", patch.override_system_prompt),
+                    ("inject_hint", patch.inject_hint),
+                    ("patch_memory", patch.patch_memory),
+                    ("override_context_policy", patch.override_context_policy),
+                )
+                if value is not None
+            ]
+            treatment_responder = (
+                _intervention_mismatch_responder(",".join(interventions))
+                if interventions
+                else source_responder
+            )
+        grader = benchmark_reward_grader(tau_task)
+        replay_engine = _build_replay_engine(tau_task) if tau_task is not None else engine
+        runner = PairedCounterfactualRunner(replay_engine, redactor=redactor)
         try:
             report = asyncio.run(
                 runner.run(
@@ -335,8 +668,8 @@ def execute_replay(
                     store,
                     patch,
                     trials_per_arm=trials,
-                    control_responder=responder,
-                    treatment_responder=responder,
+                    control_responder=control_responder,
+                    treatment_responder=treatment_responder,
                     grader=grader,
                 )
             )

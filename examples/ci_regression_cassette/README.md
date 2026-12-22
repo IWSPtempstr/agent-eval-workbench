@@ -1,15 +1,18 @@
 # Offline CI Regression Cassette
 
-This directory is a checked-in, secret-free cassette recording used by the
-GitHub Actions `eval-regression-gate` job. It contains one immutable
-`EvalBundle` snapshot (`<bundle_id>.eval.json`) with three tasks
-(`retail-ci-001`, `airline-ci-001`, `telecom-ci-001`) and three trials per task,
-whose derived evaluation/cost records live under
-`execution_metadata.derived`.
+This directory is a checked-in, secret-free offline fixture used by the GitHub
+Actions `eval-regression-gate` job. It contains:
+
+- `tasks.json` — a tau2 retail dataset with three tasks (`retail-ci-001`,
+  `retail-ci-002`, `retail-ci-003`), run for three trials each.
+- `responses.json` — recorded offline LLM responses keyed strictly by
+  `(task_id, trial_index, step_index)`, with recorded model/seed/domain
+  metadata. Each recorded response drives real sandbox tool calls and a fresh
+  `BenchmarkRewardPolicy` / `HybridJudgeEvaluator` evaluation.
 
 ## How CI produces `candidate.eval.json`
 
-CI regenerates a fresh candidate bundle entirely offline from this cassette:
+CI executes the candidate entirely offline with zero network calls:
 
 ```bash
 agenteval run \
@@ -25,15 +28,18 @@ agenteval run \
   --out runs/ci_candidate.eval.json
 ```
 
-Because the recording includes complete `execution_metadata.cli` metadata
-matching those flags, offline replay emits the recorded `EvalBundle` without
-any network access.
+The runner loads `tasks.json`, replays `responses.json` step by step, executes
+the retail domain sandbox tools, and freshly computes `EvaluationResult`,
+`CostResult`, and `MetricsResult` records under
+`execution_metadata.derived`. A wrong model, seed, domain, or unrecorded step
+fails with `cassette_mismatch` (exit 1). No pre-baked EvalBundle snapshot is
+emitted.
 
 ## How CI diffs and gates the candidate
 
-CI then runs the regression and threshold gate against the checked-in baseline
-`examples/ci_baseline.eval.json` (identical content subset) and appends the GFM
-summary to the workflow step summary:
+CI compares the fresh candidate against the checked-in baseline
+`examples/ci_baseline.eval.json` (regenerated from the same offline command) and
+appends the GFM summary to the workflow step summary:
 
 ```bash
 agenteval gate runs/ci_candidate.eval.json \
@@ -50,14 +56,8 @@ agenteval gate runs/ci_candidate.eval.json \
   --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 ```
 
-The gate verifies cassette equivalence, pass^3 (`pass_hat_k`), task coverage,
-gradable coverage, cost per solved task, guardrail violations, and baseline
-regression in percentage points. CI also exports a zero-Node.js HTML report
-from the candidate with `agenteval bundle` for artifact upload.
-
-## Updating the fixtures
-
-Regenerate both the baseline and this cassette together using the
-`CassetteStore.json_store` content-addressed writer so the recording keeps a
-valid `bundle_id` and canonical JSON. Never place credentials or live provider
-responses in this directory.
+The gate verifies request/task/cassette compatibility (not byte equality of
+derived verdicts), pass^3 (`pass_hat_k`), task coverage, gradable coverage, cost
+per solved task, guardrail violations, and baseline regression in percentage
+points. CI also exports a zero-Node.js HTML report from the candidate with
+`agenteval bundle` for artifact upload.

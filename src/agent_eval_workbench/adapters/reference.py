@@ -167,6 +167,7 @@ class ReferenceToolCallingAdapter(AgentAdapter):
                 reasoning_summary=outcome.reasoning_content,
                 tool_calls=tool_calls,
                 usage=normalize_usage(outcome.usage),
+                cost_usd=outcome.cost_usd,
             )
         if not isinstance(outcome, Mapping):
             raise AdapterProtocolError(

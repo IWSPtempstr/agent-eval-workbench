@@ -49,6 +49,7 @@ class GatewayResponse(BaseModel):
     reasoning_content: str | None = None
     tool_calls: tuple[dict[str, Any], ...] = ()
     usage: dict[str, Any] | None = None
+    cost_usd: float | None = Field(default=None, ge=0)
     ttft_ms: float | None = None
     tpot_ms: float | None = None
     attempts: int = 1

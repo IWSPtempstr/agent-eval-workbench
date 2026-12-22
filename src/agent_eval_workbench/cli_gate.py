@@ -15,17 +15,18 @@ from rich.table import Table
 from agent_eval_workbench.cli_bundles import (
     BundleData,
     BundleSummary,
+    common_cohort_task_ids,
     extract_bundle_data,
     load_bundle_document,
     summarize_bundle,
     summary_as_dict,
 )
 from agent_eval_workbench.cli_cassette import (
-    bundle_subset,
+    bundle_cli_metadata,
     load_cassette_source,
 )
-from agent_eval_workbench.cli_common import CLIConfigError
-from agent_eval_workbench.schemas.primitives import canonical_json
+from agent_eval_workbench.cli_common import CLIConfigError, parse_json_document
+from agent_eval_workbench.cli_run_cassette import _metadata_mismatch
 
 console = Console()
 
@@ -161,11 +162,14 @@ def execute_diff(
     cand_data = extract_bundle_data(cand_path, cand_doc)
     base_tasks = sorted({rec.task_id for rec in base_data.records})
     cand_tasks = sorted({rec.task_id for rec in cand_data.records})
-    cohort = base_tasks or cand_tasks
+    common_cohort = common_cohort_task_ids(base_data.records, cand_data.records, k)
+    cohort = common_cohort
+    expected_total = len(base_tasks)
     base_summary = summarize_bundle(
         base_data,
         k=k,
         cohort_task_ids=cohort,
+        total_tasks=expected_total,
         min_coverage=min_coverage,
         min_gradable_coverage=min_gradable_coverage,
     )
@@ -173,6 +177,7 @@ def execute_diff(
         cand_data,
         k=k,
         cohort_task_ids=cohort,
+        total_tasks=expected_total,
         min_coverage=min_coverage,
         min_gradable_coverage=min_gradable_coverage,
     )
@@ -232,7 +237,8 @@ def execute_diff(
             or cand_summary.stability.get("cohort_id"),
             "task_ids": cohort,
             "task_count": len(cohort),
-            "common_tasks": sorted(set(base_tasks) & set(cand_tasks)),
+            "expected_task_count": expected_total,
+            "common_tasks": common_cohort,
             "base_only_tasks": sorted(set(base_tasks) - set(cand_tasks)),
             "candidate_only_tasks": sorted(set(cand_tasks) - set(base_tasks)),
         },
@@ -363,24 +369,127 @@ def _diff_table(payload: Mapping[str, Any], *, k: int) -> Table:
     return table
 
 
+def _trajectory_identities(document: Any) -> list[tuple[str, int]]:
+    if not isinstance(document, Mapping):
+        return []
+    trajectories: Any = None
+    for key in ("trajectories", "traces", "trajectory_irs"):
+        if isinstance(document.get(key), (list, tuple)):
+            trajectories = document[key]
+            break
+    if trajectories is None and isinstance(document.get("runs"), (list, tuple)):
+        trajectories = []
+        for item in document["runs"]:
+            if isinstance(item, Mapping):
+                traj = item.get("trajectory") or item.get("trace") or item.get("trajectory_ir")
+                if isinstance(traj, Mapping):
+                    trajectories.append(traj)
+    if not isinstance(trajectories, (list, tuple)):
+        return []
+    identities: list[tuple[str, int]] = []
+    for item in trajectories:
+        if not isinstance(item, Mapping):
+            continue
+        task_id = item.get("task_id") or item.get("taskId")
+        trial_index = item.get("trial_index", 0)
+        if task_id is None:
+            continue
+        try:
+            trial = int(trial_index)
+        except (TypeError, ValueError):
+            trial = 0
+        identities.append((str(task_id), trial))
+    return sorted(identities)
+
+
+def _response_cassette_tasks(source: Any) -> list[str]:
+    candidate = Path(source.path)
+    directory = candidate if candidate.is_dir() else candidate.parent
+    tasks_path = directory / "tasks.json"
+    if tasks_path.is_file():
+        try:
+            document = parse_json_document(tasks_path)
+        except CLIConfigError:
+            document = None
+        if isinstance(document, Mapping) and isinstance(document.get("tasks"), list):
+            ids = [
+                str(item.get("task_id") or item.get("id"))
+                for item in document["tasks"]
+                if isinstance(item, Mapping) and (item.get("task_id") or item.get("id"))
+            ]
+            if ids:
+                return sorted(set(ids))
+        if isinstance(document, list):
+            ids = [
+                str(item.get("task_id") or item.get("id"))
+                for item in document
+                if isinstance(item, Mapping) and (item.get("task_id") or item.get("id"))
+            ]
+            if ids:
+                return sorted(set(ids))
+    return sorted({str(key[0]) for key in source.task_responses})
+
+
 def _verify_cassette_gate(path: str | Path, candidate_doc: Any) -> tuple[bool, str]:
     try:
         source = load_cassette_source(path)
     except Exception as exc:  # noqa: BLE001 - all cassette load failures are mismatch gates
         return False, f"cassette_mismatch: {exc}"
+    candidate_meta = bundle_cli_metadata(candidate_doc)
+    candidate_identities = _trajectory_identities(candidate_doc)
+    if source.is_response_cassette:
+        if not candidate_identities:
+            return False, "cassette_mismatch: candidate bundle has no trajectories"
+        if source.response_metadata:
+            if not candidate_meta:
+                return False, "cassette_mismatch: candidate has no request metadata"
+            mismatch = _metadata_mismatch(source.response_metadata, candidate_meta)
+            if mismatch is not None:
+                return False, f"cassette_mismatch: {mismatch}"
+        expected_cassette_sha = source.fingerprint
+        candidate_cassette_sha = candidate_meta.get("cassette_sha256")
+        if (
+            expected_cassette_sha is not None
+            and candidate_cassette_sha is not None
+            and candidate_cassette_sha != expected_cassette_sha
+        ):
+            return False, "cassette_mismatch: candidate was produced from a different cassette"
+        task_ids = _response_cassette_tasks(source)
+        trials_value = source.response_metadata.get("trials")
+        try:
+            trials = int(trials_value) if trials_value is not None else None
+        except (TypeError, ValueError):
+            trials = None
+        if task_ids and trials is not None:
+            expected = sorted(
+                (task_id, trial_index)
+                for task_id in task_ids
+                for trial_index in range(max(1, trials))
+            )
+            if sorted(set(candidate_identities)) != expected:
+                return (
+                    False,
+                    "cassette_mismatch: candidate tasks/trials do not match cassette dataset",
+                )
+        return True, "candidate request/task metadata matches recorded response cassette"
     if not source.bundles:
         return False, "cassette_mismatch: cassette contains no EvalBundle recording"
-    candidate_subset = bundle_subset(candidate_doc)
-    if not candidate_subset:
-        return False, "cassette_mismatch: candidate bundle has no EvalBundle payload"
-    candidate_text = canonical_json(candidate_subset)
+    if not candidate_identities:
+        return False, "cassette_mismatch: candidate bundle has no trajectories"
+    reasons: list[str] = []
     for bundle in source.bundles:
-        stored_subset = bundle_subset(bundle)
-        if not stored_subset:
-            continue
-        if canonical_json(stored_subset) == candidate_text:
-            return True, "candidate matches recorded cassette bundle"
-    return False, "cassette_mismatch: candidate bundle differs from recorded cassette"
+        stored_meta = bundle_cli_metadata(bundle)
+        if stored_meta:
+            mismatch = _metadata_mismatch(stored_meta, candidate_meta)
+            if mismatch is not None:
+                reasons.append(mismatch)
+                continue
+        stored_identities = sorted(set(_trajectory_identities(bundle)))
+        if stored_identities == sorted(set(candidate_identities)):
+            return True, "candidate request/tasks match recorded cassette bundle"
+        reasons.append("recorded trajectory task/trial identities differ from candidate")
+    detail = reasons[0] if reasons else "no matching cassette recording"
+    return False, f"cassette_mismatch: {detail}"
 
 
 def execute_gate(
@@ -409,15 +518,17 @@ def execute_gate(
     if baseline is not None:
         base_path, base_doc = load_bundle_document(baseline)
         baseline_data = extract_bundle_data(base_path, base_doc)
-        cohort = sorted({rec.task_id for rec in baseline_data.records})
-        if not cohort:
-            cohort = sorted({rec.task_id for rec in cand_data.records})
+        baseline_tasks = sorted({rec.task_id for rec in baseline_data.records})
+        cohort = common_cohort_task_ids(baseline_data.records, cand_data.records, k)
+        expected_total = len(baseline_tasks)
     else:
         cohort = sorted({rec.task_id for rec in cand_data.records})
+        expected_total = len(cohort)
     cand_summary = summarize_bundle(
         cand_data,
         k=k,
         cohort_task_ids=cohort,
+        total_tasks=expected_total,
         min_coverage=min_coverage,
         min_gradable_coverage=min_gradable_coverage,
     )
@@ -490,7 +601,7 @@ def execute_gate(
         ">=",
     )
     cost_value = cand_summary.cost_per_solved
-    cost_ok = cost_value is None or cost_value <= max_cost_per_solved
+    cost_ok = cost_value is not None and cost_value <= max_cost_per_solved
     add_check(
         "cost_per_solved",
         cost_value,
@@ -499,7 +610,7 @@ def execute_gate(
         (
             f"cost/solved={_fmt(cost_value)} <= {max_cost_per_solved:.4f}"
             if cost_value is not None
-            else "cost/solved not recorded"
+            else "cost/solved UNCOMPUTABLE: missing cost on non-empty cohort"
         ),
         "<=",
     )
@@ -519,6 +630,7 @@ def execute_gate(
             baseline_data,
             k=k,
             cohort_task_ids=cohort,
+            total_tasks=expected_total,
             min_coverage=min_coverage,
             min_gradable_coverage=min_gradable_coverage,
         )

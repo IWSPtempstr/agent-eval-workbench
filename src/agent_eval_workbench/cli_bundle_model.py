@@ -56,6 +56,9 @@ class RunRecord:
     status: str = "completed"
     verdict: str | None = None
     passed: bool | None = None
+    benchmark_passed: bool | None = None
+    workbench_passed: bool | None = None
+    score_label_source: str | None = None
     progress_score: float | None = None
     efficiency_score: float | None = None
     guardrail_violated: bool | None = None
@@ -110,6 +113,7 @@ class BundleSummary:
     guardrail_violations: int = 0
     solved_count: int = 0
     stability: dict[str, Any] = field(default_factory=dict)
+    stability_curve: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _doc_mapping(value: Any) -> dict[str, Any]:
@@ -286,11 +290,17 @@ class _Collector:
             return
         if any(key in data for key in _TRAJ_KEYS):
             self.collect_from(data, ctx)
+            su_context = dict(ctx)
+            execution = data.get("execution_metadata")
+            if isinstance(execution, Mapping):
+                for map_key in ("suite_by_trace", "task_suites", "task_metadata"):
+                    if isinstance(execution.get(map_key), Mapping):
+                        su_context[map_key] = execution[map_key]
             for key in _TRAJ_KEYS:
                 if key not in data:
                     continue
                 for item in _sequence(data.get(key)):
-                    self.add_trajectory(item, ctx)
+                    self.add_trajectory(item, su_context)
             return
         if "runs" in data:
             self.collect_from(data, ctx)
@@ -389,7 +399,20 @@ def _record_from_trajectory(
 ) -> RunRecord:
     trace_id = str(entry.get("trace_id") or entry.get("id") or f"trace-{index + 1}")
     task_id = str(entry.get("task_id") or entry.get("taskId") or trace_id)
-    suite = _normalize_suite(entry.get("suite") or entry.get("split") or ctx.get("suite"))
+    trace_id_value = str(entry.get("trace_id") or entry.get("id") or f"trace-{index + 1}")
+    task_id_value = str(entry.get("task_id") or entry.get("taskId") or trace_id_value)
+    suite_value = entry.get("suite") or entry.get("split") or entry.get("suite_type")
+    if suite_value is None and isinstance(ctx.get("suite_by_trace"), Mapping):
+        suite_value = ctx["suite_by_trace"].get(trace_id_value)
+    if suite_value is None and isinstance(ctx.get("task_suites"), Mapping):
+        suite_value = ctx["task_suites"].get(task_id_value)
+    if suite_value is None and isinstance(ctx.get("task_metadata"), Mapping):
+        meta = ctx["task_metadata"].get(task_id_value)
+        if isinstance(meta, Mapping):
+            suite_value = meta.get("suite_type") or meta.get("suite")
+    if suite_value is None:
+        suite_value = ctx.get("suite")
+    suite = _normalize_suite(suite_value)
     agent_meta = entry.get("agent_meta") if isinstance(entry.get("agent_meta"), Mapping) else {}
     model = (
         entry.get("model")
@@ -399,9 +422,13 @@ def _record_from_trajectory(
         or "unknown"
     )
     domain = entry.get("domain") or ctx.get("domain") or "default"
-    status = str(entry.get("status") or "completed")
-    if status not in _STATUSES:
+    raw_status = entry.get("status")
+    if raw_status is None:
         status = "completed"
+    else:
+        status = str(raw_status)
+        if status not in _STATUSES:
+            raise CLIConfigError(f"invalid trajectory status: {status!r}")
     return RunRecord(
         trace_id=trace_id,
         task_id=task_id,
@@ -415,6 +442,20 @@ def _record_from_trajectory(
         status=status,
         trajectory=dict(entry),
     )
+
+
+def _normalize_verdict_token(raw: Any) -> tuple[str | None, bool | None]:
+    if isinstance(raw, bool):
+        return ("pass" if raw else "fail"), raw
+    if isinstance(raw, str):
+        token = raw.strip().lower().replace("-", "_")
+        if token in {"pass", "passed", "positive", "success", "ok", "true"}:
+            return "pass", True
+        if token in {"fail", "failed", "negative", "failure", "false"}:
+            return "fail", False
+        if token in {"ungradable", "unscorable", "unknown", "none", "not_applicable"}:
+            return "ungradable", None
+    return None, None
 
 
 def _verdict_from_eval(evaluation: Mapping[str, Any] | None) -> tuple[str | None, bool | None]:
@@ -432,16 +473,9 @@ def _verdict_from_eval(evaluation: Mapping[str, Any] | None) -> tuple[str | None
         if evaluation.get(key) is not None:
             raw = evaluation.get(key)
             break
-    if isinstance(raw, bool):
-        return ("pass" if raw else "fail"), raw
-    if isinstance(raw, str):
-        token = raw.strip().lower().replace("-", "_")
-        if token in {"pass", "passed", "positive", "success", "ok", "true"}:
-            return "pass", True
-        if token in {"fail", "failed", "negative", "failure", "false"}:
-            return "fail", False
-        if token in {"ungradable", "unscorable", "unknown", "none", "not_applicable"}:
-            return "ungradable", None
+    verdict, passed = _normalize_verdict_token(raw)
+    if verdict is not None:
+        return verdict, passed
     for key in ("benchmark_passed", "workbench_passed", "passed"):
         value = evaluation.get(key)
         if isinstance(value, bool):
@@ -449,11 +483,39 @@ def _verdict_from_eval(evaluation: Mapping[str, Any] | None) -> tuple[str | None
     return None, None
 
 
+def _labels_from_eval(
+    evaluation: Mapping[str, Any] | None, legacy_passed: bool | None
+) -> tuple[bool | None, bool | None]:
+    """Keep benchmark_passed and workbench_passed strictly separate."""
+
+    if not evaluation:
+        return None, None
+    benchmark = evaluation.get("benchmark_passed")
+    benchmark_passed = benchmark if isinstance(benchmark, bool) else None
+    workbench = evaluation.get("workbench_passed")
+    workbench_passed = workbench if isinstance(workbench, bool) else None
+    source = evaluation.get("score_label_source")
+    if isinstance(source, str):
+        token = source.strip().lower()
+        if token == "benchmark_passed" and benchmark_passed is None and legacy_passed is not None:
+            benchmark_passed = legacy_passed
+        if token == "workbench_passed" and workbench_passed is None and legacy_passed is not None:
+            workbench_passed = legacy_passed
+    if benchmark_passed is None and workbench_passed is None and legacy_passed is not None:
+        # Legacy evaluation records carry only a single verdict/passed value.
+        # Populate only the benchmark lens rather than collapsing both lenses.
+        benchmark_passed = legacy_passed
+    return benchmark_passed, workbench_passed
+
+
 def _finalize_record(rec: RunRecord) -> None:
     evaluation = rec.evaluation or {}
     cost = rec.cost or {}
     attribution = rec.attribution or {}
     rec.verdict, rec.passed = _verdict_from_eval(evaluation)
+    rec.benchmark_passed, rec.workbench_passed = _labels_from_eval(evaluation, rec.passed)
+    source = evaluation.get("score_label_source")
+    rec.score_label_source = str(source) if isinstance(source, str) and source else None
     rec.progress_score = _as_float(
         evaluation.get("progress_score") if evaluation.get("progress_score") is not None else None
     )
@@ -476,11 +538,12 @@ def _finalize_record(rec: RunRecord) -> None:
         if cost.get("calibrated_est_cps") is not None
         else evaluation.get("calibrated_est_cps")
     )
-    rec.cost_per_run = _as_float(
-        cost.get("cost_per_run")
-        if cost.get("cost_per_run") is not None
-        else (cost.get("execution_cost_usd") or evaluation.get("cost_per_run"))
-    )
+    _cost_per_run = cost.get("cost_per_run")
+    if _cost_per_run is None:
+        _cost_per_run = cost.get("execution_cost_usd")
+    if _cost_per_run is None:
+        _cost_per_run = evaluation.get("cost_per_run")
+    rec.cost_per_run = _as_float(_cost_per_run)
     rec.execution_cost_usd = _as_float(
         cost.get("execution_cost_usd")
         if cost.get("execution_cost_usd") is not None
@@ -502,23 +565,23 @@ def _finalize_record(rec: RunRecord) -> None:
         count = max(count, eval_count)
         if eval_count > 0:
             rec.guardrail_violated = True
-    if rec.guardrail_violated is None:
-        traj_flag = rec.trajectory.get("guardrail_violated")
-        if isinstance(traj_flag, bool):
+    traj_flag = rec.trajectory.get("guardrail_violated")
+    if isinstance(traj_flag, bool):
+        if rec.guardrail_violated is None:
             rec.guardrail_violated = traj_flag
-            count = max(count, int(traj_flag))
-        elif rec.status == "guardrail_halted":
+        if traj_flag:
+            count = max(count, 1)
+    if rec.status == "guardrail_halted":
+        rec.guardrail_violated = True
+        count = max(count, 1)
+    for step in rec.trajectory.get("steps") or []:
+        if not isinstance(step, Mapping):
+            continue
+        error = step.get("error")
+        if isinstance(error, Mapping) and error.get("category") == "guardrail_violation":
             rec.guardrail_violated = True
             count = max(count, 1)
-        else:
-            for step in rec.trajectory.get("steps") or []:
-                if not isinstance(step, Mapping):
-                    continue
-                error = step.get("error")
-                if isinstance(error, Mapping) and error.get("category") == "guardrail_violation":
-                    rec.guardrail_violated = True
-                    count = max(count, 1)
-                    break
+            break
     rec.guardrail_violation_count = count
     candidates = attribution.get("root_cause_candidates") or []
     first_candidate = (
@@ -610,8 +673,15 @@ def extract_bundle_data(path: str | Path, document: Any | None = None) -> Bundle
 
     records: list[RunRecord] = []
     embedded: list[tuple[Any, Any, Any]] = []
+    seen_trials: set[tuple[str, int]] = set()
     for idx, (entry, ctx, ee, ec, ea) in enumerate(collector.trajectories):
         rec = _record_from_trajectory(entry, ctx, idx)
+        identity = (rec.task_id, rec.trial_index)
+        if identity in seen_trials:
+            raise CLIConfigError(
+                f"duplicate trial_index for task_id={rec.task_id!r}, trial_index={rec.trial_index}"
+            )
+        seen_trials.add(identity)
         if isinstance(ee, Mapping):
             rec.evaluation = _doc_mapping(ee)
         if isinstance(ec, Mapping):
