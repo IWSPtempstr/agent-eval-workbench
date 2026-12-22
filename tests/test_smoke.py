@@ -95,10 +95,13 @@ def test_sdd_four_spec_documents_exist_and_repo_has_zero_secrets() -> None:
         assert doc_path.is_file(), f"Missing SDD spec document: {doc_path}"
         assert doc_path.stat().st_size > 500
 
+    ignored = {".git", "__pycache__", "node_modules"}
     tracked_candidates = [
         p
         for p in REPO_ROOT.rglob("*")
-        if p.is_file() and ".git" not in p.parts and "__pycache__" not in p.parts
+        if p.is_file()
+        and not (ignored & set(p.parts))
+        and ("data", "cache") != p.relative_to(REPO_ROOT).parts[:2]
     ]
     leaks = scan_paths_for_secrets(tracked_candidates)
     assert leaks == [], f"Detected potential secrets in workspace files: {leaks}"

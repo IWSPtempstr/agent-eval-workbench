@@ -1,0 +1,82 @@
+protocol_version: "phase4-1.0.0"
+experiment_name: "phase4_single_model_cross_framework_and_pi_check"
+frozen_at: "2026-12-22"
+
+model_lock:
+  base_model: "deepseek/deepseek-v4.1-flash"
+  simulator_model: "deepseek/deepseek-v4.1-flash"
+  judge_model: "deepseek/deepseek-v4.1-flash"
+  omit_reasoning_effort: true
+  temperature: 0.0
+  max_tokens: 2048
+  request_timeout_s: 60.0
+  pricing_file: "configs/pricing.v2.yaml"
+  pricing_version: "pricing.v2"
+  note: >
+    Live gateway probe confirmed completion_tokens includes reasoning_tokens
+    for deepseek/deepseek-v4.1-flash; mutually exclusive billing buckets and
+    generous max_tokens (>= 2048) are enforced.
+
+track_a_active_frameworks:
+  benchmark: "tau2-bench"
+  domains:
+    - "retail"
+    - "airline"
+    - "telecom"
+  tasks_per_domain: 5
+  trials_per_task: 3
+  seed_base: 42
+  cache_bypassed: true
+  frameworks:
+    - id: "langgraph"
+      adapter_type: "langgraph"
+      description: "LangGraph StateGraph ReAct tool-calling loop"
+    - id: "crewai"
+      adapter_type: "callable"
+      description: "CrewAI Agent/Task wrapper driven via CallableAgentAdapter"
+    - id: "smolagents"
+      adapter_type: "callable"
+      description: "smolagents ToolCallingAgent wrapper driven via CallableAgentAdapter"
+  ablation_control:
+    id: "builtin_harness_full"
+    harness_config: "configs/harnesses/full_entity_compact.yaml"
+    baseline_config: "configs/harnesses/baseline_sliding.yaml"
+  planned_trials_per_framework: 45
+  planned_total_framework_trials: 135
+
+track_b_passive_coding:
+  agent: "pi-coding-agent"
+  binary: "/root/.local/bin/pi"
+  version: "1.11.0"
+  cli_mode: "json"
+  model: "deepseek/deepseek-v4.1-flash"
+  tasks: 3
+  trials_per_task: 1
+  verification: "deterministic pytest bug-fix assertions"
+  ingestion: "passive JSONL -> TrajectoryIR -> attribution/cost/cache audit"
+
+meta_evaluation:
+  who_and_when:
+    repo: "ag2ai/Agents_Failure_Attribution"
+    commit_sha: "1bcbbd96ba563400cededae6189833b8ea59dcae"
+    subsets:
+      - name: "algorithm_generated"
+        expected_count: 126
+      - name: "hand_crafted"
+        expected_count: 58
+    cache_dir: "data/cache/who_and_when"
+    fallback_fixture: "tests/fixtures/who_and_when_sample.json"
+  judge_calibration:
+    compare: ["raw_llm_judge", "hybrid_layer1_plus_layer2"]
+    metrics: ["precision", "tpr", "fpr", "youden_j", "rogan_gladen_prevalence", "mcnemar_accuracy"]
+    bootstrap_samples: 2000
+    paired_bootstrap_delta_precision: true
+    decoy_false_positives_included: true
+
+budget_and_safety:
+  max_budget_usd: 5.0
+  never_print_secrets: true
+  redact_before_write: true
+  allow_empirical_null_or_negative_findings: true
+  output_manifest: "examples/benchmarks/phase4_manifest.json"
+  output_bundle_dir: "examples/benchmarks"

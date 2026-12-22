@@ -986,6 +986,6 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 
 ## 11. 设计状态
 
-- **状态**：`phase_3_approved_ready_for_phase_4`（Phase 3 `T-015`～`T-018` 已获 Codex CLI 正式批准，Commit `00f2f98`，`483 passed`，已解锁 **Phase 4 `T-019`～`T-020`**）
+- **状态**：`phase_4_completed_all_23_tasks_done`（全部 23 项任务完成：Phase 0～3 均获 Codex CLI 正式批准，`483 passed`；Phase 4 `T-019`～`T-020` 完成真实网关双轨道评测、校准、`Who&When` 评估、`docs/report.html`、Playwright 截图与完整文档交付）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
 - **日期**：2026-12-21

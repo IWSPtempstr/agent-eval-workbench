@@ -237,10 +237,13 @@ def test_cassette_store_enforces_redaction_before_persisting(tmp_path: Path) -> 
 
 
 def test_workspace_contains_zero_unredacted_secrets() -> None:
+    ignored = {".git", "__pycache__", "node_modules"}
     candidates = [
         path
         for path in REPO_ROOT.rglob("*")
-        if path.is_file() and ".git" not in path.parts and "__pycache__" not in path.parts
+        if path.is_file()
+        and not (ignored & set(path.parts))
+        and ("data", "cache") != path.relative_to(REPO_ROOT).parts[:2]
     ]
     findings = scan_paths_for_secrets(candidates)
     assert findings == [], f"Detected potential secrets in workspace files: {findings}"

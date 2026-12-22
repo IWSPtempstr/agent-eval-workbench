@@ -1,0 +1,52 @@
+{
+  "manifest_version": "1.0.0",
+  "generated_at": "2026-12-22T07:00:13.885444+00:00",
+  "execution_fingerprint": "ce561fb97c52ac07c873170bacc37857d38f05e190a2ed1a28d7dd6619d71c6c",
+  "protocol_sha256": "3d69e7af85f738ac8d3aca58a66c23103a7f07656adca4243acc9427235620d0",
+  "protocol_path": "configs/experiments/phase4_protocol.yaml",
+  "pricing_version": "pricing.v2",
+  "models": [
+    "deepseek/deepseek-v4.1-flash (langgraph)",
+    "deepseek/deepseek-v4.1-flash (crewai)",
+    "deepseek/deepseek-v4.1-flash (smolagents)",
+    "deepseek/deepseek-v4.1-flash (builtin_harness_full)"
+  ],
+  "base_model": "deepseek/deepseek-v4.1-flash",
+  "task_coverage": 1.0,
+  "gradable_coverage": 1.0,
+  "redacted": true,
+  "total_spend_usd": 0.178405,
+  "tracks": {
+    "track_a_frameworks": {
+      "trials_completed": 180,
+      "infra_errors": 0,
+      "summary_file": "examples/benchmarks/track_a_summary.json",
+      "spend_usd": 0.129265
+    },
+    "track_b_pi_coding": {
+      "tasks": 3,
+      "passed": 3,
+      "avg_cache_hit_rate": 0.8691,
+      "summary_file": "examples/benchmarks/track_b_pi_coding.json",
+      "spend_usd": 0.017104
+    },
+    "judge_calibration": {
+      "cases": 24,
+      "raw_precision": 0.6,
+      "hybrid_precision": 1.0,
+      "delta_precision": 0.4,
+      "mcnemar_p": 0.007812,
+      "summary_file": "examples/benchmarks/judge_calibration.json",
+      "spend_usd": 0.0019495
+    },
+    "who_and_when": {
+      "commit_sha": "1bcbbd96ba563400cededae6189833b8ea59dcae",
+      "rule_baseline_n": 184,
+      "llm_stratified_n": 40,
+      "llm_step_at_1": 0.1,
+      "llm_who_acc": 0.15,
+      "summary_file": "examples/benchmarks/who_and_when_results.json",
+      "spend_usd": 0.03008614
+    }
+  }
+}

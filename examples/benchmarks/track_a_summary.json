@@ -1,0 +1,662 @@
+{
+  "protocol_sha256": "3d69e7af85f738ac8d3aca58a66c23103a7f07656adca4243acc9427235620d0",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "total_spend_usd": 0.129265,
+  "frameworks": {
+    "langgraph": {
+      "framework": "langgraph",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "overall": {
+        "tasks": 15,
+        "valid_trials": 45,
+        "passed_trials": 30,
+        "pass_at_k": {
+          "k=1": 0.6667,
+          "k=2": 0.6667,
+          "k=3": 0.6667
+        },
+        "pass_pow_k": {
+          "k=1": 0.6667,
+          "k=2": 0.6667,
+          "k=3": 0.6667
+        },
+        "wilson_95_ci": [
+          0.5207,
+          0.7864
+        ],
+        "total_cost_usd": 0.024613,
+        "wasted_spend_pct": 40.34,
+        "cost_per_solved_usd": 0.00082,
+        "avg_tool_calls": 3.89,
+        "avg_wall_ms": 13078.3
+      },
+      "by_domain": {
+        "retail": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 3,
+          "pass_at_k": {
+            "k=1": 0.2,
+            "k=2": 0.2,
+            "k=3": 0.2
+          },
+          "pass_pow_k": {
+            "k=1": 0.2,
+            "k=2": 0.2,
+            "k=3": 0.2
+          },
+          "wilson_95_ci": [
+            0.0705,
+            0.4519
+          ],
+          "total_cost_usd": 0.008097,
+          "wasted_spend_pct": 78.76,
+          "cost_per_solved_usd": 0.002699,
+          "avg_tool_calls": 3.93,
+          "avg_wall_ms": 12865.3
+        },
+        "airline": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 12,
+          "pass_at_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "pass_pow_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "wilson_95_ci": [
+            0.5481,
+            0.9295
+          ],
+          "total_cost_usd": 0.009964,
+          "wasted_spend_pct": 35.64,
+          "cost_per_solved_usd": 0.00083,
+          "avg_tool_calls": 4.13,
+          "avg_wall_ms": 16425.4
+        },
+        "telecom": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 15,
+          "pass_at_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "pass_pow_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "wilson_95_ci": [
+            0.7961,
+            1.0
+          ],
+          "total_cost_usd": 0.006552,
+          "wasted_spend_pct": 0.0,
+          "cost_per_solved_usd": 0.000437,
+          "avg_tool_calls": 3.6,
+          "avg_wall_ms": 9944.1
+        }
+      },
+      "by_suite": {
+        "base": {
+          "tasks": 12,
+          "valid_trials": 36,
+          "passed_trials": 24,
+          "pass_at_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "pass_pow_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.5033,
+            0.7979
+          ],
+          "total_cost_usd": 0.019869,
+          "wasted_spend_pct": 39.39,
+          "cost_per_solved_usd": 0.000828,
+          "avg_tool_calls": 3.78,
+          "avg_wall_ms": 13347.5
+        },
+        "stress": {
+          "tasks": 3,
+          "valid_trials": 9,
+          "passed_trials": 6,
+          "pass_at_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "pass_pow_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.3542,
+            0.8794
+          ],
+          "total_cost_usd": 0.004745,
+          "wasted_spend_pct": 44.32,
+          "cost_per_solved_usd": 0.000791,
+          "avg_tool_calls": 4.33,
+          "avg_wall_ms": 12001.4
+        }
+      },
+      "infra_errors": 0,
+      "usage_totals": {
+        "input_tokens": 157189,
+        "cached_input_tokens": 112384,
+        "output_tokens": 21241,
+        "reasoning_tokens": 8638
+      },
+      "prefix_cache_hit_rate": 0.715,
+      "failure_attribution": {
+        "none": 14,
+        "context_or_history_loss": 1
+      }
+    },
+    "crewai": {
+      "framework": "crewai",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "overall": {
+        "tasks": 15,
+        "valid_trials": 45,
+        "passed_trials": 30,
+        "pass_at_k": {
+          "k=1": 0.6667,
+          "k=2": 0.6667,
+          "k=3": 0.6667
+        },
+        "pass_pow_k": {
+          "k=1": 0.6667,
+          "k=2": 0.6667,
+          "k=3": 0.6667
+        },
+        "wilson_95_ci": [
+          0.5207,
+          0.7864
+        ],
+        "total_cost_usd": 0.028587,
+        "wasted_spend_pct": 39.6,
+        "cost_per_solved_usd": 0.000953,
+        "avg_tool_calls": 3.89,
+        "avg_wall_ms": 12272.2
+      },
+      "by_domain": {
+        "retail": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 3,
+          "pass_at_k": {
+            "k=1": 0.2,
+            "k=2": 0.2,
+            "k=3": 0.2
+          },
+          "pass_pow_k": {
+            "k=1": 0.2,
+            "k=2": 0.2,
+            "k=3": 0.2
+          },
+          "wilson_95_ci": [
+            0.0705,
+            0.4519
+          ],
+          "total_cost_usd": 0.00954,
+          "wasted_spend_pct": 80.52,
+          "cost_per_solved_usd": 0.00318,
+          "avg_tool_calls": 3.87,
+          "avg_wall_ms": 13117.3
+        },
+        "airline": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 12,
+          "pass_at_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "pass_pow_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "wilson_95_ci": [
+            0.5481,
+            0.9295
+          ],
+          "total_cost_usd": 0.010469,
+          "wasted_spend_pct": 34.77,
+          "cost_per_solved_usd": 0.000872,
+          "avg_tool_calls": 4.2,
+          "avg_wall_ms": 13650.7
+        },
+        "telecom": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 15,
+          "pass_at_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "pass_pow_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "wilson_95_ci": [
+            0.7961,
+            1.0
+          ],
+          "total_cost_usd": 0.008578,
+          "wasted_spend_pct": 0.0,
+          "cost_per_solved_usd": 0.000572,
+          "avg_tool_calls": 3.6,
+          "avg_wall_ms": 10048.5
+        }
+      },
+      "by_suite": {
+        "base": {
+          "tasks": 12,
+          "valid_trials": 36,
+          "passed_trials": 24,
+          "pass_at_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "pass_pow_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.5033,
+            0.7979
+          ],
+          "total_cost_usd": 0.022545,
+          "wasted_spend_pct": 40.99,
+          "cost_per_solved_usd": 0.000939,
+          "avg_tool_calls": 3.78,
+          "avg_wall_ms": 12356.5
+        },
+        "stress": {
+          "tasks": 3,
+          "valid_trials": 9,
+          "passed_trials": 6,
+          "pass_at_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "pass_pow_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.3542,
+            0.8794
+          ],
+          "total_cost_usd": 0.006042,
+          "wasted_spend_pct": 34.43,
+          "cost_per_solved_usd": 0.001007,
+          "avg_tool_calls": 4.33,
+          "avg_wall_ms": 11935.0
+        }
+      },
+      "infra_errors": 0,
+      "usage_totals": {
+        "input_tokens": 165840,
+        "cached_input_tokens": 100096,
+        "output_tokens": 17562,
+        "reasoning_tokens": 4798
+      },
+      "prefix_cache_hit_rate": 0.6036,
+      "failure_attribution": {
+        "none": 14,
+        "context_or_history_loss": 1
+      }
+    },
+    "smolagents": {
+      "framework": "smolagents",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "overall": {
+        "tasks": 15,
+        "valid_trials": 45,
+        "passed_trials": 31,
+        "pass_at_k": {
+          "k=1": 0.6889,
+          "k=2": 0.7111,
+          "k=3": 0.7333
+        },
+        "pass_pow_k": {
+          "k=1": 0.6889,
+          "k=2": 0.6667,
+          "k=3": 0.6667
+        },
+        "wilson_95_ci": [
+          0.5434,
+          0.8047
+        ],
+        "total_cost_usd": 0.051742,
+        "wasted_spend_pct": 45.07,
+        "cost_per_solved_usd": 0.001669,
+        "avg_tool_calls": 5.71,
+        "avg_wall_ms": 18228.2
+      },
+      "by_domain": {
+        "retail": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 4,
+          "pass_at_k": {
+            "k=1": 0.2667,
+            "k=2": 0.3333,
+            "k=3": 0.4
+          },
+          "pass_pow_k": {
+            "k=1": 0.2667,
+            "k=2": 0.2,
+            "k=3": 0.2
+          },
+          "wilson_95_ci": [
+            0.109,
+            0.5195
+          ],
+          "total_cost_usd": 0.020269,
+          "wasted_spend_pct": 77.1,
+          "cost_per_solved_usd": 0.005067,
+          "avg_tool_calls": 6.87,
+          "avg_wall_ms": 21765.0
+        },
+        "airline": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 12,
+          "pass_at_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "pass_pow_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "wilson_95_ci": [
+            0.5481,
+            0.9295
+          ],
+          "total_cost_usd": 0.018614,
+          "wasted_spend_pct": 41.34,
+          "cost_per_solved_usd": 0.001551,
+          "avg_tool_calls": 5.67,
+          "avg_wall_ms": 21487.0
+        },
+        "telecom": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 15,
+          "pass_at_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "pass_pow_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "wilson_95_ci": [
+            0.7961,
+            1.0
+          ],
+          "total_cost_usd": 0.012859,
+          "wasted_spend_pct": 0.0,
+          "cost_per_solved_usd": 0.000857,
+          "avg_tool_calls": 4.6,
+          "avg_wall_ms": 11432.6
+        }
+      },
+      "by_suite": {
+        "base": {
+          "tasks": 12,
+          "valid_trials": 36,
+          "passed_trials": 25,
+          "pass_at_k": {
+            "k=1": 0.6944,
+            "k=2": 0.7222,
+            "k=3": 0.75
+          },
+          "pass_pow_k": {
+            "k=1": 0.6944,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.5314,
+            0.82
+          ],
+          "total_cost_usd": 0.041772,
+          "wasted_spend_pct": 44.31,
+          "cost_per_solved_usd": 0.001671,
+          "avg_tool_calls": 5.5,
+          "avg_wall_ms": 18386.6
+        },
+        "stress": {
+          "tasks": 3,
+          "valid_trials": 9,
+          "passed_trials": 6,
+          "pass_at_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "pass_pow_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.3542,
+            0.8794
+          ],
+          "total_cost_usd": 0.00997,
+          "wasted_spend_pct": 48.27,
+          "cost_per_solved_usd": 0.001662,
+          "avg_tool_calls": 6.56,
+          "avg_wall_ms": 17594.6
+        }
+      },
+      "infra_errors": 0,
+      "usage_totals": {
+        "input_tokens": 488384,
+        "cached_input_tokens": 395264,
+        "output_tokens": 34765,
+        "reasoning_tokens": 16574
+      },
+      "prefix_cache_hit_rate": 0.8093,
+      "failure_attribution": {
+        "none": 14
+      }
+    },
+    "builtin_harness_full": {
+      "framework": "builtin_harness_full",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "overall": {
+        "tasks": 15,
+        "valid_trials": 45,
+        "passed_trials": 30,
+        "pass_at_k": {
+          "k=1": 0.6667,
+          "k=2": 0.6667,
+          "k=3": 0.6667
+        },
+        "pass_pow_k": {
+          "k=1": 0.6667,
+          "k=2": 0.6667,
+          "k=3": 0.6667
+        },
+        "wilson_95_ci": [
+          0.5207,
+          0.7864
+        ],
+        "total_cost_usd": 0.024323,
+        "wasted_spend_pct": 43.88,
+        "cost_per_solved_usd": 0.000811,
+        "avg_tool_calls": 3.87,
+        "avg_wall_ms": 12411.8
+      },
+      "by_domain": {
+        "retail": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 3,
+          "pass_at_k": {
+            "k=1": 0.2,
+            "k=2": 0.2,
+            "k=3": 0.2
+          },
+          "pass_pow_k": {
+            "k=1": 0.2,
+            "k=2": 0.2,
+            "k=3": 0.2
+          },
+          "wilson_95_ci": [
+            0.0705,
+            0.4519
+          ],
+          "total_cost_usd": 0.008446,
+          "wasted_spend_pct": 81.5,
+          "cost_per_solved_usd": 0.002815,
+          "avg_tool_calls": 3.93,
+          "avg_wall_ms": 12359.1
+        },
+        "airline": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 12,
+          "pass_at_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "pass_pow_k": {
+            "k=1": 0.8,
+            "k=2": 0.8,
+            "k=3": 0.8
+          },
+          "wilson_95_ci": [
+            0.5481,
+            0.9295
+          ],
+          "total_cost_usd": 0.009433,
+          "wasted_spend_pct": 40.17,
+          "cost_per_solved_usd": 0.000786,
+          "avg_tool_calls": 4.07,
+          "avg_wall_ms": 14523.1
+        },
+        "telecom": {
+          "tasks": 5,
+          "valid_trials": 15,
+          "passed_trials": 15,
+          "pass_at_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "pass_pow_k": {
+            "k=1": 1.0,
+            "k=2": 1.0,
+            "k=3": 1.0
+          },
+          "wilson_95_ci": [
+            0.7961,
+            1.0
+          ],
+          "total_cost_usd": 0.006444,
+          "wasted_spend_pct": 0.0,
+          "cost_per_solved_usd": 0.00043,
+          "avg_tool_calls": 3.6,
+          "avg_wall_ms": 10353.2
+        }
+      },
+      "by_suite": {
+        "base": {
+          "tasks": 12,
+          "valid_trials": 36,
+          "passed_trials": 24,
+          "pass_at_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "pass_pow_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.5033,
+            0.7979
+          ],
+          "total_cost_usd": 0.019126,
+          "wasted_spend_pct": 42.9,
+          "cost_per_solved_usd": 0.000797,
+          "avg_tool_calls": 3.75,
+          "avg_wall_ms": 12500.0
+        },
+        "stress": {
+          "tasks": 3,
+          "valid_trials": 9,
+          "passed_trials": 6,
+          "pass_at_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "pass_pow_k": {
+            "k=1": 0.6667,
+            "k=2": 0.6667,
+            "k=3": 0.6667
+          },
+          "wilson_95_ci": [
+            0.3542,
+            0.8794
+          ],
+          "total_cost_usd": 0.005197,
+          "wasted_spend_pct": 47.47,
+          "cost_per_solved_usd": 0.000866,
+          "avg_tool_calls": 4.33,
+          "avg_wall_ms": 12058.9
+        }
+      },
+      "infra_errors": 0,
+      "usage_totals": {
+        "input_tokens": 151522,
+        "cached_input_tokens": 104448,
+        "output_tokens": 19565,
+        "reasoning_tokens": 7139
+      },
+      "prefix_cache_hit_rate": 0.6893,
+      "failure_attribution": {
+        "none": 12,
+        "context_or_history_loss": 3
+      }
+    }
+  }
+}

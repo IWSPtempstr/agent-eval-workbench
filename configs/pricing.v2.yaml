@@ -1,0 +1,36 @@
+pricing_version: "pricing.v2"
+currency: "USD"
+unit: "per_million_tokens"
+models:
+  deepseek/deepseek-v4.1-flash:
+    # Verified via live gateway probe 2026-12-22:
+    # prompt_tokens_details.cached_tokens is nested inside prompt_tokens,
+    # completion_tokens_details.reasoning_tokens is included in completion_tokens.
+    # Rates are versioned reference USD/1M estimates for FinOps comparison.
+    input: 0.28
+    cached_input: 0.028
+    output: 0.42
+    reasoning: 0.42
+    cached_included_in_input: true
+    reasoning_included_in_output: true
+  deepseek/deepseek-v4-flash:
+    input: 0.28
+    cached_input: 0.028
+    output: 0.42
+    reasoning: 0.42
+    cached_included_in_input: true
+    reasoning_included_in_output: false
+  google/gemini-3.8-flash:
+    input: 0.15
+    cached_input: 0.0375
+    output: 0.60
+    reasoning: 2.00
+    cached_included_in_input: true
+    reasoning_included_in_output: true
+  gpt-6-luna:
+    input: 1.25
+    cached_input: 0.125
+    output: 10.00
+    reasoning: 10.00
+    cached_included_in_input: false
+    reasoning_included_in_output: true

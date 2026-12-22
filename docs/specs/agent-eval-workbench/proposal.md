@@ -142,7 +142,7 @@
 
 ## 9. 决策状态
 
-- **状态**：`phase_3_approved_ready_for_phase_4`（Phase 3 `T-015`～`T-018` 已获 Codex CLI 正式批准，Commit `00f2f98`，`483 passed`，已解锁 **Phase 4 `T-019`～`T-020`**）
+- **状态**：`phase_4_completed_all_23_tasks_done`（全部 23 项任务完成：Phase 0～3 均获 Codex CLI 正式批准，`483 passed`；Phase 4 `T-019`～`T-020` 完成真实网关双轨道评测、校准、`Who&When` 评估、`docs/report.html`、Playwright 截图与完整文档交付）
 - **已确认关键决策**：
   1. 已批准 `TrajectoryIR v1.2.0`（含 `TraceCapabilities`、可空字段、`actor_id`）及“原始事实 vs 派生对象解耦”数据模型；
   2. 已批准纵向切片推进顺序（`Phase 1A -> 1B (retail) -> 1C -> 2A -> 2B -> 3 -> 4`），每阶段完成后由 Codex CLI 独立审核；

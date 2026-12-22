@@ -242,9 +242,10 @@
 
 ### T-019 — 冻结实验协议并实跑真实网关评测（多模型对比、真单变量 Harness 消融、校准与 `Who&When`）
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-018`
-- 涉及文件：`configs/experiments/phase4_protocol.yaml`, `scripts/{prepare_datasets,run_phase4_benchmarks}.py`, `examples/benchmarks/`
+- 涉及文件：`configs/experiments/phase4_protocol.yaml`, `scripts/{prepare_datasets,run_track_a_frameworks,run_track_b_pi,run_meta_evals,build_phase4_report}.py`, `examples/benchmarks/`
+- **实际证据**：锁死 `deepseek/deepseek-v4.1-flash`（省略 `reasoning_effort`、`pricing.v2` 互斥计费），完成 Track A 180 次真实多框架评测（`langgraph`/`crewai`/`smolagents`/`builtin_harness_full`，0 `infra_error`）、Track B `Pi coding agent` v1.11.0（3/3 `pytest` PASS、86.91% 缓存命中）、Raw vs Hybrid Judge 24 例校准（Precision `60%→100%`、McNemar `p=0.007812`）、官方 `Who&When` 184/184 规则基线 + 40 例 LLM 归因；总花费 **\$0.17841**，`phase4_manifest.json` `redacted=true`。
 - 验收命令：
   ```bash
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_security.py -q
@@ -254,18 +255,19 @@
 
 ### T-020 — 生成 `docs/report.html`、Playwright 四视图高清截图与最终文档体系
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-019`
 - 涉及文件：`docs/report.html`, `docs/assets/*.png`, `docs/{EVALUATION_REPORT,INTERVIEW_DEEP_DIVE}.md`, `README.md`
+- **实际证据**：零 Node 导出 `docs/report.html`（1.18 MB），Playwright 1.61.0 采集 5 张高清截图（4 视图 + Dark 模式，**0 控制台/页面错误**）；全仓密钥扫描 **0 泄露**；`ruff check .`、`ruff format --check .`（145 files）、`pytest -q` 全绿。
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
 
 ---
 
 ## 进度摘要
 
-- 已完成：21（`T-001` ~ `T-018` 全部获 Codex CLI 正式批准，Phase 0～3 闭环）
-- 进行中：1（`T-019` 冻结协议并实跑真实网关评测）
+- 已完成：23（`T-001` ~ `T-020` 全部完成，Phase 0～3 获 Codex CLI 正式批准，Phase 4 真实基准与交付物落盘）
+- 进行中：0
 - 阻塞：0
-- 待执行：1（`T-020`，总任务数 23）
-- 下一步：按已收敛的 `deepseek/deepseek-v4.1-flash` 双轨道方案冻结 `configs/experiments/phase4_protocol.yaml` 并执行 Phase 4（`T-019`～`T-020`）。
+- 待执行：0（总任务数 23）
+- 下一步：可按需推送 GitHub 并启用 Pages 托管 `docs/report.html`，或交由 Codex CLI 对 Phase 4 实验资产做只读复核。
 - 最后更新：2026-12-22

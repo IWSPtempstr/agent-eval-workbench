@@ -1,0 +1,70 @@
+{
+  "protocol_sha256": "3d69e7af85f738ac8d3aca58a66c23103a7f07656adca4243acc9427235620d0",
+  "dataset_repo": "ag2ai/Agents_Failure_Attribution",
+  "commit_sha": "1bcbbd96ba563400cededae6189833b8ea59dcae",
+  "rule_baseline_full_184": {
+    "algorithm_generated": {
+      "column": "Algorithm-Generated",
+      "sample_count": 126,
+      "inconclusive_count": 126,
+      "who_accuracy": 0.0,
+      "step_at_1": 0.0,
+      "step_at_3": 0.0,
+      "step_pm_1": 0.0,
+      "inconclusive_rate": 1.0
+    },
+    "hand_crafted": {
+      "column": "Hand-Crafted",
+      "sample_count": 58,
+      "inconclusive_count": 58,
+      "who_accuracy": 0.0,
+      "step_at_1": 0.0,
+      "step_at_3": 0.0,
+      "step_pm_1": 0.0,
+      "inconclusive_rate": 1.0
+    },
+    "overall": {
+      "column": "Overall",
+      "sample_count": 184,
+      "inconclusive_count": 184,
+      "who_accuracy": 0.0,
+      "step_at_1": 0.0,
+      "step_at_3": 0.0,
+      "step_pm_1": 0.0,
+      "inconclusive_rate": 1.0
+    }
+  },
+  "rule_baseline_note": "Official Who&When transcripts are pure natural-language chats without tool_calls or DB state hashes; Stage2RootCauseLocator honestly abstains (inconclusive=100%) rather than fabricating a root-cause step.",
+  "llm_attributor_stratified_40": {
+    "model": "deepseek/deepseek-v4.1-flash",
+    "sampling_seed": 42,
+    "algorithm_generated_20": {
+      "sample_count": 20,
+      "inconclusive_count": 14,
+      "who_accuracy": 0.15,
+      "step_at_1": 0.1,
+      "step_pm_1": 0.2
+    },
+    "hand_crafted_20": {
+      "sample_count": 20,
+      "inconclusive_count": 17,
+      "who_accuracy": 0.15,
+      "step_at_1": 0.1,
+      "step_pm_1": 0.1
+    },
+    "overall_40": {
+      "sample_count": 40,
+      "inconclusive_count": 31,
+      "who_accuracy": 0.15,
+      "step_at_1": 0.1,
+      "step_pm_1": 0.15
+    },
+    "cost_usd": 0.03008614,
+    "usage_totals": {
+      "input_tokens": 51412,
+      "cached_input_tokens": 0,
+      "output_tokens": 37359,
+      "reasoning_tokens": 37133
+    }
+  }
+}

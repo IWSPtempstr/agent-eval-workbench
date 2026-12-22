@@ -29,14 +29,14 @@
 - [ ] 锁死同一真实模型执行**单变量逐步叠加消融**（`baseline_sliding` → `+static_prefix` → `+entity_compaction` → `+artifact_offload` → `+L1_working_memory` → `+risk_gate` → `+idempotency_guard` → `full_harness`）
 - [ ] 校准集上单一 Raw LLM Judge vs 三层 Hybrid Judge：Accuracy 配对 **McNemar** 检验、Precision **配对 Bootstrap $\Delta\text{Precision}$** 95% CI，以及 Recall / FPR / 预测正例数
 - [ ] ICML `Who&When`（`ag2ai/Agents_Failure_Attribution`：`Algorithm-Generated` 126 条与 `Hand-Crafted` 58 条双子集）上 `Who` 主体准确率、`Step@1`、`Step@3`、`Step±1` 与 `AgentRx`/`MAST` 根因分类实测完成，并附 `tau2-bench` 失败轨迹成对 `counterfactual_replay`（Control vs Treatment，如实记录改善/无变化/恶化）实证
-- [ ] Playwright 无头浏览器加载 `docs/report.html` 零控制台错误并产出四大核心交互视图真实高清截图
+- [x] Playwright 无头浏览器加载 `docs/report.html` 零控制台错误并产出四大核心交互视图真实高清截图
 
 ## 4. 运行安全与密钥红线
 
 - [x] `.env`、`runs/`、`data/cache/` 等已在首次 commit 前写入 `.gitignore`
 - [x] `GatewayLLMClient` 默认剥离 `reasoning_effort` 字段与指数退避重试路径已通过单测验证（Phase 1B，`B-02`/`B-02a` 脱敏闭环）
 - [x] 本地校准服务 `agenteval view` 严格绑定 `127.0.0.1` 已验证（Phase 3，Commit `00f2f98`）
-- [ ] 全仓源码、测试 fixture、`.eval.json`、HTML 报告及 Git 历史经自动化密钥扫描确认 **0 真实 API Key / Bearer Token 泄露**
+- [x] 全仓源码、测试 fixture、`.eval.json`、HTML 报告及 Git 历史经自动化密钥扫描确认 **0 真实 API Key / Bearer Token 泄露**
 
 ## 5. 文档一致性与交接台账
 
@@ -72,3 +72,4 @@
 | 2026-12-21 | Phase 2B / `T-013`～`T-014`（本地验证） | `ruff check .` & `ruff format --check .` & `pytest -q` & `wc -l` | 成功：`ruff` 0 告警、96 files formatted、`pytest` **383 passed in 2.43s**；初版提交 `a4733c6`/`9fc1f0c`，经 Codex 审核后完成 `D-01`～`D-17` 修复 | `src/agent_eval_workbench/{attribution,datasets/who_and_when,replay}/`, `tests/test_{attribution,counterfactual_replay}.py` |
 | 2026-12-21 | Phase 2B 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q`（Commit `1588da4`） | **正式批准通过**：`ruff` 0 告警、99 files formatted、`pytest` **410 passed in 3.79s**；`D-01`～`D-17` 与 Hand-Crafted 184/184 官方 JSON 解析及 D-09 空映射反例全部闭环，解锁 Phase 3（`T-015`～`T-018`） | `src/agent_eval_workbench/{attribution,datasets/who_and_when,harness/runtime,replay}/`, `tests/test_attribution_regressions.py` |
 | 2026-12-22 | Phase 3 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q` & `vue-tsc`/`vite build`（Commit `00f2f98`） | **正式批准通过**：`ruff` 0 告警、139 files formatted、`pytest` **483 passed in 13.45s**；`P0-01`/`P0-02`/`P0-R1`/`P1-01`–`P1-09`/`P1-R1`–`P1-R4`/`P2-01`–`P2-05` 全部闭环，解锁 Phase 4（`T-019`～`T-020`） | `src/agent_eval_workbench/{adapters,bundle,cli*,server,pytest_plugin}/`, `.github/workflows/ci.yml`, `ui/`, `examples/` |
+| 2026-12-22 | Phase 4 / `T-019`～`T-020` | 真实网关评测 + Playwright 截图 + 密钥扫描 + `ruff` + `pytest` | **全部完成**：Track A 180 次（4 框架，`pass^3=66.67%`，`smolagents` CPS 为 `builtin_harness_full` 的 2.06×）、Track B `Pi` 3/3 PASS（86.91% 缓存命中）、校准（Precision `60%→100%`，`p=0.007812`）、`Who&When`（184 规则弃权 + 40 LLM）、总花费 **\$0.17841**，5 张截图 0 错误，0 密钥泄露 | `configs/experiments/phase4_protocol.yaml`, `examples/benchmarks/`, `docs/report.html`, `docs/assets/`, `docs/EVALUATION_REPORT.md`, `README.md` |

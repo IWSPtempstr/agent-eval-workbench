@@ -1,0 +1,97 @@
+{
+  "protocol_sha256": "3d69e7af85f738ac8d3aca58a66c23103a7f07656adca4243acc9427235620d0",
+  "agent": "pi-coding-agent",
+  "binary": "/root/.local/bin/pi",
+  "version": "1.11.0",
+  "provider": "magpie",
+  "model": "commandcode/deepseek/deepseek-v4.1-flash",
+  "total_tasks": 3,
+  "passed_tasks": 3,
+  "pass_rate": 1.0,
+  "total_cost_usd": 0.017104,
+  "cost_per_solved_usd": 0.005701,
+  "avg_cache_hit_rate": 0.8691,
+  "tasks": [
+    {
+      "task_id": "pi-bugfix-pagination-001",
+      "title": "Off-by-one pagination slice & total_pages rounding",
+      "trace_id": "c1f7ad994e2192f564ab20d0",
+      "pi_exit_code": 0,
+      "pytest_passed": true,
+      "pytest_summary": "4 passed in 0.01s",
+      "wall_ms": 23052.6,
+      "event_count": 122,
+      "step_count": 4,
+      "tool_call_count": 3,
+      "max_repeated_call": 1,
+      "usage": {
+        "input_tokens": 83451,
+        "cached_input_tokens": 61952,
+        "output_tokens": 351,
+        "reasoning_tokens": 4
+      },
+      "cost_usd": 0.0079018,
+      "prefix_cache_hit_rate": 0.7424,
+      "attribution": {
+        "first_faulty_step": null,
+        "verification_status": "inconclusive",
+        "category": null
+      },
+      "stderr_tail": ""
+    },
+    {
+      "task_id": "pi-bugfix-money-split-002",
+      "title": "Exact integer-cent bill splitting preserving total sum",
+      "trace_id": "75492fece81912be4cf3a77f",
+      "pi_exit_code": 0,
+      "pytest_passed": true,
+      "pytest_summary": "4 passed in 0.01s",
+      "wall_ms": 23004.2,
+      "event_count": 239,
+      "step_count": 5,
+      "tool_call_count": 5,
+      "max_repeated_call": 1,
+      "usage": {
+        "input_tokens": 104625,
+        "cached_input_tokens": 93952,
+        "output_tokens": 683,
+        "reasoning_tokens": 218
+      },
+      "cost_usd": 0.00590596,
+      "prefix_cache_hit_rate": 0.898,
+      "attribution": {
+        "first_faulty_step": null,
+        "verification_status": "inconclusive",
+        "category": null
+      },
+      "stderr_tail": ""
+    },
+    {
+      "task_id": "pi-bugfix-lru-003",
+      "title": "LRU cache eviction & get() recency refresh bug",
+      "trace_id": "2bd12cecfab6ee31bce32dde",
+      "pi_exit_code": 0,
+      "pytest_passed": true,
+      "pytest_summary": "2 passed in 0.01s",
+      "wall_ms": 19845.4,
+      "event_count": 192,
+      "step_count": 4,
+      "tool_call_count": 3,
+      "max_repeated_call": 1,
+      "usage": {
+        "input_tokens": 83918,
+        "cached_input_tokens": 81152,
+        "output_tokens": 595,
+        "reasoning_tokens": 127
+      },
+      "cost_usd": 0.00329664,
+      "prefix_cache_hit_rate": 0.967,
+      "attribution": {
+        "first_faulty_step": null,
+        "verification_status": "inconclusive",
+        "category": null
+      },
+      "stderr_tail": ""
+    }
+  ]
+}

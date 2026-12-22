@@ -1,0 +1,44 @@
+{
+  "dataset_repo": "ag2ai/Agents_Failure_Attribution",
+  "commit_sha": "1bcbbd96ba563400cededae6189833b8ea59dcae",
+  "total_samples": 184,
+  "attributor": "Stage2RootCauseLocator (zero-LLM rule-based stage1+stage2)",
+  "report": {
+    "algorithm_generated": {
+      "column": "Algorithm-Generated",
+      "sample_count": 126,
+      "inconclusive_count": 126,
+      "who_accuracy": 0.0,
+      "step_at_1": 0.0,
+      "step_at_3": 0.0,
+      "step_pm_1": 0.0,
+      "inconclusive_rate": 1.0
+    },
+    "hand_crafted": {
+      "column": "Hand-Crafted",
+      "sample_count": 58,
+      "inconclusive_count": 58,
+      "who_accuracy": 0.0,
+      "step_at_1": 0.0,
+      "step_at_3": 0.0,
+      "step_pm_1": 0.0,
+      "inconclusive_rate": 1.0
+    },
+    "overall": {
+      "column": "Overall",
+      "sample_count": 184,
+      "inconclusive_count": 184,
+      "who_accuracy": 0.0,
+      "step_at_1": 0.0,
+      "step_at_3": 0.0,
+      "step_pm_1": 0.0,
+      "inconclusive_rate": 1.0
+    }
+  },
+  "verification_statuses": {
+    "inconclusive": 184
+  },
+  "top_categories": {
+    "inconclusive_none": 184
+  }
+}
