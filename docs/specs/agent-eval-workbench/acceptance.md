@@ -73,3 +73,16 @@
 | 2026-12-21 | Phase 2B 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q`（Commit `1588da4`） | **正式批准通过**：`ruff` 0 告警、99 files formatted、`pytest` **410 passed in 3.79s**；`D-01`～`D-17` 与 Hand-Crafted 184/184 官方 JSON 解析及 D-09 空映射反例全部闭环，解锁 Phase 3（`T-015`～`T-018`） | `src/agent_eval_workbench/{attribution,datasets/who_and_when,harness/runtime,replay}/`, `tests/test_attribution_regressions.py` |
 | 2026-12-22 | Phase 3 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q` & `vue-tsc`/`vite build`（Commit `00f2f98`） | **正式批准通过**：`ruff` 0 告警、139 files formatted、`pytest` **483 passed in 13.45s**；`P0-01`/`P0-02`/`P0-R1`/`P1-01`–`P1-09`/`P1-R1`–`P1-R4`/`P2-01`–`P2-05` 全部闭环，解锁 Phase 4（`T-019`～`T-020`） | `src/agent_eval_workbench/{adapters,bundle,cli*,server,pytest_plugin}/`, `.github/workflows/ci.yml`, `ui/`, `examples/` |
 | 2026-12-22 | Phase 4 / `T-019`～`T-020` | 真实网关评测 + Playwright 截图 + 密钥扫描 + `ruff` + `pytest` | **全部完成**：Track A 180 次（4 框架，`pass^3=66.67%`，`smolagents` CPS 为 `builtin_harness_full` 的 2.06×）、Track B `Pi` 3/3 PASS（86.91% 缓存命中）、校准（Precision `60%→100%`，`p=0.007812`）、`Who&When`（184 规则弃权 + 40 LLM）、总花费 **\$0.17841**，5 张截图 0 错误，0 密钥泄露 | `configs/experiments/phase4_protocol.yaml`, `examples/benchmarks/`, `docs/report.html`, `docs/assets/`, `docs/EVALUATION_REPORT.md`, `README.md` |
+| 2026-12-22 | v1.1 / `T-021`（`dfcffec`） | `ruff` + `pytest` + 真实网关 smoke | **完成**：`agenteval proxy`（683L）交付（passthrough / `--inject-key-env` / SSE / 已知累计开销预算熔断 / JSON 原子替换与可选 HTML `write_text`），**488 passed in 11.75s**，真实网关 smoke 零密钥泄露 | `src/agent_eval_workbench/server/{proxy,proxy_sse}.py`, `tests/test_proxy.py` |
+| 2026-12-22 | v1.1 规范三轮审核（Codex CLI） | 只读源码/离线反例核验 | **APPROVE**：`R-01`～`R-13` 全部闭环（首审 BLOCK → 二审剩 1 P0 + 5 P1 → 三审 **`APPROVE`**），批准启动 `T-022`/`T-023` → `T-024` → `T-025` | `scratch/codex_v11_spec_review.md`, `scratch/codex_v11_spec_rereview.md`, `scratch/codex_v11_spec_r3.md` |
+
+---
+
+## 7. v1.1（Phase 5：`T-021`～`T-025`）增量验收清单
+
+- [x] `T-021`：`agenteval proxy` 单测与真实网关 smoke 通过（Commit `dfcffec`，`488 passed`）
+- [x] v1.1 规范增量（闭环 `R-01`～`R-13` 后）经 Codex CLI（`work2:1.1`）第三轮复审 **`APPROVE`**
+- [ ] `T-022`：7 只读工具 + 受控 `run_counterfactual_replay` 门面通过 `tests/test_analysis_tools.py`（含嵌套 JSON 深度脱敏、只读零写盘、全路径/符号链接/敏感名拒绝、`source_format` 双格式分派、common-cohort 重算、严格引用、`ReplayPolicy` 共享预算池）
+- [ ] `T-023`：`skills/` 与 `_skills/` 恰含 2 份 `SKILL.md`、逐字节一致、各 ≤ 200 行、**既有 CLI 示例**解析验证通过且零密钥（`tests/test_skill_contract.py`；新增 `mcp`/`skills` 解析归 `T-024`）
+- [ ] `T-024`：真实 `agenteval mcp` 子进程 `stdio` round-trip 验证 8 工具 schema 无提权参数、2 prompts 原文一致、原始 `stdout` 纯 JSON-RPC 零杂音、`stderr` 脱敏、`--allow-live` 缺配置退出码 `2`（非未知命令）；`agenteval skills path|install` 默认两份、并发无覆盖/符号链接/退出码通过（`tests/test_mcp_server.py`, `tests/test_skills_cli.py`）
+- [ ] `T-025`：wheel 仓库外安装验证 `_skills/*/SKILL.md`、`AGENTS.md`/`README.md` 同步、新增/修改 `.py` 文件 ≤ 800 行、全量 `ruff`/`format`/`pytest` 全绿并经 Codex CLI（`work2:1.1`）终审批准

@@ -149,3 +149,35 @@
   3. Phase 4 启动前将冻结 `design.md` §10 列出的完整实验协议与预算上限。
 - **用户确认**：已批准进入 Phase 1A 实施与修复收口
 - **日期**：2026-12-21
+
+---
+
+## 10. v1.1 增量提案（`ADDED`）：零改代码代理、MCP 诊断面与内置双 Skill
+
+> 按 `sdd-workflow` 增量变更规范记录；`G-1`～`G-8`（v1.0，Tag `v1.0-business-eval`）保持冻结不变。
+
+### 10.1 背景与用户决策
+
+在 v1.0 完成后，项目面向“通用 Agent 开发者开箱即用”暴露出两个摩擦点：
+
+1. **接入摩擦**：对外部业务 Agent，虽然已支持 Adapter 和 Passive OTel 导入，但用户仍希望完全不改被测代码即可录制真实流量——已通过 Commit `dfcffec` 交付 **`agenteval proxy`** 解决。
+2. **使用与归因门槛**：通用编码/助手 Agent（如 Claude Code、Codex、Cursor、Antigravity）若直接调用 `agenteval` CLI 或盲读几十 KB 的 `.eval.json`，容易算错 `pass^k`/`CPS`、编造不存在的 `step_index`、忽略 `Scorer` 假阴性，或误触发付费在线重跑。
+
+用户已在 `/grill-me` 决策中明确选择：
+
+- **双 Skill 拆分**：拆分为两个职责清晰的独立 Skill：
+  1. **`agenteval-run`** — 指导如何选择接入模式并用 CLI 完成评测（`proxy` / `run` / `calibrate` / `diff` / `gate` / `bundle` / `view`）；
+  2. **`agenteval-analyst`** — 指导如何基于 MCP 确定性工具诊断失败、做四层根因分析（含 Scorer 假阴性）、校验引用并按需验证反事实重放。
+- **权限与付费边界**：MCP 默认仅暴露 **7 个确定性只读工具 + 1 个受控反事实重放门面**。公开 MCP tool schema **不包含** `allow_live`、`max_budget_usd`、`root_dir`、`out_path`、`responder` 或 `response_map`；是否允许 live 执行、进程内共享预算池与受信 `responder` 均由 **Server 启动闭包**只读注入（客户端无法自提权）。跑评测/启动代理继续由 `agenteval-run` 指导通过 shell CLI 执行。
+- **单一真相源与分发**：Skill Markdown 以仓库根目录 `skills/` 为权威源，镜像至 `src/agent_eval_workbench/_skills/` 并经 `pyproject.toml` `package-data` 打进 wheel（由单测强校验集合恰为两个文件且逐字节相等），运行时统一经 `importlib.resources` 读取，同时通过 MCP `instructions`（路由摘要）与 `prompts`（完整原文）暴露给纯 MCP 客户端，并提供轻量的 `agenteval skills path|install` 安全安装到外部 Agent 目录。
+
+### 10.2 v1.1 新增目标
+
+- [x] **G-9（已交付，Commit `dfcffec`）零改代码录制代理 `agenteval proxy`**：回环 OpenAI 兼容转发代理（passthrough / `--inject-key-env` 占位符注入、SSE 零阻塞透传与 `tool_calls` 重组、已知累计支出预算熔断、`.eval.json` 原子落盘与可选导出 `report.html`）。
+- [ ] **G-10 确定性只读分析工具层与受控重放门面（`analysis/tools.py`）**：提供 7 个只读诊断工具（`get_metrics`、`get_calibration`、`list_failures`、`get_trace_slice`、`get_violations`、`get_state_diff`、`verify_citations`）与 1 个受控执行门面（`run_counterfactual_replay`），复用现有 `cli_bundles`/`attribution`/`replay` 核心，未知观测保持 `None`，强制在裁剪/串化/引文匹配/落盘前完成嵌套 JSON 深度脱敏，对源 Bundle 零写入。
+- [ ] **G-11 `stdio` MCP Server（`agenteval mcp`）与双 Skill 单一真相源分发**：基于 `mcp>=1.26,<2`（`FastMCP`）暴露上述 8 个工具与 `agenteval-run`/`agenteval-analyst` Prompts/Instructions；提供 `agenteval skills path|install` 命令支持并发安全、无默认覆盖的原子安装。
+
+### 10.3 v1.1 成功标准
+
+- [ ] **SC-7（分析工具完整性、深度脱敏、严格身份与只读不变量）**：7 个只读工具 + 1 个受控重放门面覆盖 `ci_baseline.eval.json`、Track A 单框架与汇总 JSON、校准样例 JSON（CLI 与 Phase 4 双格式）、代理/被动 Bundle、多轨迹及含嵌套 JSON 秘密的 Bundle；源输入文件 `mtime_ns`/SHA-256 零变化、拒绝敏感文件/目录/符号链接/越界路径（含 `baseline_path`）、`verify_citations` 拦截虚构 `trace_id`/越界 `step_index`/空白或纯占位符或键名引文、`get_metrics` 严格按共同 cohort 重算全部 diff 指标、`run_counterfactual_replay` 区分 `not_applicable` / `live_disabled` / `budget_exceeded` / `inconclusive` / `replay_supported`。
+- [ ] **SC-8（MCP 真实 stdio 子进程、wheel 打包与双 Skill 契约）**：真实 `agenteval mcp` 子进程通过 JSON-RPC `initialize` → `list_tools`（8 个 + schema 不含提权参数）→ `list_prompts`（2 个）→ `get_prompt`（与源 `SKILL.md` 原文一致）→ `call_tool`（成功与拒绝路径）→ 正常退出，且 `stdout` 逐帧纯 JSON-RPC 零杂音、`stderr` 脱敏；仓库外安装构建产物 wheel 可读取两份 `_skills/*/SKILL.md`；`agenteval skills path|install` 通过并发/防覆盖/符号链接/退出码单测；两份 `SKILL.md` 各 ≤ 200 行且 CLI 示例与 `cli.py`/`cli_common.py` 严格一致。

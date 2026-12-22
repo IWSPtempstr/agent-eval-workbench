@@ -986,6 +986,120 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 
 ## 11. 设计状态
 
-- **状态**：`phase_4_completed_all_23_tasks_done`（全部 23 项任务完成：Phase 0～3 均获 Codex CLI 正式批准，`483 passed`；Phase 4 `T-019`～`T-020` 完成真实网关双轨道评测、校准、`Who&When` 评估、`docs/report.html`、Playwright 截图与完整文档交付）
+- **状态**：`v1.1_spec_approved_ready_for_impl`（v1.0 Tag `v1.0-business-eval`；`T-021` `agenteval proxy` 已于 `dfcffec` 交付；以下 §12 v1.1 增量设计已闭环 `R-01`～`R-13` 并获 Codex CLI 第三轮复审 **`APPROVE`**，批准按依赖实施 `T-022`～`T-025`）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
-- **日期**：2026-12-21
+- **日期**：2026-12-22
+
+---
+
+## 12. v1.1 增量设计（`ADDED`）：`agenteval proxy`、MCP 诊断面与双内置 Skill
+
+> 本节不修改 v1.0 的 `TrajectoryIR v1.2.0` JSON Schema（§3）与任何已批准的派生对象所有权（§4）；所有只读分析工具均为对不可变 `.eval.json` Bundle 或 JSON 产物的**只读派生投影**。修订已闭环 Codex 审查报告 `R-01`～`R-13`。
+
+### 12.1 已交付基线：`agenteval proxy`（Commit `dfcffec`）
+
+- 文件：`src/agent_eval_workbench/server/proxy.py`（683L）、`src/agent_eval_workbench/server/proxy_sse.py`（146L）、`tests/test_proxy.py`（364L）。
+- 能力：仅绑定回环地址；支持透传鉴权（动态 Bearer 脱敏）与 `--inject-key-env` 占位符注入（错误占位符返回 HTTP 401）；SSE `stream: true` 零阻塞透传与 delta `tool_calls` 重组；记录 `TTFT`/`TPOT`/`usage`；默认剥离 `reasoning_effort`；`.eval.json` 通过原子替换落盘，可选导出 HTML（`write_text`）；在接收下一请求前按**已知累计开销**判断 `--max-budget-usd` 并返回 HTTP 429（缺价格或 `usage` 时该次计入 `0`，因此首个请求可能跨过阈值）。
+- 明确限制：零改代码代理**不知道业务数据库真值**，产出的轨迹默认 `has_environment_state=False`、`has_step_checkpoints=False`、`supports_replay=False`，在 `get_state_diff` 与 `run_counterfactual_replay` 中诚实返回 `status="not_applicable"`。
+
+### 12.2 模块边界、包结构演进与文件预算
+
+- 新增顶层子包 `src/agent_eval_workbench/analysis/` 属于 v1.1 显式架构扩展，须在 `T-025` 同步更新 `AGENTS.md` §1 稳定包清单。
+- 体量护栏：**本次新增或修改的 `.py` 源码与测试文件 ≤ 800 行**；Skill `.md` 文件 **≤ 200 行/份**（既有跨阶段规范文档如 `design.md` 不受此限制）。
+
+```text
+skills/
+├── agenteval-run/SKILL.md          # 仓库级权威源（≤ 200 行）
+└── agenteval-analyst/SKILL.md      # 仓库级权威源（≤ 200 行）
+
+src/agent_eval_workbench/
+├── _skills/                        # 打包镜像（由 tests/test_skills_cli.py 强校验恰为 2 文件且与 skills/ 逐字节一致）
+│   ├── agenteval-run/SKILL.md
+│   └── agenteval-analyst/SKILL.md
+├── analysis/
+│   ├── __init__.py                 # 导出 7 只读工具、受控 replay 门面、ReplayPolicy 与异常类型
+│   ├── io_safety.py                # 统一路径/符号链接/敏感名校验、单次安全读取与嵌套 JSON 深度脱敏（≤ 250 行）
+│   ├── formats.py                  # source_format 分派、原始轨迹严格索引、Track A/校准双格式映射（≤ 400 行）
+│   └── tools.py                    # 7 只读工具 + 异步受控 replay 门面 + 进程内共享预算池（≤ 650 行）
+├── mcp_server.py                   # FastMCP stdio server：8 tools + instructions + 2 prompts（≤ 350 行）
+├── cli_skills.py                   # importlib.resources 定位与并发安全原子安装（≤ 250 行）
+├── cli_mcp.py                      # `agenteval mcp` 与 `agenteval skills` Typer 子命令接线（≤ 180 行）
+└── cli.py                          # 注册 `mcp` 与 `skills`（最小改动）
+```
+
+**打包与单一真相源**：
+- 仓库根目录 `skills/` 作为权威源，`src/agent_eval_workbench/_skills/` 作为 wheel 打包镜像。`pyproject.toml` `[tool.setuptools.package-data]` 在保留既有 `"py.typed"`、`"_web_assets/*.html"` 基础上追加 `"_skills/*/SKILL.md"`。
+- 运行时（`agenteval mcp` Prompts、`agenteval skills path`、`agenteval skills install`）**统一**通过 `importlib.resources.files("agent_eval_workbench").joinpath("_skills")` 读取，保证安装态零仓库路径依赖。
+- `pyproject.toml` `[project.dependencies]` 新增 `"mcp>=1.26,<2"`（约束为 `1.x` 且最低 `1.26`，对应本机已验证版本 `1.26.0`）。
+
+### 12.3 统一安全边界（路径、深度脱敏与错误通道）
+
+1. **统一路径与 I/O 守卫（`analysis/io_safety.py`，闭环 `R-02`）**：
+   - 适用于**全部**输入路径（`bundle_path`、`baseline_path`、`calibration_path`）。
+   - 启动时若指定 `--root-dir`，必须已存在且为真实目录（非符号链接），并保存 `root_real = root.resolve(strict=True)`；未指定时相对路径基于进程 cwd 解析，仍执行以下常规安全守卫。
+   - **仅接受常规文件**（`stat.S_ISREG`；拒绝目录与禁用目录自动挑选、FIFO/socket/设备文件）、任意符号链接末级文件（`O_NOFOLLOW` / `is_symlink()`）、解析后超出 `root_real` 的父目录/目标、敏感文件名及别名（精确 `.env`、前缀 `.env.`、后缀 `.pem`/`.key`/`.p12`/`.pfx`/`.netrc`、精确 `id_rsa`/`id_ed25519`；允许无害模拟文件名如 `test_secret_redaction.eval.json`）。
+   - 通过单一已验证文件句柄读取内容（不再把原始路径字符串回传给会二次 `open()` 的 CLI 函数）。
+2. **嵌套 JSON 深度预脱敏（闭环 `R-03`）**：
+   - 定义 `redact_deep(value, redactor, *, max_depth=6)`：① 若为 Pydantic 模型先 `model_dump(mode="json")`；② 递归遍历全部 dict/list/tuple 及**任何可解析为 JSON 对象/数组的字符串**（**显式覆盖 `tool_calls[].arguments`、`tool_outputs[].output` 及二次/多层 JSON 编码值**），解析后递归脱敏再重新串化（不限于仅处理 `arguments` 的 `adapters.base.sanitize_embedded_json_fields`）；③ 同步执行 `redactor.redact_obj(...)` 处理键名与普通文本；④ 达到 `max_depth` 或不可解析但含敏感模式/键名的字符串片段按 `[REDACTED_SECRET]` 截断掩码。
+   - **顺序硬不变量**：**先深度脱敏 → 再裁剪/截断/序列化/引文匹配/落盘 → 出口再清洗一次**。确保敏感标记消失且合法非敏感字段完整保留。
+   - 协议层、参数校验异常（FastMCP Pydantic 包装错误）、业务异常及 `stderr` 只输出受控 `error_code` + 脱敏说明，严禁回显原始敏感入参或损坏快照正文。
+3. **只读零写盘与未知保持 `None`**：
+   - 7 个只读工具对全部源输入保持 `mtime_ns` 与 SHA-256 零变化；缺失字段一律为 `None` 或显式 `status="not_applicable"`，**严禁伪造 `0` / `""` / 虚假结论**。
+
+### 12.4 8 个工具契约（7 只读 + 1 受控重放门面）
+
+**严格原始轨迹索引（闭环 `R-08`）**：
+- 仅从原始 `trajectories`（或 `traces`/`trajectory_irs`）中读取**显式、非空、唯一**的 `trace_id` 与**严格非负整数** `step_index`（拒绝 `bool`、浮点、重复 ID/步号；绝不合成 `trace-1`）。
+- 派生 `evaluation`/`cost`/`attribution` 若含显式 `source_trace_id` / `trace_id`，必须精确等于目标原始 `trace_id`；ID 不匹配或冲突时不得挂靠到其他轨迹，保持 `None` 并在 `warnings` 中记录。
+
+| 工具名 | 参数（MCP 公开 schema） | 核心语义与格式分派 | 复用现有模块 |
+|---|---|---|---|
+| `get_metrics` | `bundle_path: str`, `baseline_path: str \| None = None`, `k: int = 3` | **先判 `source_format`**（`R-06`）：① `eval_bundle` → 固定 cohort 输出指标，且保留 `stability_curve` 上的置信区间（若有）；② `track_a_framework`（含 `trials` + `summary.overall`）→ 映射 `passed_trials`、`cost_per_solved_usd` 及对应 `k`；③ `track_a_summary`（含 `frameworks` 映射）→ 返回按框架分组结果，不伪造单一 overall。**严格 diff**（`R-05`）：传 `baseline_path` 且双方均有逐试验任务级事实时，**仅在 `common_cohort_task_ids` 子集上重算** `pass_at_1`/`pass_at_k`/`pass_pow_k`/`progress_score`/`efficiency_score`/`raw_cps`/`cost_per_run`/`prefix_cache_hit_rate`/`guardrail_violations`，**禁止继承范围不同的全包 `explicit_metrics`**，并显式传入过滤前的基线任务总数 `total_tasks = len(baseline_observed_tasks)`（使候选缺任务时覆盖率真实下降，低覆盖/无交集/缺价/纯汇总时差值保持 `None`）；另附 `full_bundle_summary`、`only_in_baseline`、`only_in_candidate` 与 `comparability_warnings` | `cli_bundles.{extract_bundle_data,summarize_bundle,summary_as_dict,common_cohort_task_ids}`, `metrics.stability` |
+| `get_calibration` | `calibration_path: str` | **先判 `source_format`**（`R-06`）：① `cli_calibrate`（`raw`/`hybrid`/`raw_vs_hybrid`）；② `phase4_judge_calibration`（`raw_llm_judge`/`hybrid_judge_l1_l2`/`recall_tpr`/`rogan_gladen_rate`/`paired_bootstrap_delta_precision`/`mcnemar_accuracy`）。保留各裁判独立分母，**禁止**把配对 `valid_bootstrap_ratio` 复制到单裁判 RG 上；McNemar `b` = 仅 Raw 正确、`c` = 仅 Hybrid 正确；缺失字段保持 `None` | `analysis.formats` |
+| `list_failures` | `bundle_path: str`, `domain: str \| None = None`, `category: str \| None = None`, `limit: int = 20` | **明确判定与分母**（`R-09`）：`limit` 校验 `1 <= limit <= 200`；① `infra_error`/`simulator_fault` 单列 `excluded_counts`（绝不算失败）；② 护栏/熔断终止（`guardrail_violated is True` 或异常终止 `status`）直接计为失败（即便双标签皆 `None`）；③ 否则若 `isinstance(benchmark_passed, bool)` 则以 `benchmark_passed` 为主标签（`False` 计失败，此时若 `workbench_passed is None` 同时计入 `workbench_ungradable_count`）；④ 否则若 `isinstance(workbench_passed, bool)` 则以 `workbench_passed` 为主标签；⑤ 否则（双标签皆 `None`/不可评，如 `proxy` 轨迹）单列 `ungradable_count`（绝不算失败）。双标签分歧单列 `disagreements`。每条失败**仅计 1 个主类**（优先级：`guardrail_violated` → `root_cause_category` → 异常终止 `status` → `scorer_or_unverified`）。占比分母 = 过滤后、截断前的 `total_failures`；稳定排序后截断至 `limit` 并标 `truncated` | `analysis.formats` |
+| `get_trace_slice` | `bundle_path: str`, `trace_id: str`, `start_step: int = 0`, `end_step: int = 10` | 基于严格原始索引按闭区间 `[start_step, end_step]` 过滤真实 `step_index`；`start_step > end_step` 或负数报受控错误；返回轨迹元信息（`capabilities`、`status`、`task_id`、`total_steps`）及步骤摘要，执行单字段与总响应长度上限并标 `truncated: bool` | `analysis.formats` |
+| `get_violations` | `bundle_path: str`, `trace_id: str` | **只返回 `violated=True` 的违例**（`R-07`）：优先读取预计算 `validation_log`（标 `source="precomputed"`）；若无预计算日志则调用 `GuardCheckedConstraintEngine().check(trajectory)` 并过滤 `violated=True`（标 `source="stage1_live"`），同时区分“无日志/已计算零违例/仅有候选证据”及记录 `check_scope`（缺失 `tool_schemas`/`guardrail_policy`/`milestone_spec` 时显式声明）。保留 `severity_tier`、`recovered_at_step`、`recovered = recovered_at_step is not None`，用 `CONSTRAINT_TO_CATEGORY` 与 `resolve_mast_codes` 生成分类与主次码 | `attribution.invariants.GuardCheckedConstraintEngine`, `attribution.taxonomy` |
+| `get_state_diff` | `bundle_path: str`, `trace_id: str` | 精确关联 `source_trace_id == trace_id` 的 `evaluation` 与原始 `trajectory`（`R-07`）：读取 `initial_state_hash`/`terminal_state_hash`（来自轨迹）、`terminal_state_diff` 与 **`guardrail_violated`**（真实字段名，非 `guardrail_violation`）；`reward_basis` 与 `component_results` 仅在真实存在时返回，否则为 `None`。区分空 diff `{}` 与缺失 diff `None`，保留 `False`/`0`/`[]`；`has_environment_state=False` 且无 diff 时返回 `status="not_applicable"` | `analysis.formats` |
+| `verify_citations` | `bundle_path: str`, `citations: list[dict]` | **防幻觉硬门禁**（`R-08`）：每条含 `trace_id`、`step_index`（严格非负整数）、可选 `quote`。校验：① `trace_id` 命中真实原始轨迹；② `step_index` 命中真实步骤；③ 仅当 `quote` **省略（`None`）**时跳过文本校验；拒绝空白串、纯 `[REDACTED_SECRET]` 占位符及**仅命中 JSON 键名**的引文。逐字段在**深度脱敏后的原始步骤值**（`content`/`tool_calls` 值/`tool_outputs` 值/`error`）上匹配，规则 `note` 单列；空 `citations` 列表显式返回 `all_valid=True, valid_count=0, invalid_count=0` 并附 `warnings` | `analysis.formats`, `analysis.io_safety` |
+| `run_counterfactual_replay` | `bundle_path: str`, `trace_id: str`, `from_step: int`, `intervention: dict`, `trials: int = 1` | **受控执行门面（闭环 `R-01`/`R-02`/`R-04`）**：MCP 公开 schema **严禁**暴露 `allow_live`、`max_budget_usd`、`out_path`、`root_dir`、`responder`、`response_map` 并拒绝未声明额外参数。`intervention` 仅按值放行 4 个字段（`override_system_prompt`, `inject_hint`, `patch_memory`, `override_context_policy`），字符串**绝不当作文件名**。**精确执行优先级**：① 参数/路径/干预校验 → `error`；② 可重放性校验：必须同时满足 `supports_replay is True` **且目标快照实际存在于 `bundle.snapshots`**（`from_step=0` 查初始引用，`k > 0` 查位置 `k - 1` 的 checkpoint；**缺失快照返回 `not_applicable`，快照损坏/反序列化失败返回 `error`**）；③ 服务端授权策略校验（`policy.allow_live` 为 `False` 或未配置受信 `responder`）→ `live_disabled` + `shlex.quote` 转义的可执行 `agenteval replay` CLI 建议；④ 进程内 `asyncio.Lock` 共享预算池校验（`cost_per_trial_upper_bound_usd` 须覆盖**单臂单次试验的全部请求与重试**；需有限正数 `max_budget_usd`、`trials <= max_trials_per_arm`；在请求前按 `2 * trials * upper_bound` 原子预留；不足/非有限/无法定价 → `budget_exceeded`，**零调用、零写盘**；若执行已派发后遇取消/部分异常且实际费用未知，**保守保留预留额不退款**，仅在零请求派发时退还）；⑤ 在服务端 `tempfile.TemporaryDirectory()` 中以 **`await PairedCounterfactualRunner.run(...)`**（绝不调 `asyncio.run()`）执行并清理临时目录，返回脱敏摘要（含 `paired_gradable_count`、`outcome`、`attribution_verification_status`，**不得把“执行返回路径”等同于 `replay_supported`**） | `replay.PairedCounterfactualRunner`, `cli_replay._SnapshotCheckpointStore`, `cli_run_exec.benchmark_reward_grader` |
+
+> **CLI `--allow-live` 诚实约束**：`agenteval mcp --allow-live` 必须同时提供有限正数 `--max-budget-usd` 与受信重放策略（Python API 经 `ReplayPolicy(allow_live=True, max_budget_usd=..., cost_per_trial_upper_bound_usd=..., responder=...)` 注入；本期 CLI 若尚未配置 `--replay-responder` 则在启动时以退出码 `2` 明确拒绝“空壳 `--allow-live`”，绝不静默伪装支持在线重放）。
+
+### 12.5 MCP Server 契约（`src/agent_eval_workbench/mcp_server.py`）
+
+- 传输方式：标准 **`stdio`**（`FastMCP("agent-eval-workbench", instructions=...)` 运行 `run_stdio_async()` / `run(transport="stdio")`）。
+- 启动命令：`agenteval mcp [--root-dir DIR] [--allow-live] [--max-budget-usd FLOAT] [--max-trials-per-arm INT]`（默认 `allow_live=False`, `max_trials_per_arm=1`, `root_dir=None`）。
+- **Single-Source-of-Truth 暴露**：
+  - `instructions`：简洁路由摘要，引导不自动加载 `SKILL.md` 的纯 MCP 客户端优先调用 `get_prompt("agenteval-analyst")` 或 `get_prompt("agenteval-run")`；
+  - `prompts`：`agenteval-run` 与 `agenteval-analyst`，经 `importlib.resources` 读取 `_skills/*/SKILL.md` **完整原文**；
+  - `tools`：精确注册 8 个工具，通过闭包注入只读 `ServerContext(root_dir, replay_policy, budget_ledger)`；未声明字段通过 `ConfigDict(extra="forbid")` 或显式校验拒绝，拦截所有 Pydantic/业务异常以防止原始入参通过错误帧回显。
+- **零杂音红线**：`stdio` 模式下严禁向 `stdout` 打印任何 Rich 日志、Banner 或调试文本；非协议错误仅写入脱敏 `stderr`。
+
+### 12.6 双内置 Skill 规范（各 ≤ 200 行，严格对齐真实 CLI）
+
+1. **`skills/agenteval-run/SKILL.md`**：
+   - YAML frontmatter（`name: agenteval-run`, `description: ...`）；
+   - 模式决策树：① 零改代码录流量 → `agenteval proxy --upstream ... --inject-key-env ... --max-budget-usd ... --out ... [--html ...]`（注明代理产出的轨迹三项能力为 `False`）；② 沙箱/外部适配器 → `agenteval run --domain ... --adapter harness|reference|callable|langgraph|openai_agents|stdio|http`（补齐 `--adapter-target` / `--adapter-cmd` / `--adapter-url`）与离线回放 `--cassette PATH --offline`；③ 离线日志导入 → `agenteval run --adapter passive_otel|passive_messages --input PATH`；
+   - 下游闭环：`agenteval calibrate --dataset PATH` → `agenteval diff BASE CAND --mode ... --fail-on-regression` → `agenteval gate CAND [--baseline BASE] --markdown` → `agenteval bundle RUNS... --output report.html` → `agenteval view RUNS_DIR` → `agenteval replay BUNDLE --from-step K --mode counterfactual_replay`；
+   - 全局 CLI 退出码（`cli_common.py`）：`0` 成功/通过、`1` 门禁失败或 `cassette_mismatch`（其中 `agenteval gate` 判决为 `0/1`）、`2` 参数/配置错误、`3` 网关不可用；
+   - MCP 启动提示：`--allow-live` 属于 `agenteval mcp` 启动参数，而非工具参数。
+2. **`skills/agenteval-analyst/SKILL.md`**：
+   - YAML frontmatter（`name: agenteval-analyst`, `description: ...`）；
+   - 吸收行业方法论：Hamel/Shreya（Open Coding → Axial Coding → Pareto）、Arize（先 `get_metrics` 核验可比性与 `task_coverage_k`/`gradable_rate`/fixed-cohort）、Braintrust（4-Layer RCA：Model/Prompt → Schema/Args → Tool/Env/Simulator → **Scorer 假阴性/DB-hash 误杀**）、Langfuse/LangSmith（区分 `replay_supported` 与 `unverified_hypothesis` 沉淀回归集）；
+   - 强制工具纪律：禁心算 `pass^k`/`CPS`/CI/混淆矩阵；引用必经 `verify_citations` 且 `valid: true`；`not_applicable`/`live_disabled`/`inconclusive` 如实报告；未知值保持 `n/a`。
+
+### 12.7 `agenteval skills` CLI 子命令契约（闭环 `R-10`）
+
+- `agenteval skills path`：输出资源路径及可用白名单（`agenteval-run`, `agenteval-analyst`）。
+- `agenteval skills install [--target auto|claude|codex|cursor|dir] [--dest PATH] [--skill NAME] [--force]`：
+  - 默认 `--skill` 省略时安装**全部两个** Skill（`agenteval-run` 与 `agenteval-analyst`）；
+  - 目标解析：`claude` → `~/.claude/skills`、`codex` → `~/.codex/skills`、`cursor` → `~/.cursor/skills`、`dir` → **必须**配合 `--dest PATH`（非 `dir` 目标传 `--dest` 报错退出 `2`）；`auto` 命中 0 个宿主或 >1 个宿主均退出 `2` 并提示显式指定 `--target <host>` 或 `--target dir --dest PATH`；
+  - 并发与原子防覆盖：白名单校验 `--skill`（禁 `..`/`/`），**先预检全部目标**，校验父目录在宿主根内且非符号链接；写同目录临时文件后，默认采用 **`os.link(tmp, target)` + unlink `tmp`**（内核级原子无覆盖，捕获 `FileExistsError` 绝不竞态覆盖！）；仅 `--force` 对确认的常规文件使用 `os.replace`；多文件部分失败时逐项报告成功/失败状态并以非零退出。
+
+### 12.8 替代方案取舍
+
+| 决策点 | 备选方案 | 选定方案 | 原因 |
+|---|---|---|---|
+| 内嵌诊断 Agent vs MCP + Skills | 在工作台内再内置 LLM 分析 Loop | **控制面与推理面分离：薄 `stdio` MCP + 2 个独立 Skill** | 复用用户已有最强通用 Agent，零重复 API 成本，所有数值/引用由确定性工具担保 |
+| 单一 Skill vs 双独立 Skill | 一个巨型 `SKILL.md` | **`agenteval-run` + `agenteval-analyst`（各 ≤ 200 行）** | 按需加载省 Token，执行与归因职责正交 |
+| MCP replay 授权模型 | 客户端传 `allow_live`/`max_budget_usd` | **Server 闭包策略 + 共享 `asyncio.Lock` 预算池 + 临时目录** | 杜绝客户端自提权、双调用超支与源 Bundle 污染 |

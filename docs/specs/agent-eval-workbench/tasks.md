@@ -265,9 +265,61 @@
 
 ## 进度摘要
 
-- 已完成：23（`T-001` ~ `T-020` 全部完成，Phase 0～3 获 Codex CLI 正式批准，Phase 4 真实基准与交付物落盘）
+- 已完成：24（v1.0 `T-001` ~ `T-020` 共 23 项 + `T-021` `agenteval proxy`）
 - 进行中：0
 - 阻塞：0
-- 待执行：0（总任务数 23）
-- 下一步：可按需推送 GitHub 并启用 Pages 托管 `docs/report.html`，或交由 Codex CLI 对 Phase 4 实验资产做只读复核。
+- 待执行：4（Phase 5 / v1.1：`T-022` ~ `T-025`，待 Codex CLI 审核规范后由 Claude CLI 执行）
+- 下一步：Codex CLI（`work2:1.1`）审核 v1.1 规范增量 → 批准后分批派给 Claude CLI（`work2:1.2`）实施 `T-022` ~ `T-025`。
 - 最后更新：2026-12-22
+
+---
+
+## Phase 5（v1.1）— 零改代码代理归档、MCP 诊断面与双内置 Skill
+
+### T-021 — 零改代码 OpenAI 兼容录制代理（`agenteval proxy`）
+
+- 状态：`done`（Commit `dfcffec`）
+- 前置依赖：`T-020`
+- 涉及文件：`src/agent_eval_workbench/server/{proxy,proxy_sse,__init__}.py`, `src/agent_eval_workbench/cli.py`, `tests/test_proxy.py`
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_proxy.py -q`
+- **实际证据**：`proxy.py`（683L）支持 passthrough / `--inject-key-env`、SSE `stream: true` 零阻塞透传与 `tool_calls` 重组、接收下一请求前按已知累计支出执行 `--max-budget-usd` 熔断（HTTP 429，无价/无 usage 计 0，首请求可跨阈值）、`.eval.json` 原子替换落盘与可选 `write_text` 导出 `report.html`（三项 replay/env 能力均为 `False`）；`ruff` 通过、`488 passed in 11.75s`、真实网关 smoke 零密钥泄露。
+
+### T-022 — 确定性只读分析工具层与受控重放门面（`analysis/`）
+
+- 状态：`pending`
+- 前置依赖：`T-021` + Codex 复审批准 v1.1 规范
+- 涉及文件：`src/agent_eval_workbench/analysis/{__init__,io_safety,formats,tools}.py`, `tests/test_analysis_tools.py`
+- 实现动作：按 `design.md` §12.3–12.4 实现统一路径/符号链接/敏感名校验（**仅常规文件 `S_ISREG`**、覆盖 `baseline_path` 与单一文件句柄读取）、全字段嵌套 JSON 递归深度预脱敏（**显式覆盖 `output` 与二次编码 JSON 字符串**，保留普通字段）、严格原始轨迹索引与格式分派（`eval_bundle` / `track_a_framework` / `track_a_summary` / `cli_calibrate` / `phase4_judge_calibration`）、7 个只读工具与异步 `run_counterfactual_replay` 门面（`ReplayPolicy` + `asyncio.Lock` 共享预算池：已派发未知费用保守扣账 + 检查点实际存在性校验 + `TemporaryDirectory` + `await PairedCounterfactualRunner.run`）；所有新 `.py` 文件 ≤ 800 行。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_analysis_tools.py -q`
+- 预期证据：覆盖 `ci_baseline.eval.json`、Track A 单框架（45 trials / 30 passed）/汇总、校准双格式（配对 ΔPrecision=0.4、McNemar c=8、不复制 paired ratio 至单裁判）、common-cohort 严格重算（B 任务不拉动 A 的 CPS、基线 A/B 候选仅 A 覆盖率为 0.5）、`violated=True` 过滤与 `guardrail_violated` 映射、严格引用（拒绝 `trace-1` 合成、错轨迹挂靠、空白/占位符/键名引文）、`list_failures` 分母与 `benchmark_passed=False, workbench_passed=None` 判定规则、含 `arguments`/`output`/二次编码 JSON 秘密脱敏、源输入零改动、`run_counterfactual_replay` 优先级（`error` > 缺快照 `not_applicable` > `live_disabled` > `budget_exceeded` > `ok` 且含并发与取消后余额/调用次数断言、区分 `inconclusive`/`replay_supported`）。
+
+### T-023 — 双内置 Skill 权威源与打包镜像（`agenteval-run` & `agenteval-analyst`）
+
+- 状态：`pending`
+- 前置依赖：`T-021` + Codex 复审批准 v1.1 规范
+- 涉及文件：`skills/agenteval-run/SKILL.md`, `skills/agenteval-analyst/SKILL.md`, `src/agent_eval_workbench/_skills/agenteval-run/SKILL.md`, `src/agent_eval_workbench/_skills/agenteval-analyst/SKILL.md`, `pyproject.toml`（保留既有两项并在 `package-data` 追加 `"_skills/*/SKILL.md"`）, `tests/test_skill_contract.py`
+- 实现动作：按 `design.md` §12.6 编写两份 `SKILL.md`（各 ≤ 200 行），CLI 示例精确对齐**现有** `cli.py`/`cli_common.py`（`--cassette PATH --offline`、`passive_otel`/`passive_messages --input`、适配器目标参数、`calibrate --dataset`、`diff --fail-on-regression`、`gate` 判决 `0/1` 及全局退出码 `0/1/2/3`、`bundle --output`、`view <dir>`、`replay <bundle> --from-step K --mode counterfactual_replay`）；镜像至 `src/agent_eval_workbench/_skills/`。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_skill_contract.py -q`
+- 预期证据：两处文件集合**恰为** `agenteval-run/SKILL.md` 与 `agenteval-analyst/SKILL.md`、逐字节相等、YAML frontmatter 完整、各 ≤ 200 行、零密钥字面量、**既有 CLI 示例**参数通过解析验证（新增 `mcp`/`skills` 命令的解析与退出码校验归入 `T-024`）。
+
+### T-024 — `stdio` MCP Server（`agenteval mcp`）与 `agenteval skills path|install`
+
+- 状态：`pending`
+- 前置依赖：`T-022`, `T-023`
+- 涉及文件：`src/agent_eval_workbench/mcp_server.py`, `src/agent_eval_workbench/cli_skills.py`, `src/agent_eval_workbench/cli_mcp.py`, `src/agent_eval_workbench/cli.py`, `pyproject.toml`（依赖追加 `"mcp>=1.26,<2"`）, `tests/test_mcp_server.py`, `tests/test_skills_cli.py`
+- 实现动作：基于 `FastMCP` 实现 `stdio` MCP Server（8 个工具公开 schema 不含 `allow_live`/`max_budget_usd`/`out_path`/`root_dir`/`responder`/`response_map`、拒绝未声明字段、异常与 stderr 深度脱敏、`prompts` 经 `importlib.resources` 返回 `_skills/*/SKILL.md` 完整原文、`instructions` 为路由摘要）；`agenteval mcp --allow-live` 未配 `--max-budget-usd` 或受信 responder 时启动即退出码 `2`（区分未知命令）；`cli_skills.py` 实现 `path` 与 `install`（默认两份、`auto` 0/多宿主退出 `2`、全目标预检、拒符号链接、默认 `os.link` 原子无覆盖、`--force` `os.replace`）。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_mcp_server.py tests/test_skills_cli.py -q`
+- 预期证据：**真实 `agenteval mcp` 子进程 stdio round-trip**（`initialize`、`list_tools` 8 个及 schema 审计、`list_prompts` 2 个、两次 `get_prompt` 原文比对、`call_tool` 成功与拒绝路径、正常退出、逐帧原始 `stdout` 零非 JSON-RPC 杂音、`stderr` 脱敏）；`agenteval mcp --allow-live` 缺配置退出码 `2`（明确已注册非未知命令）；并发/防覆盖/符号链接/部分失败安装单测通过。
+
+### T-025 — Wheel 打包安装验收、`AGENTS.md`/`README.md` 同步、全量验证与 Codex 终审
+
+- 状态：`pending`
+- 前置依赖：`T-024`
+- 涉及文件：`AGENTS.md`（§1 补充 `analysis/`）, `README.md`（精简补充 `proxy`/`mcp`/`skills` 用法）, `tests/test_analysis_tools.py`, `tests/test_mcp_server.py`, `tests/test_skills_cli.py`
+- 验收命令：
+  ```bash
+  /root/anaconda3/envs/agent-learning/bin/python -m ruff check .
+  /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check .
+  /root/anaconda3/envs/agent-learning/bin/python -m pytest -q
+  ```
+- 预期证据：从临时构建目录产出 wheel 并在仓库外验证入口点与 `_skills/*/SKILL.md` 打包完整（逐字比对）；所有新增/修改 `.py` 文件 ≤ 800 行、Skill `.md` ≤ 200 行；`ruff`/格式/`pytest` 全绿；密钥扫描 0 泄露；Codex CLI（`work2:1.1`）独立只读复审批准。
