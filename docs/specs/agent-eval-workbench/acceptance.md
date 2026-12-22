@@ -21,7 +21,7 @@
 - [x] Phase 1C：`ContextManager`、`MemoryManager`（`clean_room` / `continual_ablation`）、五段式 `ToolRegistry`（并发幂等状态机 + `commit_unknown`）与 `HarnessRuntime`（并发预算预留/结算、完整 `StepCheckpoint`、`exact_replay` / `stateful_resume`）独立单测通过并获 Codex CLI 正式批准（Commit `9f73908`，`290 passed`）
 - [x] Phase 2A：独立 `TrajectoryMatchEvaluator` 与修复三大反例后的 `MilestoneDAGEvaluator`、三层混合裁决（分离逐次判分与 RG 总体去偏 + 退化重采样保护）、`pass@k`/`pass^k` 分母覆盖率与双账单互斥 FinOps 单测通过并获 Codex CLI 正式批准（Commit `ae17183`，`364 passed`）
 - [x] Phase 2B：Guard-Checked 失败归因（自愈/实质性过滤、`inconclusive`、`Who&When` 防泄露防火墙）与成对 `counterfactual_replay` 单测通过并获 Codex CLI 正式批准（Commit `1588da4`，`410 passed`）
-- [ ] Phase 3：全适配器（含 `openai_agents`、`stdio`、`HTTP /v1/agent/step`）、三域、Vue 3 单文件报告、7 大 CLI、`pytest --agent-eval`/`--agent-eval-live` 及 **CI 故意退化候选拦截（退出码 `1`）**测试通过
+- [x] Phase 3：全适配器（含 `openai_agents`、`stdio`、`HTTP /v1/agent/step`）、三域、Vue 3 单文件报告、7 大 CLI、`pytest --agent-eval`/`--agent-eval-live` 及 **CI 故意退化候选拦截（退出码 `1`）**测试通过并获 Codex CLI 正式批准（Commit `00f2f98`，`483 passed`）
 
 ## 3. 真实网关与公开集实证评估（Phase 4 专项记录，与确定性单测严格分离）
 
@@ -35,7 +35,7 @@
 
 - [x] `.env`、`runs/`、`data/cache/` 等已在首次 commit 前写入 `.gitignore`
 - [x] `GatewayLLMClient` 默认剥离 `reasoning_effort` 字段与指数退避重试路径已通过单测验证（Phase 1B，`B-02`/`B-02a` 脱敏闭环）
-- [ ] 本地校准服务 `agenteval view` 严格绑定 `127.0.0.1` 已验证（Phase 3）
+- [x] 本地校准服务 `agenteval view` 严格绑定 `127.0.0.1` 已验证（Phase 3，Commit `00f2f98`）
 - [ ] 全仓源码、测试 fixture、`.eval.json`、HTML 报告及 Git 历史经自动化密钥扫描确认 **0 真实 API Key / Bearer Token 泄露**
 
 ## 5. 文档一致性与交接台账
@@ -71,3 +71,4 @@
 | 2026-12-21 | Phase 2A 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q`（Commit `ae17183`） | **正式批准通过**：`ruff` 0 告警、87 files formatted、`pytest` **364 passed in 2.32s**；`A-01`～`A-17` 与 `P1-01`/`P1-02` 全部闭环，解锁 Phase 2B（`T-013`～`T-014`） | `src/agent_eval_workbench/{evaluation,metrics,datasets/calibration_set}/`, `tests/test_*_regressions.py` |
 | 2026-12-21 | Phase 2B / `T-013`～`T-014`（本地验证） | `ruff check .` & `ruff format --check .` & `pytest -q` & `wc -l` | 成功：`ruff` 0 告警、96 files formatted、`pytest` **383 passed in 2.43s**；初版提交 `a4733c6`/`9fc1f0c`，经 Codex 审核后完成 `D-01`～`D-17` 修复 | `src/agent_eval_workbench/{attribution,datasets/who_and_when,replay}/`, `tests/test_{attribution,counterfactual_replay}.py` |
 | 2026-12-21 | Phase 2B 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q`（Commit `1588da4`） | **正式批准通过**：`ruff` 0 告警、99 files formatted、`pytest` **410 passed in 3.79s**；`D-01`～`D-17` 与 Hand-Crafted 184/184 官方 JSON 解析及 D-09 空映射反例全部闭环，解锁 Phase 3（`T-015`～`T-018`） | `src/agent_eval_workbench/{attribution,datasets/who_and_when,harness/runtime,replay}/`, `tests/test_attribution_regressions.py` |
+| 2026-12-22 | Phase 3 最终审批（Codex CLI） | `ruff check .` & `ruff format --check .` & `pytest -q` & `vue-tsc`/`vite build`（Commit `00f2f98`） | **正式批准通过**：`ruff` 0 告警、139 files formatted、`pytest` **483 passed in 13.45s**；`P0-01`/`P0-02`/`P0-R1`/`P1-01`–`P1-09`/`P1-R1`–`P1-R4`/`P2-01`–`P2-05` 全部闭环，解锁 Phase 4（`T-019`～`T-020`） | `src/agent_eval_workbench/{adapters,bundle,cli*,server,pytest_plugin}/`, `.github/workflows/ci.yml`, `ui/`, `examples/` |

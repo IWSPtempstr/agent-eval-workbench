@@ -202,35 +202,39 @@
 
 ### T-015 — 扩展 `airline`/`telecom` 域与全部外部适配器（`callable`, `langgraph`, `openai_agents`, `stdio`, `http /v1/agent/step`）
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-009`
 - 涉及文件：`src/agent_eval_workbench/datasets/tau2.py`, `src/agent_eval_workbench/adapters/{base,reference,callable_adapter,langgraph_adapter,openai_agents_adapter,subprocess_adapter}.py`, `tests/test_adapters.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_adapters.py -q`
 - 预期证据：三域 `reward_basis` 调度与全部外部适配器端到端交互通过且子进程剥离环境密钥。
+- **实际证据**（Codex 复审闭环）：Commits `3d0ac22`、`0b6a7ee`、`00f2f98` 获 Codex CLI 正式批准（`APPROVE Phase 3 (unlock Phase 4)`）；`P0-R1`/`P1-R1`/`P1-R4` 全部闭环，`483 passed in 13.45s`。
 
 ### T-016 — 构建 Vue 3 + TypeScript 零 Node 依赖单文件报告引擎（`ui/`）与反 AI Slop 门禁
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-011`, `T-012`, `T-013`
 - 涉及文件：`ui/**`, `src/agent_eval_workbench/_web_assets/report_template.html`, `src/agent_eval_workbench/bundle/exporter.py`, `tests/test_ui_bundle.py`
 - 验收命令：`pnpm --dir ui run build && /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_ui_bundle.py -q`
 - 预期证据：零外部 CDN 请求、四大交互视图完整支持“可比性前置校验 → 维度分布 → 代表请求 → 步骤/事件 → 原始证据”五层下钻与 base/stress 套件分列展示、反 AI Slop CSS 与无障碍断言全部通过。
+- **实际证据**（Codex 复审闭环）：Commits `ec5ee2a`、`0b6a7ee`、`00f2f98` 获 Codex CLI 正式批准；`vue-tsc`、`vite build`、`P1-R3`、`P2-02`/`P2-03` 全部闭环。
 
 ### T-017 — 实现 7 大 Rich CLI 子命令、FastAPI 本地校准服务与 `pytest --agent-eval` / `--agent-eval-live`
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-014`, `T-015`, `T-016`
 - 涉及文件：`src/agent_eval_workbench/{cli,pytest_plugin}.py`, `src/agent_eval_workbench/server/app.py`, `tests/test_cli_and_pytest_plugin.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_cli_and_pytest_plugin.py -q`
 - 预期证据：7 大子命令退出码契约（含 `--cassette --offline` 与 `cassette_mismatch`）、人工覆写回流与 `pytest` 离线/在线开关全部通过。
+- **实际证据**（Codex 复审闭环）：Commits `7dbc825`、`03f36d4`、`00f2f98` 获 Codex CLI 正式批准；`P0-02d`、`P1-01`–`P1-06`、`P1-R1`–`P1-R4`、`P2-04` 全部闭环。
 
 ### T-018 — 配置 GitHub Actions CI 真实回归门禁（含故意退化候选退出码 `1` 测试）
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-017`
 - 涉及文件：`.github/workflows/ci.yml`, `examples/ci_baseline.eval.json`, `examples/ci_regression_cassette/`, `tests/test_ci_workflow.py`
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
 - 预期证据：正常候选通过（`0`），故意退化候选、`cassette_mismatch` 与覆盖率不足均被拦截（`1`），离线环境零真实外网调用。
+- **实际证据**（Codex 复审闭环）：Commits `13b262a`、`03f36d4`、`00f2f98` 获 Codex CLI 正式批准；`P0-01` 真实候选执行与退化检测及 `P2-05` 全部闭环。
 
 ---
 
@@ -259,9 +263,9 @@
 
 ## 进度摘要
 
-- 已完成：17（`T-001` ~ `T-003`, `T-003B`, `T-003C`, `T-004`, `T-004B`, `T-005`, `T-006` ~ `T-009`, `T-010` ~ `T-012`, `T-013` ~ `T-014` — Phase 0～2B 全部获 Codex 正式批准）
-- 进行中：0
+- 已完成：21（`T-001` ~ `T-018` 全部获 Codex CLI 正式批准，Phase 0～3 闭环）
+- 进行中：1（`T-019` 冻结协议并实跑真实网关评测）
 - 阻塞：0
-- 待执行：6（`T-015` ~ `T-020`，总任务数 23）
-- 下一步：推进 **Phase 3（`T-015`～`T-018`）**，从 `T-015`（`airline`/`telecom` 域与全外部适配器）开始。
-- 最后更新：2026-12-21
+- 待执行：1（`T-020`，总任务数 23）
+- 下一步：按已收敛的 `deepseek/deepseek-v4.1-flash` 双轨道方案冻结 `configs/experiments/phase4_protocol.yaml` 并执行 Phase 4（`T-019`～`T-020`）。
+- 最后更新：2026-12-22
