@@ -1,0 +1,156 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint and offline test suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package with dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Pytest offline suite
+        run: pytest -q
+
+  ui-build-check:
+    name: UI typecheck and report template build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Install UI dependencies
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Typecheck UI
+        run: pnpm --dir ui run typecheck
+
+      - name: Build UI report template
+        run: pnpm --dir ui run build
+
+      - name: Verify built template matches tracked asset
+        run: |
+          test -s src/agent_eval_workbench/_web_assets/report_template.html
+          git diff --exit-code -- src/agent_eval_workbench/_web_assets/report_template.html
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-report-template
+          path: src/agent_eval_workbench/_web_assets/report_template.html
+          if-no-files-found: error
+
+  eval-regression-gate:
+    name: Offline evaluation regression gate
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Generate candidate bundle offline from fixed cassette
+        run: |
+          agenteval run --benchmark tau2 --adapter reference --model ci-reference --domain retail --trials 3 --seed 42 --max-steps 30 --cassette examples/ci_regression_cassette --offline --out runs/ci_candidate.eval.json
+
+      - name: Run regression and threshold gate
+        run: |
+          set -o pipefail
+          agenteval gate runs/ci_candidate.eval.json --baseline examples/ci_baseline.eval.json --cassette examples/ci_regression_cassette --offline --k 3 --min-pass-hat-k 0.60 --min-coverage 0.90 --min-gradable-coverage 0.90 --max-regression-pp 5.0 --max-cost-per-solved 0.05 --max-guardrail-violations 0 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Export zero-Node HTML report artifact
+        run: |
+          agenteval bundle runs/ci_candidate.eval.json --output dist_report/report.html --title "CI Evaluation Report"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-evaluation-report
+          path: dist_report/report.html
+          if-no-files-found: error
+
+  pages:
+    name: Deploy static evaluation report to GitHub Pages
+    needs: eval-regression-gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Generate candidate bundle offline from fixed cassette
+        run: |
+          agenteval run --benchmark tau2 --adapter reference --model ci-reference --domain retail --trials 3 --seed 42 --max-steps 30 --cassette examples/ci_regression_cassette --offline --out runs/ci_candidate.eval.json
+
+      - name: Export static Pages site
+        run: |
+          agenteval bundle runs/ci_candidate.eval.json --output _site --title "CI Evaluation Report"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
