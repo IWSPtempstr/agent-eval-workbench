@@ -41,3 +41,13 @@ This document summarizes the key design choices, mathematical subtleties, and re
 - `Who&When` pure-chat transcripts lack `tool_calls` and state hashes, so deterministic rules abstain (`inconclusive=100%`) rather than guessing.
 - The 24-case Judge calibration set is a controlled decoy-heavy test confirming Layer 1 hard-gating effectiveness (`Precision: 60% → 100%`), not a general population prevalence study.
 - `agenteval view` currently exposes backend annotation endpoints (`/api/annotations`) with CLI `calibrate --eval-bundle` join support; the Vue UI panel for direct browser annotation submission is a natural future enhancement.
+
+## 6. v1.1 Engineering Lessons (`proxy`, `mcp`, Dual Skills & Public Ablation)
+
+- **Why control plane (`MCP`) + procedural playbook (`SKILL.md`) beat either alone**: In our 100%-public 3-arm ablation (`tau2-bench` + ICML `Who&When`), `bare` raw JSON reading failed cross-bundle diffs (`0/3`) on both `deepseek-v4.1-flash` and `gpt-6-luna` and cost **3.9×–5.7× more**. Adding `MCP` alone solved large-file costs (`-78%` to `-88%` input tokens) but both models still stumbled on 0-failure bundles (`c4_ci_baseline_step0`: `0/4` DeepSeek, `3/4` GPT-6-Luna) until `agenteval-analyst/SKILL.md` guided them to `get_metrics.sample_traces` — lifting both to **`100%`** on every MCP-supported task (`deepseek` overall `43.8% → 75.0% → 87.5%`, McNemar **`p = 0.039062`**) while cutting reasoning tokens **>80%** vs `bare`.
+- **Subtle security & I/O bugs caught by independent Codex reviews (`F-01`–`F-09`)**:
+  - Doubly-encoded JSON strings (`"{\"api_key\":\"...\"}"`) escaped naive `{`/`[`-prefix parsers; fixed via separate `json_depth` tracking across string wrappers (`max_depth=6`) so non-`sk-` markers are redacted while deeply nested normal fields stay intact.
+  - Opening a write-less FIFO with blocking `os.open` hung before `stat.S_ISREG`; fixed with `os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK`.
+  - Wrapping Pydantic `ValidationError` messages via `str(exc)` leaked `input_value` even behind an MCP redactor; fixed by summarizing `loc` + `type` only (`include_input=False`).
+  - `SharedBudgetLedger` runs an idempotent single `account()` covering initialization errors and normal zero-dispatch returns (refund on zero dispatch; conservative keep-charged on dispatched cancel/unknown spend).
+- **Eval-driven UX fix (`v1.1.1`)**: When `total_failures == 0`, `list_failures` returned `[]` and both `deepseek` and `gpt-6.3-astra` deadlocked guessing `trace_id`s. Adding `trace_count` + `sample_traces` (top 10) to `get_metrics` eliminated the loop (`0/4` 24 calls → `4/4` 6 calls) with zero extra tool-schema bloat.

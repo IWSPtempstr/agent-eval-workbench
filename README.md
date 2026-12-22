@@ -19,6 +19,8 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 | **Track B — `Pi coding agent` v1.11.0 (`--mode json`, 3 bug-fix tasks)** | **3/3 `pytest` PASS**, 0 loops (`max_repeat=1`), **86.91%** avg prefix-cache hit rate | \$0.0171 |
 | **Judge Calibration (24 cases, 8 fake-completion decoys)** | Raw LLM Judge **`Precision = 60.0%` (`FPR = 66.7%`)** → Hybrid Judge **`100.0%` (`FPR = 0.0%`)**, **`ΔPrecision = +0.4000`**, McNemar **`p = 0.0078`** | \$0.0020 |
 | **Official ICML `Who&When` (`1bcbbd96`, GT firewall)** | Rule baseline abstains honestly (`184/184 inconclusive`); single-pass LLM (`n=40`): `Who = 15.0%`, `Step@1 = 10.0%`, `Step±1 = 15.0%` | \$0.0301 |
+| **v1.1 MCP + Skill 3-Arm Ablation (`tau2-bench` + `Who&When`, 16 tasks)** | `deepseek-v4.1-flash`: `bare` **`43.8%`** → `mcp_only` **`75.0%`** → **`mcp_skill` `87.5%`** (**McNemar `p=0.039`**, **-82.4% cost**, **2.7× faster**); `gpt-6-luna` (10 tasks): **`60% → 80% → 90%`** (**-74.6% cost**) | \$1.2239 |
+| **Official `openai/human-eval` (`seed=42`, `n=10`, zero test leak)** | `Pi v1.11.0`: **`10/10` (17.3s)** · `Claude Code`: **`9/10` (44.7s)** · `Codex CLI`: **`8/10` (69.5s)** | — |
 
 | Overview (Light — OKLCH `seed-188`) | Judge Calibration (Raw vs Hybrid) |
 |---|---|

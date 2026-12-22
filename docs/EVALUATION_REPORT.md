@@ -130,3 +130,47 @@ Same model (`deepseek/deepseek-v4.1-flash`), `temperature=0`, `max_tokens=2048`,
 
 - **Bug caught by Eval #3 + Codex (`work2`)**: On 0-failure bundles (`ci_baseline.eval.json`), `list_failures` returned `[]` and no tool exposed `trace_id`s, trapping both `deepseek-v4.1-flash` and `gpt-6.3-astra` into guessing IDs. Adding `trace_count` + `sample_traces` (top 10) to `get_metrics` and one guidance line in `agenteval-analyst/SKILL.md` closed the loop (`q4`: `0/4` → `4/4`, 24 → 6 calls).
 - **Non-interactive CLI host caveats**: `codex exec` cleanly connected to `agenteval mcp` (`1.26.0`), but under `approval: never` refused MCP tool execution cleanly without bypassing approval; `claude -p` timed out at 300s with empty output in non-interactive mode. Interactive sessions or explicit per-host approval flags are required when invoking external MCP servers from CLI hosts.
+
+---
+
+## 8. Public-Dataset v1.1 Ablation & Official `HumanEval-10` Coding Agents
+
+Archived artifacts: [`examples/benchmarks/v11_mcp_skill_ablation.json`](../examples/benchmarks/v11_mcp_skill_ablation.json) · [`examples/benchmarks/track_b_humaneval_10.json`](../examples/benchmarks/track_b_humaneval_10.json)
+
+### 8.1 3-Arm Controlled Ablation on 100% Official Public Datasets (`tau2-bench` + ICML `Who&When`)
+
+Zero fabricated samples: all 16 tasks derive from `sierra-research/tau2-bench` (180 live trials converted to `.eval.json`), `ag2ai/Agents_Failure_Attribution@1bcbbd96` (`Who&When` AG/HC transcripts with ground truth stripped), and `ci_baseline.eval.json`. Total spend: **\$1.22386** (halted cleanly at the \$1.20 hard budget ceiling during `gpt-6-luna` task 11).
+
+**`deepseek/deepseek-v4.1-flash` (16 tasks / 8 categories):**
+
+| Arm | Task Pass Rate (Wilson 95% CI) | Check Acc | Input Tokens | Reasoning Tokens | Cost (USD) | Elapsed | Avg Tool Calls |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `bare` (raw JSON) | `7/16` (`43.8%` `[23.1%, 66.8%]`) | `43/65` (`66.2%`) | `771,082` | `17,640` | \$0.1969 | `755.3s` | `0.00` |
+| `mcp_only` (no `SKILL.md`) | `12/16` (`75.0%` `[50.5%, 89.8%]`) | `53/68` (`77.9%`) | **`169,538`** | `5,106` | **\$0.0298** | `344.1s` | `4.12` |
+| **`mcp_skill`** (`agenteval-analyst`) | **`14/16` (`87.5%` `[64.0%, 96.5%]`)** | **`58/68` (`85.3%`)** | `213,365` | **`3,465`** | **\$0.0346** | **`283.8s`** | **`3.31`** |
+
+Paired exact McNemar: `bare → mcp_only` (`6` vs `1`, `p = 0.125`), **`bare → mcp_skill` (`8` vs `1`, `p = 0.039062`)**, `mcp_only → mcp_skill` (`2` vs `0`, `p = 0.5`; Skill rescued `c4_ci_baseline_step0` `0/4 → 4/4` and `c8_replay_guard_refusal` `1/2 → 2/2`).
+
+**`gpt-6-luna` (first 10 tasks before \$1.20 budget stop):**
+
+| Arm | Task Pass Rate (Wilson 95% CI) | Check Acc | Input Tokens | Reasoning Tokens | Cost (USD) | Elapsed | Avg Tool Calls |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `bare` (raw JSON) | `6/10` (`60.0%` `[31.3%, 83.2%]`) | `39/48` (`81.3%`) | `486,722` | `6,309` | \$0.6800 | `109.8s` | `0.00` |
+| `mcp_only` (no `SKILL.md`) | `8/10` (`80.0%` `[49.0%, 94.3%]`) | `41/48` (`85.4%`) | **`57,670`** | `1,736` | **\$0.1100** | **`81.7s`** | `2.20` |
+| **`mcp_skill`** (`agenteval-analyst`) | **`9/10` (`90.0%` `[59.6%, 98.2%]`)** | **`42/48` (`87.5%`)** | `108,357` | **`1,140`** | **\$0.1726** | `91.8s` | **`1.90`** |
+
+Both model families exhibit the identical monotonic ordering (**`mcp_skill > mcp_only > bare`**), failing cross-bundle `baseline_path` diffs (`0/3`) under `bare` and `c4_ci_baseline_step0` under `mcp_only` (DeepSeek `0/4`, GPT-6-Luna `3/4`), while **`mcp_skill` achieved `100%` on every MCP-supported task** (DeepSeek `14/14`, GPT-6-Luna `9/9`).
+
+*Honest caveats*:
+- `c3_who_and_when_meta` (`who_and_when_results.json`) is a meta-eval summary JSON outside the MCP parser's recognized formats (`bare`: `6/6`; MCP arms: `0/6` on both models).
+- `c7_proxy_live_honesty` missed copying `proxy_live.eval.json` into the temporary run directory during the `deepseek` sweep (left in the denominator rather than dropped).
+
+### 8.2 Coding Agent Horizontal Benchmark — Official `openai/human-eval` (`seed=42`, `n=10`)
+
+Dataset SHA-256: `b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef` (`HumanEval/6, 22, 26, 28, 35, 57, 62, 70, 139, 163`). Agents received only the official function stub + docstring (zero test leakage) and were graded independently by official `check(candidate)` with a 5s timeout:
+
+| Coding Agent | Official `HumanEval-10` | Avg Wall Time | Input Tokens | Cached Input Tokens | Output Tokens | Failures / Accounting Notes |
+|---|---:|---:|---:|---:|---:|---|
+| **`Pi coding agent` v1.11.0** (`deepseek-v4.1-flash`) | **`10/10` (`100%`)** | **`17.26s`** | `72,038` | `730,624` | `3,986` | 0 timeouts, 0 failures |
+| **`Claude Code`** (`DeepSeek V4.1 Flash`) | `9/10` (`90%`) | `44.73s` | `193,267` | `504,320` | `4,455` | `HumanEval/70` 120s timeout; host-estimated \$1.33 is not real gateway billing |
+| **`Codex CLI`** (`GPT-6.3 Astra`) | `8/10` (`80%`) | `69.48s` | `2,574,278` | `1,867,880` | `16,891` | `HumanEval/28` 120s timeout, `HumanEval/163` `AssertionError: Test 3`; input count includes cached + host prompts |

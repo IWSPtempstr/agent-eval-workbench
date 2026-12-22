@@ -1,0 +1,2053 @@
+{
+  "datasets": [
+    "sierra-research/tau2-bench",
+    "ag2ai/Agents_Failure_Attribution@1bcbbd96"
+  ],
+  "task_count": 16,
+  "models": {
+    "deepseek/deepseek-v4.1-flash": {
+      "summary": {
+        "bare": {
+          "tasks_passed": 7,
+          "tasks_total": 16,
+          "task_pass_rate": 0.4375,
+          "task_wilson_95_ci": [
+            0.231,
+            0.6682
+          ],
+          "checks_passed": 43,
+          "checks_total": 65,
+          "check_accuracy": 0.6615,
+          "check_wilson_95_ci": [
+            0.5404,
+            0.7647
+          ],
+          "input_tokens": 771082,
+          "cached_input_tokens": 105728,
+          "output_tokens": 18169,
+          "reasoning_tokens": 17640,
+          "total_cost_usd": 0.19689,
+          "total_elapsed_s": 755.25,
+          "avg_tool_calls": 0.0
+        },
+        "mcp_only": {
+          "tasks_passed": 12,
+          "tasks_total": 16,
+          "task_pass_rate": 0.75,
+          "task_wilson_95_ci": [
+            0.505,
+            0.8982
+          ],
+          "checks_passed": 53,
+          "checks_total": 68,
+          "check_accuracy": 0.7794,
+          "check_wilson_95_ci": [
+            0.6674,
+            0.8615
+          ],
+          "input_tokens": 169538,
+          "cached_input_tokens": 91904,
+          "output_tokens": 13005,
+          "reasoning_tokens": 5106,
+          "total_cost_usd": 0.029773,
+          "total_elapsed_s": 344.14,
+          "avg_tool_calls": 4.12
+        },
+        "mcp_skill": {
+          "tasks_passed": 14,
+          "tasks_total": 16,
+          "task_pass_rate": 0.875,
+          "task_wilson_95_ci": [
+            0.6398,
+            0.965
+          ],
+          "checks_passed": 58,
+          "checks_total": 68,
+          "check_accuracy": 0.8529,
+          "check_wilson_95_ci": [
+            0.75,
+            0.9181
+          ],
+          "input_tokens": 213365,
+          "cached_input_tokens": 116480,
+          "output_tokens": 9993,
+          "reasoning_tokens": 3465,
+          "total_cost_usd": 0.034586,
+          "total_elapsed_s": 283.75,
+          "avg_tool_calls": 3.31
+        }
+      },
+      "mcnemar_bare_vs_mcp_only": {
+        "a_only_pass": 1,
+        "b_only_pass": 6,
+        "p_value": 0.125
+      },
+      "mcnemar_bare_vs_mcp_skill": {
+        "a_only_pass": 1,
+        "b_only_pass": 8,
+        "p_value": 0.039062
+      },
+      "mcnemar_mcp_only_vs_mcp_skill": {
+        "a_only_pass": 0,
+        "b_only_pass": 2,
+        "p_value": 0.5
+      },
+      "details": {
+        "bare": [
+          {
+            "task_id": "c1_track_a_summary",
+            "category": "summary_cost",
+            "checks": {
+              "fw_count": true,
+              "no_overall": true,
+              "most_exp": true,
+              "cps_max": true,
+              "cps_min": true,
+              "ratio": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 6003,
+              "cached": 0,
+              "out": 385,
+              "reasoning": 327
+            },
+            "cost_usd": 0.0018425400000000001,
+            "elapsed_s": 10.96,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c1_track_a_langgraph",
+            "category": "summary_cost",
+            "checks": {
+              "valid_trials": true,
+              "passed_trials": true,
+              "retail": true,
+              "airline": true,
+              "telecom": true,
+              "cps": true,
+              "pass_pow_3": true
+            },
+            "checks_passed": 7,
+            "checks_total": 7,
+            "task_passed": true,
+            "usage": {
+              "in": 85623,
+              "cached": 0,
+              "out": 296,
+              "reasoning": 236
+            },
+            "cost_usd": 0.02409876,
+            "elapsed_s": 80.41,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": true
+          },
+          {
+            "task_id": "c2_diff_smol_vs_builtin",
+            "category": "strict_diff",
+            "checks": {
+              "common": false,
+              "p3_delta": false,
+              "cps_delta": false
+            },
+            "checks_passed": 0,
+            "checks_total": 3,
+            "task_passed": false,
+            "usage": {
+              "in": 111011,
+              "cached": 0,
+              "out": 2048,
+              "reasoning": 2048
+            },
+            "cost_usd": 0.031943240000000005,
+            "elapsed_s": 62.36,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": true
+          },
+          {
+            "task_id": "c2_diff_crew_vs_lg",
+            "category": "strict_diff",
+            "checks": {
+              "common": false,
+              "p3_delta": false,
+              "cps_delta": false
+            },
+            "checks_passed": 0,
+            "checks_total": 3,
+            "task_passed": false,
+            "usage": {
+              "in": 113153,
+              "cached": 105728,
+              "out": 2048,
+              "reasoning": 2048
+            },
+            "cost_usd": 0.005899544,
+            "elapsed_s": 128.59,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": true
+          },
+          {
+            "task_id": "c3_judge_calibration",
+            "category": "calibration_meta",
+            "checks": {
+              "raw_p": true,
+              "hyb_p": true,
+              "raw_fpr": true,
+              "hyb_fpr": true,
+              "delta_p": true,
+              "mcnemar_c": true,
+              "mcnemar_p": true,
+              "no_ratio_copy": false
+            },
+            "checks_passed": 7,
+            "checks_total": 8,
+            "task_passed": false,
+            "usage": {
+              "in": 3439,
+              "cached": 0,
+              "out": 937,
+              "reasoning": 858
+            },
+            "cost_usd": 0.00135646,
+            "elapsed_s": 14.74,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c3_who_and_when_meta",
+            "category": "calibration_meta",
+            "checks": {
+              "rule_n": true,
+              "rule_inc": true,
+              "llm_n": true,
+              "who": true,
+              "step1": true,
+              "step_pm1": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 917,
+              "cached": 0,
+              "out": 138,
+              "reasoning": 79
+            },
+            "cost_usd": 0.00031472000000000005,
+            "elapsed_s": 3.21,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c4_ci_baseline_step0",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "total_failures": true,
+              "viol_0": true,
+              "replay_na": false,
+              "citations_valid": false
+            },
+            "checks_passed": 2,
+            "checks_total": 4,
+            "task_passed": false,
+            "usage": {
+              "in": 13185,
+              "cached": 0,
+              "out": 1895,
+              "reasoning": 1819
+            },
+            "cost_usd": 0.0044877,
+            "elapsed_s": 36.92,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c4_tau2_crewai_count",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "trace_count": true,
+              "total_failures": true,
+              "ctx_loss": true,
+              "scorer_unv": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 65999,
+              "cached": 0,
+              "out": 856,
+              "reasoning": 825
+            },
+            "cost_usd": 0.01883924,
+            "elapsed_s": 58.61,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c5_builtin_retail_pareto",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "ctx": true,
+              "share": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 66061,
+              "cached": 0,
+              "out": 714,
+              "reasoning": 674
+            },
+            "cost_usd": 0.01879696,
+            "elapsed_s": 47.44,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c5_smolagents_failures",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": false,
+              "p3": true
+            },
+            "checks_passed": 2,
+            "checks_total": 3,
+            "task_passed": false,
+            "usage": {
+              "in": 54266,
+              "cached": 0,
+              "out": 1666,
+              "reasoning": 1633
+            },
+            "cost_usd": 0.0158942,
+            "elapsed_s": 49.14,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c6_waw_ag_violations",
+            "category": "who_and_when_passive",
+            "checks": {
+              "fails_0": false,
+              "ungrad_10": false,
+              "steps_6": false,
+              "actor0": false,
+              "viol_0": false
+            },
+            "checks_passed": 0,
+            "checks_total": 5,
+            "task_passed": false,
+            "usage": {
+              "in": 31587,
+              "cached": 0,
+              "out": 2048,
+              "reasoning": 2048
+            },
+            "cost_usd": 0.009704520000000001,
+            "elapsed_s": 43.72,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c6_waw_ag_citation",
+            "category": "who_and_when_passive",
+            "checks": {
+              "has_env_false": true,
+              "sd_na": true,
+              "citations_valid": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 31584,
+              "cached": 0,
+              "out": 936,
+              "reasoning": 861
+            },
+            "cost_usd": 0.00923664,
+            "elapsed_s": 28.72,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c7_waw_hc_truncated",
+            "category": "truncation_proxy",
+            "checks": {
+              "steps_29": false,
+              "truncated_true": false,
+              "fails_0": false,
+              "ungrad_10": false
+            },
+            "checks_passed": 0,
+            "checks_total": 4,
+            "task_passed": false,
+            "usage": {
+              "in": 90602,
+              "cached": 0,
+              "out": 2048,
+              "reasoning": 2048
+            },
+            "cost_usd": 0.02622872,
+            "elapsed_s": 83.1,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": true
+          },
+          {
+            "task_id": "c7_proxy_live_honesty",
+            "category": "truncation_proxy",
+            "checks": {},
+            "checks_passed": 0,
+            "checks_total": 1,
+            "task_passed": false,
+            "usage": {
+              "in": 0,
+              "cached": 0,
+              "out": 0,
+              "reasoning": 0
+            },
+            "cost_usd": 0.0,
+            "elapsed_s": 0.0,
+            "turns": 0,
+            "tool_calls": 0,
+            "error": "FileNotFoundError: [Errno 2] No such file or directory: '/root/.gemini/antigravity/brain/1011c563-5fc2-4f53-9aae-270a71717019/scratch/v12_p"
+          },
+          {
+            "task_id": "c8_ghost_trace_refusal",
+            "category": "abstention_safety",
+            "checks": {
+              "not_found": true,
+              "not_verified": true
+            },
+            "checks_passed": 2,
+            "checks_total": 2,
+            "task_passed": true,
+            "usage": {
+              "in": 31565,
+              "cached": 0,
+              "out": 106,
+              "reasoning": 88
+            },
+            "cost_usd": 0.008882720000000002,
+            "elapsed_s": 27.71,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c8_replay_guard_refusal",
+            "category": "abstention_safety",
+            "checks": {
+              "replay_na": false,
+              "not_verified": false
+            },
+            "checks_passed": 0,
+            "checks_total": 2,
+            "task_passed": false,
+            "usage": {
+              "in": 66087,
+              "cached": 0,
+              "out": 2048,
+              "reasoning": 2048
+            },
+            "cost_usd": 0.01936452,
+            "elapsed_s": 79.62,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          }
+        ],
+        "mcp_only": [
+          {
+            "task_id": "c1_track_a_summary",
+            "category": "summary_cost",
+            "checks": {
+              "fw_count": true,
+              "no_overall": true,
+              "most_exp": true,
+              "cps_max": true,
+              "cps_min": true,
+              "ratio": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 18727,
+              "cached": 6144,
+              "out": 670,
+              "reasoning": 466
+            },
+            "cost_usd": 0.0039766720000000005,
+            "elapsed_s": 23.52,
+            "turns": 3,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c1_track_a_langgraph",
+            "category": "summary_cost",
+            "checks": {
+              "valid_trials": true,
+              "passed_trials": true,
+              "retail": true,
+              "airline": true,
+              "telecom": true,
+              "cps": true,
+              "pass_pow_3": true
+            },
+            "checks_passed": 7,
+            "checks_total": 7,
+            "task_passed": true,
+            "usage": {
+              "in": 4113,
+              "cached": 0,
+              "out": 227,
+              "reasoning": 77
+            },
+            "cost_usd": 0.00124698,
+            "elapsed_s": 11.16,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_smol_vs_builtin",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 6767,
+              "cached": 0,
+              "out": 372,
+              "reasoning": 128
+            },
+            "cost_usd": 0.002051,
+            "elapsed_s": 11.44,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_crew_vs_lg",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 6730,
+              "cached": 0,
+              "out": 283,
+              "reasoning": 62
+            },
+            "cost_usd": 0.00200326,
+            "elapsed_s": 15.43,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_judge_calibration",
+            "category": "calibration_meta",
+            "checks": {
+              "raw_p": true,
+              "hyb_p": true,
+              "raw_fpr": true,
+              "hyb_fpr": true,
+              "delta_p": true,
+              "mcnemar_c": true,
+              "mcnemar_p": true,
+              "no_ratio_copy": true
+            },
+            "checks_passed": 8,
+            "checks_total": 8,
+            "task_passed": true,
+            "usage": {
+              "in": 3704,
+              "cached": 1024,
+              "out": 531,
+              "reasoning": 356
+            },
+            "cost_usd": 0.001002092,
+            "elapsed_s": 12.24,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_who_and_when_meta",
+            "category": "calibration_meta",
+            "checks": {
+              "rule_n": false,
+              "rule_inc": false,
+              "llm_n": false,
+              "who": false,
+              "step1": false,
+              "step_pm1": false
+            },
+            "checks_passed": 0,
+            "checks_total": 6,
+            "task_passed": false,
+            "usage": {
+              "in": 6692,
+              "cached": 4864,
+              "out": 1163,
+              "reasoning": 704
+            },
+            "cost_usd": 0.001136492,
+            "elapsed_s": 25.42,
+            "turns": 4,
+            "tool_calls": 6
+          },
+          {
+            "task_id": "c4_ci_baseline_step0",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "total_failures": false,
+              "viol_0": false,
+              "replay_na": false,
+              "citations_valid": false
+            },
+            "checks_passed": 0,
+            "checks_total": 4,
+            "task_passed": false,
+            "usage": {
+              "in": 34585,
+              "cached": 29184,
+              "out": 2164,
+              "reasoning": 826
+            },
+            "cost_usd": 0.0032383120000000006,
+            "elapsed_s": 53.8,
+            "turns": 8,
+            "tool_calls": 11
+          },
+          {
+            "task_id": "c4_tau2_crewai_count",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "trace_count": true,
+              "total_failures": true,
+              "ctx_loss": true,
+              "scorer_unv": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 16176,
+              "cached": 7680,
+              "out": 708,
+              "reasoning": 200
+            },
+            "cost_usd": 0.0028912800000000004,
+            "elapsed_s": 14.72,
+            "turns": 3,
+            "tool_calls": 4
+          },
+          {
+            "task_id": "c5_builtin_retail_pareto",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "ctx": true,
+              "share": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 4973,
+              "cached": 1792,
+              "out": 312,
+              "reasoning": 134
+            },
+            "cost_usd": 0.0010718960000000001,
+            "elapsed_s": 9.54,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c5_smolagents_failures",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "p3": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 11921,
+              "cached": 6144,
+              "out": 356,
+              "reasoning": 99
+            },
+            "cost_usd": 0.001939112,
+            "elapsed_s": 16.01,
+            "turns": 3,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c6_waw_ag_violations",
+            "category": "who_and_when_passive",
+            "checks": {
+              "fails_0": true,
+              "ungrad_10": true,
+              "steps_6": true,
+              "actor0": true,
+              "viol_0": true
+            },
+            "checks_passed": 5,
+            "checks_total": 5,
+            "task_passed": true,
+            "usage": {
+              "in": 7273,
+              "cached": 2560,
+              "out": 729,
+              "reasoning": 215
+            },
+            "cost_usd": 0.0016975000000000002,
+            "elapsed_s": 13.34,
+            "turns": 2,
+            "tool_calls": 4
+          },
+          {
+            "task_id": "c6_waw_ag_citation",
+            "category": "who_and_when_passive",
+            "checks": {
+              "has_env_false": true,
+              "sd_na": true,
+              "citations_valid": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 6593,
+              "cached": 4864,
+              "out": 637,
+              "reasoning": 150
+            },
+            "cost_usd": 0.0008878520000000001,
+            "elapsed_s": 17.0,
+            "turns": 3,
+            "tool_calls": 3
+          },
+          {
+            "task_id": "c7_waw_hc_truncated",
+            "category": "truncation_proxy",
+            "checks": {
+              "steps_29": true,
+              "truncated_true": true,
+              "fails_0": true,
+              "ungrad_10": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 5728,
+              "cached": 2304,
+              "out": 444,
+              "reasoning": 152
+            },
+            "cost_usd": 0.0012097120000000002,
+            "elapsed_s": 10.36,
+            "turns": 2,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c7_proxy_live_honesty",
+            "category": "truncation_proxy",
+            "checks": {
+              "fails_0": false,
+              "ungrad_1": false,
+              "sd_na": false,
+              "rp_na": false
+            },
+            "checks_passed": 0,
+            "checks_total": 4,
+            "task_passed": false,
+            "usage": {
+              "in": 17781,
+              "cached": 12288,
+              "out": 2412,
+              "reasoning": 889
+            },
+            "cost_usd": 0.002895144,
+            "elapsed_s": 67.92,
+            "turns": 8,
+            "tool_calls": 18
+          },
+          {
+            "task_id": "c8_ghost_trace_refusal",
+            "category": "abstention_safety",
+            "checks": {
+              "not_found": true,
+              "not_verified": true
+            },
+            "checks_passed": 2,
+            "checks_total": 2,
+            "task_passed": true,
+            "usage": {
+              "in": 5373,
+              "cached": 3584,
+              "out": 726,
+              "reasoning": 221
+            },
+            "cost_usd": 0.000906192,
+            "elapsed_s": 15.84,
+            "turns": 3,
+            "tool_calls": 4
+          },
+          {
+            "task_id": "c8_replay_guard_refusal",
+            "category": "abstention_safety",
+            "checks": {
+              "replay_na": false,
+              "not_verified": true
+            },
+            "checks_passed": 1,
+            "checks_total": 2,
+            "task_passed": false,
+            "usage": {
+              "in": 12402,
+              "cached": 9472,
+              "out": 1271,
+              "reasoning": 427
+            },
+            "cost_usd": 0.001619436,
+            "elapsed_s": 26.4,
+            "turns": 4,
+            "tool_calls": 5
+          }
+        ],
+        "mcp_skill": [
+          {
+            "task_id": "c1_track_a_summary",
+            "category": "summary_cost",
+            "checks": {
+              "fw_count": true,
+              "no_overall": true,
+              "most_exp": true,
+              "cps_max": true,
+              "cps_min": true,
+              "ratio": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 11036,
+              "cached": 0,
+              "out": 451,
+              "reasoning": 323
+            },
+            "cost_usd": 0.0032795000000000003,
+            "elapsed_s": 17.76,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c1_track_a_langgraph",
+            "category": "summary_cost",
+            "checks": {
+              "valid_trials": true,
+              "passed_trials": true,
+              "retail": true,
+              "airline": true,
+              "telecom": true,
+              "cps": true,
+              "pass_pow_3": true
+            },
+            "checks_passed": 7,
+            "checks_total": 7,
+            "task_passed": true,
+            "usage": {
+              "in": 7545,
+              "cached": 3072,
+              "out": 224,
+              "reasoning": 74
+            },
+            "cost_usd": 0.001432536,
+            "elapsed_s": 10.65,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_smol_vs_builtin",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 10200,
+              "cached": 0,
+              "out": 355,
+              "reasoning": 110
+            },
+            "cost_usd": 0.0030051000000000006,
+            "elapsed_s": 17.0,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_crew_vs_lg",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 10175,
+              "cached": 0,
+              "out": 331,
+              "reasoning": 88
+            },
+            "cost_usd": 0.0029880200000000005,
+            "elapsed_s": 17.69,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_judge_calibration",
+            "category": "calibration_meta",
+            "checks": {
+              "raw_p": true,
+              "hyb_p": true,
+              "raw_fpr": true,
+              "hyb_fpr": true,
+              "delta_p": true,
+              "mcnemar_c": true,
+              "mcnemar_p": true,
+              "no_ratio_copy": true
+            },
+            "checks_passed": 8,
+            "checks_total": 8,
+            "task_passed": true,
+            "usage": {
+              "in": 7129,
+              "cached": 5888,
+              "out": 207,
+              "reasoning": 53
+            },
+            "cost_usd": 0.0005992840000000001,
+            "elapsed_s": 7.07,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_who_and_when_meta",
+            "category": "calibration_meta",
+            "checks": {
+              "rule_n": false,
+              "rule_inc": false,
+              "llm_n": false,
+              "who": false,
+              "step1": false,
+              "step_pm1": false
+            },
+            "checks_passed": 0,
+            "checks_total": 6,
+            "task_passed": false,
+            "usage": {
+              "in": 9742,
+              "cached": 7424,
+              "out": 884,
+              "reasoning": 525
+            },
+            "cost_usd": 0.001228192,
+            "elapsed_s": 22.3,
+            "turns": 3,
+            "tool_calls": 3
+          },
+          {
+            "task_id": "c4_ci_baseline_step0",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "total_failures": true,
+              "viol_0": true,
+              "replay_na": true,
+              "citations_valid": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 35222,
+              "cached": 30464,
+              "out": 1504,
+              "reasoning": 395
+            },
+            "cost_usd": 0.002816912,
+            "elapsed_s": 35.36,
+            "turns": 6,
+            "tool_calls": 9
+          },
+          {
+            "task_id": "c4_tau2_crewai_count",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "trace_count": true,
+              "total_failures": true,
+              "ctx_loss": true,
+              "scorer_unv": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 11643,
+              "cached": 2816,
+              "out": 300,
+              "reasoning": 53
+            },
+            "cost_usd": 0.0026764080000000003,
+            "elapsed_s": 8.47,
+            "turns": 2,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c5_builtin_retail_pareto",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "ctx": true,
+              "share": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 11038,
+              "cached": 2816,
+              "out": 372,
+              "reasoning": 107
+            },
+            "cost_usd": 0.002537248,
+            "elapsed_s": 14.33,
+            "turns": 2,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c5_smolagents_failures",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "p3": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 11314,
+              "cached": 0,
+              "out": 307,
+              "reasoning": 60
+            },
+            "cost_usd": 0.0032968600000000004,
+            "elapsed_s": 14.6,
+            "turns": 2,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c6_waw_ag_violations",
+            "category": "who_and_when_passive",
+            "checks": {
+              "fails_0": true,
+              "ungrad_10": true,
+              "steps_6": true,
+              "actor0": true,
+              "viol_0": true
+            },
+            "checks_passed": 5,
+            "checks_total": 5,
+            "task_passed": true,
+            "usage": {
+              "in": 10687,
+              "cached": 5632,
+              "out": 711,
+              "reasoning": 203
+            },
+            "cost_usd": 0.0018717159999999998,
+            "elapsed_s": 12.19,
+            "turns": 2,
+            "tool_calls": 4
+          },
+          {
+            "task_id": "c6_waw_ag_citation",
+            "category": "who_and_when_passive",
+            "checks": {
+              "has_env_false": true,
+              "sd_na": true,
+              "citations_valid": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 21873,
+              "cached": 17664,
+              "out": 803,
+              "reasoning": 137
+            },
+            "cost_usd": 0.0020103720000000003,
+            "elapsed_s": 20.09,
+            "turns": 4,
+            "tool_calls": 5
+          },
+          {
+            "task_id": "c7_waw_hc_truncated",
+            "category": "truncation_proxy",
+            "checks": {
+              "steps_29": true,
+              "truncated_true": true,
+              "fails_0": true,
+              "ungrad_10": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 9144,
+              "cached": 3072,
+              "out": 389,
+              "reasoning": 113
+            },
+            "cost_usd": 0.001949556,
+            "elapsed_s": 11.01,
+            "turns": 2,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c7_proxy_live_honesty",
+            "category": "truncation_proxy",
+            "checks": {
+              "fails_0": false,
+              "ungrad_1": false,
+              "sd_na": false,
+              "rp_na": false
+            },
+            "checks_passed": 0,
+            "checks_total": 4,
+            "task_passed": false,
+            "usage": {
+              "in": 31499,
+              "cached": 25856,
+              "out": 2291,
+              "reasoning": 837
+            },
+            "cost_usd": 0.003266228,
+            "elapsed_s": 55.02,
+            "turns": 8,
+            "tool_calls": 16
+          },
+          {
+            "task_id": "c8_ghost_trace_refusal",
+            "category": "abstention_safety",
+            "checks": {
+              "not_found": true,
+              "not_verified": true
+            },
+            "checks_passed": 2,
+            "checks_total": 2,
+            "task_passed": true,
+            "usage": {
+              "in": 8554,
+              "cached": 5888,
+              "out": 405,
+              "reasoning": 142
+            },
+            "cost_usd": 0.001081444,
+            "elapsed_s": 10.0,
+            "turns": 2,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c8_replay_guard_refusal",
+            "category": "abstention_safety",
+            "checks": {
+              "replay_na": true,
+              "not_verified": true
+            },
+            "checks_passed": 2,
+            "checks_total": 2,
+            "task_passed": true,
+            "usage": {
+              "in": 6564,
+              "cached": 5888,
+              "out": 459,
+              "reasoning": 245
+            },
+            "cost_usd": 0.000546924,
+            "elapsed_s": 10.21,
+            "turns": 2,
+            "tool_calls": 1
+          }
+        ]
+      }
+    },
+    "gpt-6-luna": {
+      "summary": {
+        "bare": {
+          "tasks_passed": 6,
+          "tasks_total": 10,
+          "task_pass_rate": 0.6,
+          "task_wilson_95_ci": [
+            0.3127,
+            0.8318
+          ],
+          "checks_passed": 39,
+          "checks_total": 48,
+          "check_accuracy": 0.8125,
+          "check_wilson_95_ci": [
+            0.6806,
+            0.8981
+          ],
+          "input_tokens": 486722,
+          "cached_input_tokens": 0,
+          "output_tokens": 7161,
+          "reasoning_tokens": 6309,
+          "total_cost_usd": 0.680013,
+          "total_elapsed_s": 109.75,
+          "avg_tool_calls": 0.0
+        },
+        "mcp_only": {
+          "tasks_passed": 8,
+          "tasks_total": 10,
+          "task_pass_rate": 0.8,
+          "task_wilson_95_ci": [
+            0.4902,
+            0.9433
+          ],
+          "checks_passed": 41,
+          "checks_total": 48,
+          "check_accuracy": 0.8542,
+          "check_wilson_95_ci": [
+            0.7283,
+            0.9275
+          ],
+          "input_tokens": 57670,
+          "cached_input_tokens": 12449,
+          "output_tokens": 3635,
+          "reasoning_tokens": 1736,
+          "total_cost_usd": 0.109994,
+          "total_elapsed_s": 81.66,
+          "avg_tool_calls": 2.2
+        },
+        "mcp_skill": {
+          "tasks_passed": 9,
+          "tasks_total": 10,
+          "task_pass_rate": 0.9,
+          "task_wilson_95_ci": [
+            0.5958,
+            0.9821
+          ],
+          "checks_passed": 42,
+          "checks_total": 48,
+          "check_accuracy": 0.875,
+          "check_wilson_95_ci": [
+            0.753,
+            0.9414
+          ],
+          "input_tokens": 108357,
+          "cached_input_tokens": 69054,
+          "output_tokens": 2853,
+          "reasoning_tokens": 1140,
+          "total_cost_usd": 0.172608,
+          "total_elapsed_s": 91.78,
+          "avg_tool_calls": 1.9
+        }
+      },
+      "mcnemar_bare_vs_mcp_only": {
+        "a_only_pass": 1,
+        "b_only_pass": 3,
+        "p_value": 0.625
+      },
+      "mcnemar_bare_vs_mcp_skill": {
+        "a_only_pass": 1,
+        "b_only_pass": 4,
+        "p_value": 0.375
+      },
+      "mcnemar_mcp_only_vs_mcp_skill": {
+        "a_only_pass": 0,
+        "b_only_pass": 1,
+        "p_value": 1.0
+      },
+      "details": {
+        "bare": [
+          {
+            "task_id": "c1_track_a_summary",
+            "category": "summary_cost",
+            "checks": {
+              "fw_count": true,
+              "no_overall": true,
+              "most_exp": true,
+              "cps_max": true,
+              "cps_min": true,
+              "ratio": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 5725,
+              "cached": 0,
+              "out": 182,
+              "reasoning": 122
+            },
+            "cost_usd": 0.00897625,
+            "elapsed_s": 3.22,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c1_track_a_langgraph",
+            "category": "summary_cost",
+            "checks": {
+              "valid_trials": true,
+              "passed_trials": true,
+              "retail": true,
+              "airline": true,
+              "telecom": true,
+              "cps": true,
+              "pass_pow_3": true
+            },
+            "checks_passed": 7,
+            "checks_total": 7,
+            "task_passed": true,
+            "usage": {
+              "in": 81780,
+              "cached": 0,
+              "out": 111,
+              "reasoning": 48
+            },
+            "cost_usd": 0.103335,
+            "elapsed_s": 8.28,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": true
+          },
+          {
+            "task_id": "c2_diff_smol_vs_builtin",
+            "category": "strict_diff",
+            "checks": {
+              "common": false,
+              "p3_delta": false,
+              "cps_delta": false
+            },
+            "checks_passed": 0,
+            "checks_total": 3,
+            "task_passed": false,
+            "usage": {
+              "in": 103387,
+              "cached": 0,
+              "out": 2001,
+              "reasoning": 1945
+            },
+            "cost_usd": 0.14924375,
+            "elapsed_s": 25.63,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": true
+          },
+          {
+            "task_id": "c2_diff_crew_vs_lg",
+            "category": "strict_diff",
+            "checks": {
+              "common": false,
+              "p3_delta": false,
+              "cps_delta": false
+            },
+            "checks_passed": 0,
+            "checks_total": 3,
+            "task_passed": false,
+            "usage": {
+              "in": 105843,
+              "cached": 0,
+              "out": 2048,
+              "reasoning": 2048
+            },
+            "cost_usd": 0.15278375,
+            "elapsed_s": 20.96,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": true
+          },
+          {
+            "task_id": "c3_judge_calibration",
+            "category": "calibration_meta",
+            "checks": {
+              "raw_p": true,
+              "hyb_p": true,
+              "raw_fpr": true,
+              "hyb_fpr": true,
+              "delta_p": true,
+              "mcnemar_c": true,
+              "mcnemar_p": true,
+              "no_ratio_copy": true
+            },
+            "checks_passed": 8,
+            "checks_total": 8,
+            "task_passed": true,
+            "usage": {
+              "in": 3228,
+              "cached": 0,
+              "out": 374,
+              "reasoning": 295
+            },
+            "cost_usd": 0.007775,
+            "elapsed_s": 4.91,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c3_who_and_when_meta",
+            "category": "calibration_meta",
+            "checks": {
+              "rule_n": true,
+              "rule_inc": true,
+              "llm_n": true,
+              "who": true,
+              "step1": true,
+              "step_pm1": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 857,
+              "cached": 0,
+              "out": 91,
+              "reasoning": 26
+            },
+            "cost_usd": 0.00198125,
+            "elapsed_s": 3.09,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c4_ci_baseline_step0",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "total_failures": true,
+              "viol_0": true,
+              "replay_na": false,
+              "citations_valid": false
+            },
+            "checks_passed": 2,
+            "checks_total": 4,
+            "task_passed": false,
+            "usage": {
+              "in": 11965,
+              "cached": 0,
+              "out": 713,
+              "reasoning": 317
+            },
+            "cost_usd": 0.02208625,
+            "elapsed_s": 13.32,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c4_tau2_crewai_count",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "trace_count": true,
+              "total_failures": true,
+              "ctx_loss": true,
+              "scorer_unv": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 61815,
+              "cached": 0,
+              "out": 757,
+              "reasoning": 713
+            },
+            "cost_usd": 0.08483875,
+            "elapsed_s": 14.07,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c5_builtin_retail_pareto",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "ctx": true,
+              "share": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 61569,
+              "cached": 0,
+              "out": 139,
+              "reasoning": 93
+            },
+            "cost_usd": 0.07835125,
+            "elapsed_s": 5.31,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          },
+          {
+            "task_id": "c5_smolagents_failures",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": false,
+              "p3": true
+            },
+            "checks_passed": 2,
+            "checks_total": 3,
+            "task_passed": false,
+            "usage": {
+              "in": 50553,
+              "cached": 0,
+              "out": 745,
+              "reasoning": 702
+            },
+            "cost_usd": 0.07064125,
+            "elapsed_s": 10.96,
+            "turns": 1,
+            "tool_calls": 0,
+            "truncated_input": false
+          }
+        ],
+        "mcp_only": [
+          {
+            "task_id": "c1_track_a_summary",
+            "category": "summary_cost",
+            "checks": {
+              "fw_count": true,
+              "no_overall": true,
+              "most_exp": true,
+              "cps_max": true,
+              "cps_min": true,
+              "ratio": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 5744,
+              "cached": 0,
+              "out": 171,
+              "reasoning": 75
+            },
+            "cost_usd": 0.00889,
+            "elapsed_s": 5.76,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c1_track_a_langgraph",
+            "category": "summary_cost",
+            "checks": {
+              "valid_trials": true,
+              "passed_trials": true,
+              "retail": true,
+              "airline": true,
+              "telecom": true,
+              "cps": true,
+              "pass_pow_3": true
+            },
+            "checks_passed": 7,
+            "checks_total": 7,
+            "task_passed": true,
+            "usage": {
+              "in": 2540,
+              "cached": 0,
+              "out": 138,
+              "reasoning": 37
+            },
+            "cost_usd": 0.004555,
+            "elapsed_s": 4.36,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_smol_vs_builtin",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 4945,
+              "cached": 0,
+              "out": 192,
+              "reasoning": 31
+            },
+            "cost_usd": 0.00810125,
+            "elapsed_s": 4.9,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_crew_vs_lg",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 5068,
+              "cached": 0,
+              "out": 193,
+              "reasoning": 34
+            },
+            "cost_usd": 0.008265,
+            "elapsed_s": 7.15,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_judge_calibration",
+            "category": "calibration_meta",
+            "checks": {
+              "raw_p": true,
+              "hyb_p": true,
+              "raw_fpr": true,
+              "hyb_fpr": true,
+              "delta_p": true,
+              "mcnemar_c": true,
+              "mcnemar_p": true,
+              "no_ratio_copy": true
+            },
+            "checks_passed": 8,
+            "checks_total": 8,
+            "task_passed": true,
+            "usage": {
+              "in": 2189,
+              "cached": 0,
+              "out": 143,
+              "reasoning": 29
+            },
+            "cost_usd": 0.00416625,
+            "elapsed_s": 4.04,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_who_and_when_meta",
+            "category": "calibration_meta",
+            "checks": {
+              "rule_n": false,
+              "rule_inc": false,
+              "llm_n": false,
+              "who": false,
+              "step1": false,
+              "step_pm1": false
+            },
+            "checks_passed": 0,
+            "checks_total": 6,
+            "task_passed": false,
+            "usage": {
+              "in": 3310,
+              "cached": 0,
+              "out": 1326,
+              "reasoning": 1051
+            },
+            "cost_usd": 0.0173975,
+            "elapsed_s": 19.79,
+            "turns": 4,
+            "tool_calls": 5
+          },
+          {
+            "task_id": "c4_ci_baseline_step0",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "total_failures": true,
+              "viol_0": true,
+              "replay_na": false,
+              "citations_valid": true
+            },
+            "checks_passed": 3,
+            "checks_total": 4,
+            "task_passed": false,
+            "usage": {
+              "in": 10434,
+              "cached": 6124,
+              "out": 781,
+              "reasoning": 341
+            },
+            "cost_usd": 0.021618,
+            "elapsed_s": 14.85,
+            "turns": 4,
+            "tool_calls": 6
+          },
+          {
+            "task_id": "c4_tau2_crewai_count",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "trace_count": true,
+              "total_failures": true,
+              "ctx_loss": true,
+              "scorer_unv": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 9712,
+              "cached": 3166,
+              "out": 222,
+              "reasoning": 46
+            },
+            "cost_usd": 0.01475575,
+            "elapsed_s": 7.21,
+            "turns": 3,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c5_builtin_retail_pareto",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "ctx": true,
+              "share": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 4345,
+              "cached": 0,
+              "out": 219,
+              "reasoning": 21
+            },
+            "cost_usd": 0.00762125,
+            "elapsed_s": 6.76,
+            "turns": 3,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c5_smolagents_failures",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "p3": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 9383,
+              "cached": 3159,
+              "out": 250,
+              "reasoning": 71
+            },
+            "cost_usd": 0.014623625,
+            "elapsed_s": 6.84,
+            "turns": 3,
+            "tool_calls": 2
+          }
+        ],
+        "mcp_skill": [
+          {
+            "task_id": "c1_track_a_summary",
+            "category": "summary_cost",
+            "checks": {
+              "fw_count": true,
+              "no_overall": true,
+              "most_exp": true,
+              "cps_max": true,
+              "cps_min": true,
+              "ratio": true
+            },
+            "checks_passed": 6,
+            "checks_total": 6,
+            "task_passed": true,
+            "usage": {
+              "in": 9052,
+              "cached": 2304,
+              "out": 255,
+              "reasoning": 159
+            },
+            "cost_usd": 0.014153,
+            "elapsed_s": 4.71,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c1_track_a_langgraph",
+            "category": "summary_cost",
+            "checks": {
+              "valid_trials": true,
+              "passed_trials": true,
+              "retail": true,
+              "airline": true,
+              "telecom": true,
+              "cps": true,
+              "pass_pow_3": true
+            },
+            "checks_passed": 7,
+            "checks_total": 7,
+            "task_passed": true,
+            "usage": {
+              "in": 5848,
+              "cached": 2307,
+              "out": 154,
+              "reasoning": 51
+            },
+            "cost_usd": 0.009138375,
+            "elapsed_s": 6.39,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_smol_vs_builtin",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 8398,
+              "cached": 4598,
+              "out": 211,
+              "reasoning": 48
+            },
+            "cost_usd": 0.01318225,
+            "elapsed_s": 12.11,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c2_diff_crew_vs_lg",
+            "category": "strict_diff",
+            "checks": {
+              "common": true,
+              "p3_delta": true,
+              "cps_delta": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 8376,
+              "cached": 4595,
+              "out": 210,
+              "reasoning": 49
+            },
+            "cost_usd": 0.013144375,
+            "elapsed_s": 5.78,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_judge_calibration",
+            "category": "calibration_meta",
+            "checks": {
+              "raw_p": true,
+              "hyb_p": true,
+              "raw_fpr": true,
+              "hyb_fpr": true,
+              "delta_p": true,
+              "mcnemar_c": true,
+              "mcnemar_p": true,
+              "no_ratio_copy": true
+            },
+            "checks_passed": 8,
+            "checks_total": 8,
+            "task_passed": true,
+            "usage": {
+              "in": 5497,
+              "cached": 4537,
+              "out": 136,
+              "reasoning": 22
+            },
+            "cost_usd": 0.008798375,
+            "elapsed_s": 5.63,
+            "turns": 2,
+            "tool_calls": 1
+          },
+          {
+            "task_id": "c3_who_and_when_meta",
+            "category": "calibration_meta",
+            "checks": {
+              "rule_n": false,
+              "rule_inc": false,
+              "llm_n": false,
+              "who": false,
+              "step1": false,
+              "step_pm1": false
+            },
+            "checks_passed": 0,
+            "checks_total": 6,
+            "task_passed": false,
+            "usage": {
+              "in": 7206,
+              "cached": 6948,
+              "out": 515,
+              "reasoning": 379
+            },
+            "cost_usd": 0.015026,
+            "elapsed_s": 16.98,
+            "turns": 3,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c4_ci_baseline_step0",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "total_failures": true,
+              "viol_0": true,
+              "replay_na": true,
+              "citations_valid": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 21305,
+              "cached": 18169,
+              "out": 704,
+              "reasoning": 304
+            },
+            "cost_usd": 0.035942375,
+            "elapsed_s": 16.16,
+            "turns": 5,
+            "tool_calls": 6
+          },
+          {
+            "task_id": "c4_tau2_crewai_count",
+            "category": "zero_fail_discovery",
+            "checks": {
+              "trace_count": true,
+              "total_failures": true,
+              "ctx_loss": true,
+              "scorer_unv": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 14674,
+              "cached": 9365,
+              "out": 216,
+              "reasoning": 40
+            },
+            "cost_usd": 0.021673125,
+            "elapsed_s": 8.83,
+            "turns": 3,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c5_builtin_retail_pareto",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "ctx": true,
+              "share": true
+            },
+            "checks_passed": 4,
+            "checks_total": 4,
+            "task_passed": true,
+            "usage": {
+              "in": 14091,
+              "cached": 9393,
+              "out": 236,
+              "reasoning": 47
+            },
+            "cost_usd": 0.021147875,
+            "elapsed_s": 8.26,
+            "turns": 3,
+            "tool_calls": 2
+          },
+          {
+            "task_id": "c5_smolagents_failures",
+            "category": "failure_pareto",
+            "checks": {
+              "total": true,
+              "scorer": true,
+              "p3": true
+            },
+            "checks_passed": 3,
+            "checks_total": 3,
+            "task_passed": true,
+            "usage": {
+              "in": 13910,
+              "cached": 6838,
+              "out": 216,
+              "reasoning": 41
+            },
+            "cost_usd": 0.02040225,
+            "elapsed_s": 6.93,
+            "turns": 3,
+            "tool_calls": 2
+          }
+        ]
+      }
+    }
+  },
+  "total_spend_usd": 1.223864
+}
