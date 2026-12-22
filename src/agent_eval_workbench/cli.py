@@ -9,6 +9,12 @@ import typer
 from rich.console import Console
 
 from agent_eval_workbench import __version__
+from agent_eval_workbench.cli_bundle_cmd import execute_bundle, execute_view
+from agent_eval_workbench.cli_calibrate import execute_calibrate
+from agent_eval_workbench.cli_common import run_guarded
+from agent_eval_workbench.cli_gate import execute_diff, execute_gate
+from agent_eval_workbench.cli_replay import execute_replay
+from agent_eval_workbench.cli_run import execute_run
 
 app = typer.Typer(
     name="agenteval",
@@ -44,40 +50,123 @@ def root_callback(
     """Root callback for global options."""
 
 
-def _not_implemented_yet(command_name: str) -> None:
-    console.print(
-        f"[yellow]Subcommand '{command_name}' is specified in "
-        "docs/specs/agent-eval-workbench/design.md and scheduled for Phase 1-3.[/yellow]"
-    )
-    raise typer.Exit(code=2)
-
-
 @app.command("run")
 def run_cmd(
-    benchmark: Annotated[
-        str, typer.Option("--benchmark", help="Benchmark suite identifier.")
-    ] = "tau2",
-    model: Annotated[
-        str, typer.Option("--model", help="Target agent model identifier.")
+    benchmark: Annotated[str, typer.Option("--benchmark", help="Benchmark identifier.")] = "tau2",
+    input_path: Annotated[
+        str | None, typer.Option("--input", help="OTel or Messages JSONL input path.")
+    ] = None,
+    cassette: Annotated[
+        str | None, typer.Option("--cassette", help="Cassette file or directory.")
+    ] = None,
+    offline: Annotated[bool, typer.Option("--offline", help="Forbid network access.")] = False,
+    domain: Annotated[
+        str | None,
+        typer.Option("--domain", help="Comma-separated domains (retail,airline,telecom)."),
+    ] = None,
+    harness: Annotated[str | None, typer.Option("--harness", help="HarnessSpec YAML path.")] = None,
+    adapter: Annotated[
+        str,
+        typer.Option(
+            "--adapter",
+            help="Agent adapter (harness, reference, callable, langgraph, openai_agents, "
+            "stdio, http, passive_otel, passive_messages).",
+        ),
     ] = "reference",
-    trials: Annotated[int, typer.Option("--trials", min=1, help="Number of uncached trials.")] = 5,
-    out: Annotated[Path, typer.Option("--out", help="Output bundle path.")] = Path(
-        "runs/out.eval.json"
-    ),
+    model: Annotated[str | None, typer.Option("--model", help="Model name.")] = None,
+    trials: Annotated[int, typer.Option("--trials", min=1, help="Number of trials.")] = 5,
+    concurrency: Annotated[
+        int, typer.Option("--concurrency", min=1, help="Concurrent workers.")
+    ] = 4,
+    seed: Annotated[int, typer.Option("--seed", help="Deterministic seed.")] = 42,
+    fault_rate: Annotated[
+        float, typer.Option("--fault-rate", help="Chaos fault rate in [0, 1].")
+    ] = 0.0,
+    no_cache: Annotated[bool, typer.Option("--no-cache", help="Bypass response caches.")] = False,
+    max_steps: Annotated[int, typer.Option("--max-steps", min=1, help="Max agent steps.")] = 30,
+    request_timeout: Annotated[
+        float, typer.Option("--request-timeout", help="Gateway request timeout (seconds).")
+    ] = 60.0,
+    max_budget_usd: Annotated[
+        float | None, typer.Option("--max-budget-usd", help="Per-trial budget ceiling in USD.")
+    ] = None,
+    dataset_path: Annotated[
+        str | None, typer.Option("--dataset-path", help="Benchmark dataset path.")
+    ] = None,
+    out: Annotated[
+        Path, typer.Option("--out", help="Output .eval.json bundle file or directory.")
+    ] = Path("runs/out.eval.json"),
 ) -> None:
-    """Execute multi-turn stateful sandbox evaluations and emit immutable .eval.json bundles."""
-    _ = (benchmark, model, trials, out)
-    _not_implemented_yet("run")
+    """Execute multi-turn sandbox evaluations and emit immutable .eval.json bundles."""
+
+    def action() -> int:
+        path = execute_run(
+            benchmark=benchmark,
+            input_path=input_path,
+            cassette=cassette,
+            offline=offline,
+            domain=domain,
+            harness_path=harness,
+            adapter=adapter,
+            model=model,
+            trials=trials,
+            concurrency=concurrency,
+            seed=seed,
+            fault_rate=fault_rate,
+            no_cache=no_cache,
+            max_steps=max_steps,
+            request_timeout=request_timeout,
+            max_budget_usd=max_budget_usd,
+            dataset_path=dataset_path,
+            out=out,
+        )
+        typer.echo(str(path))
+        return 0
+
+    run_guarded(action)
 
 
 @app.command("diff")
 def diff_cmd(
     base_bundle: Annotated[Path, typer.Argument(help="Baseline .eval.json bundle.")],
     cand_bundle: Annotated[Path, typer.Argument(help="Candidate .eval.json bundle.")],
+    mode: Annotated[
+        str, typer.Option("--mode", help="model-compare, adapter-compare, or harness-ablation.")
+    ] = "model-compare",
+    k: Annotated[int, typer.Option("--k", min=1, help="pass^k reliability order.")] = 3,
+    min_coverage: Annotated[
+        float, typer.Option("--min-coverage", help="Minimum task coverage gate.")
+    ] = 0.90,
+    min_gradable_coverage: Annotated[
+        float, typer.Option("--min-gradable-coverage", help="Minimum gradable coverage gate.")
+    ] = 0.90,
+    max_regression_pp: Annotated[
+        float, typer.Option("--max-regression-pp", help="Max allowed regression in pp.")
+    ] = 5.0,
+    output_format: Annotated[
+        str, typer.Option("--format", help="table, json, or markdown output.")
+    ] = "table",
+    fail_on_regression: Annotated[
+        bool,
+        typer.Option("--fail-on-regression", help="Exit 1 on regression or insufficient coverage."),
+    ] = False,
 ) -> None:
-    """Compare two evaluation bundles across pass^k, progress score, and FinOps cost."""
-    _ = (base_bundle, cand_bundle)
-    _not_implemented_yet("diff")
+    """Compare two evaluation bundles across pass@1, pass^k, progress, FinOps, and cache."""
+
+    def action() -> int:
+        return execute_diff(
+            base_bundle,
+            cand_bundle,
+            mode=mode,
+            k=k,
+            min_coverage=min_coverage,
+            min_gradable_coverage=min_gradable_coverage,
+            max_regression_pp=max_regression_pp,
+            output_format=output_format,
+            fail_on_regression=fail_on_regression,
+        )
+
+    run_guarded(action)
 
 
 @app.command("replay")
@@ -86,53 +175,183 @@ def replay_cmd(
     from_step: Annotated[
         int, typer.Option("--from-step", min=0, help="Step index to replay from.")
     ],
+    trace_id: Annotated[
+        str | None, typer.Option("--trace-id", help="Trace identifier (optional if single-trace).")
+    ] = None,
+    mode: Annotated[
+        str,
+        typer.Option("--mode", help="exact_replay, stateful_resume, or counterfactual_replay."),
+    ] = "exact_replay",
+    override_system_prompt: Annotated[
+        str | None, typer.Option("--override-system-prompt", help="Prompt text or file path.")
+    ] = None,
+    inject_hint: Annotated[
+        str | None, typer.Option("--inject-hint", help="Hint message injected into context.")
+    ] = None,
+    patch_memory: Annotated[
+        str | None, typer.Option("--patch-memory", help="Memory patch JSON object.")
+    ] = None,
+    override_context_policy: Annotated[
+        str | None, typer.Option("--override-context-policy", help="Context policy name or file.")
+    ] = None,
+    trials: Annotated[
+        int, typer.Option("--trials", min=1, help="Paired counterfactual trials per arm.")
+    ] = 1,
+    out: Annotated[Path | None, typer.Option("--out", help="Replay output bundle path.")] = None,
 ) -> None:
-    """Restore pre-step environment snapshot and perform counterfactual single-step replay."""
-    _ = (bundle_path, from_step)
-    _not_implemented_yet("replay")
+    """Restore pre-step environment snapshot and perform single-step replay."""
+
+    def action() -> int:
+        path = execute_replay(
+            bundle_path,
+            trace_id=trace_id,
+            from_step=from_step,
+            mode=mode,
+            override_system_prompt=override_system_prompt,
+            inject_hint=inject_hint,
+            patch_memory=patch_memory,
+            override_context_policy=override_context_policy,
+            trials=trials,
+            out=out,
+        )
+        typer.echo(str(path))
+        return 0
+
+    run_guarded(action)
 
 
 @app.command("calibrate")
 def calibrate_cmd(
     dataset: Annotated[
-        Path, typer.Option("--dataset", help="Human-labeled calibration bundle/JSONL.")
+        Path, typer.Option("--dataset", help="Human-labeled calibration bundle/JSON.")
     ],
+    eval_bundle: Annotated[
+        Path | None, typer.Option("--eval-bundle", help="Target evaluation bundle for population.")
+    ] = None,
+    bootstrap_samples: Annotated[
+        int, typer.Option("--bootstrap-samples", min=1, help="Bootstrap resamples.")
+    ] = 2000,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Calibration report JSON output path.")
+    ] = None,
 ) -> None:
-    """Measure Judge confusion matrix and compute Rogan-Gladen debiased pass rate + 95% CI."""
-    _ = dataset
-    _not_implemented_yet("calibrate")
+    """Measure Judge confusion matrix and Rogan-Gladen debiased pass rate + 95% CI."""
+
+    def action() -> int:
+        path = execute_calibrate(
+            dataset,
+            eval_bundle=eval_bundle,
+            bootstrap_samples=bootstrap_samples,
+            out=out,
+        )
+        typer.echo(str(path))
+        return 0
+
+    run_guarded(action)
 
 
 @app.command("bundle")
 def bundle_cmd(
     runs: Annotated[list[Path], typer.Argument(help="Input .eval.json run bundles.")],
     output: Annotated[
-        Path, typer.Option("--output", "-o", help="Output single-file HTML path.")
+        Path, typer.Option("--output", "-o", help="Output HTML path or directory.")
     ] = Path("report.html"),
+    calibration: Annotated[
+        Path | None, typer.Option("--calibration", help="Calibration JSON report.")
+    ] = None,
+    title: Annotated[str | None, typer.Option("--title", help="Report title.")] = None,
 ) -> None:
     """Export zero-dependency single-file interactive HTML evaluation report."""
-    _ = (runs, output)
-    _not_implemented_yet("bundle")
+
+    def action() -> int:
+        path = execute_bundle(
+            runs,
+            output=output,
+            calibration=calibration,
+            title=title,
+        )
+        typer.echo(str(path))
+        return 0
+
+    run_guarded(action)
 
 
 @app.command("view")
 def view_cmd(
     runs_dir: Annotated[Path, typer.Argument(help="Directory containing evaluation bundles.")],
     port: Annotated[int, typer.Option("--port", help="Local loopback port.")] = 8765,
+    host: Annotated[str, typer.Option("--host", help="Loopback bind host.")] = "127.0.0.1",
+    annotations_out: Annotated[
+        Path | None, typer.Option("--annotations-out", help="Annotations JSONL output path.")
+    ] = None,
+    no_browser: Annotated[
+        bool, typer.Option("--no-browser", help="Do not open a browser window.")
+    ] = False,
 ) -> None:
-    """Launch local 127.0.0.1 interactive trajectory dissector and human calibration viewer."""
-    _ = (runs_dir, port)
-    _not_implemented_yet("view")
+    """Launch local 127.0.0.1 interactive trajectory viewer and annotation UI."""
+
+    def action() -> int:
+        return execute_view(
+            runs_dir,
+            port=port,
+            host=host,
+            annotations_out=annotations_out,
+            no_browser=no_browser,
+        )
+
+    run_guarded(action)
 
 
 @app.command("gate")
 def gate_cmd(
-    bundle_path: Annotated[Path, typer.Argument(help="Target .eval.json bundle to gate.")],
-    markdown: Annotated[bool, typer.Option("--markdown", help="Emit GFM summary table.")] = False,
+    candidate_bundle: Annotated[Path, typer.Argument(help="Candidate .eval.json bundle to gate.")],
+    baseline: Annotated[
+        Path | None, typer.Option("--baseline", help="Baseline bundle for regression diff.")
+    ] = None,
+    cassette: Annotated[
+        Path | None, typer.Option("--cassette", help="Recorded cassette bundle for verification.")
+    ] = None,
+    offline: Annotated[bool, typer.Option("--offline", help="Offline deterministic mode.")] = False,
+    min_pass_hat_k: Annotated[
+        float, typer.Option("--min-pass-hat-k", help="Minimum pass^k threshold.")
+    ] = 0.60,
+    k: Annotated[int, typer.Option("--k", min=1, help="pass^k reliability order.")] = 3,
+    min_coverage: Annotated[
+        float, typer.Option("--min-coverage", help="Minimum task coverage threshold.")
+    ] = 0.90,
+    min_gradable_coverage: Annotated[
+        float, typer.Option("--min-gradable-coverage", help="Minimum gradable coverage threshold.")
+    ] = 0.90,
+    max_regression_pp: Annotated[
+        float, typer.Option("--max-regression-pp", help="Max regression in pp vs baseline.")
+    ] = 5.0,
+    max_cost_per_solved: Annotated[
+        float, typer.Option("--max-cost-per-solved", help="Max cost per solved task in USD.")
+    ] = 0.05,
+    max_guardrail_violations: Annotated[
+        int, typer.Option("--max-guardrail-violations", help="Max guardrail violations.")
+    ] = 0,
+    markdown: Annotated[bool, typer.Option("--markdown", help="Print GFM summary table.")] = False,
 ) -> None:
-    """Evaluate CI quality and FinOps cost thresholds, returning exit code 0 or 1."""
-    _ = (bundle_path, markdown)
-    _not_implemented_yet("gate")
+    """Evaluate CI quality and FinOps thresholds, returning exit code 0 or 1."""
+
+    def action() -> int:
+        return execute_gate(
+            candidate_bundle,
+            baseline=baseline,
+            cassette=cassette,
+            offline=offline,
+            min_pass_hat_k=min_pass_hat_k,
+            k=k,
+            min_coverage=min_coverage,
+            min_gradable_coverage=min_gradable_coverage,
+            max_regression_pp=max_regression_pp,
+            max_cost_per_solved=max_cost_per_solved,
+            max_guardrail_violations=max_guardrail_violations,
+            markdown=markdown,
+        )
+
+    run_guarded(action)
 
 
 def main() -> None:
