@@ -1,0 +1,424 @@
+/* Agent Eval Workbench — OKLCH seed-188 design tokens and base primitives. */
+:root {
+  --bg: oklch(1.000 0.000 0);
+  --surface-subtle: oklch(0.972 0.004 250.0);
+  --surface-raised: oklch(0.988 0.002 250.0);
+  --border-hairline: oklch(0.895 0.008 250.0);
+  --border-strong: oklch(0.790 0.014 250.0);
+  --ink: oklch(0.195 0.018 250.0);
+  --ink-secondary: oklch(0.400 0.020 250.0);
+  --ink-muted: oklch(0.485 0.016 250.0);
+  --primary: oklch(0.420 0.125 250.0);
+  --primary-ink-on-fill: oklch(1.000 0.000 0);
+  --primary-tint: oklch(0.945 0.024 250.0);
+  --accent: oklch(0.540 0.145 225.0);
+  --status-pass: oklch(0.470 0.135 152.0);
+  --status-pass-tint: oklch(0.950 0.030 152.0);
+  --status-fail: oklch(0.500 0.185 25.0);
+  --status-fail-tint: oklch(0.952 0.032 25.0);
+  --status-warn: oklch(0.560 0.145 72.0);
+  --status-warn-tint: oklch(0.958 0.035 72.0);
+  --status-infra: oklch(0.480 0.095 290.0);
+  --status-infra-tint: oklch(0.952 0.024 290.0);
+  --on-status-fill: oklch(1.000 0.000 0);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 999px;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 1.0rem;
+  --text-lg: 1.25rem;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+[data-theme="dark"] {
+  --bg: oklch(0.095 0.000 0);
+  --surface-subtle: oklch(0.135 0.004 250.0);
+  --surface-raised: oklch(0.165 0.006 250.0);
+  --border-hairline: oklch(0.240 0.008 250.0);
+  --border-strong: oklch(0.340 0.014 250.0);
+  --ink: oklch(0.945 0.006 250.0);
+  --ink-secondary: oklch(0.780 0.012 250.0);
+  --ink-muted: oklch(0.670 0.012 250.0);
+  --primary: oklch(0.640 0.140 250.0);
+  --primary-ink-on-fill: oklch(0.095 0.000 0);
+  --primary-tint: oklch(0.210 0.045 250.0);
+  --accent: oklch(0.680 0.140 225.0);
+  --status-pass: oklch(0.640 0.140 152.0);
+  --status-pass-tint: oklch(0.230 0.045 152.0);
+  --status-fail: oklch(0.640 0.175 25.0);
+  --status-fail-tint: oklch(0.240 0.060 25.0);
+  --status-warn: oklch(0.690 0.135 72.0);
+  --status-warn-tint: oklch(0.250 0.055 72.0);
+  --status-infra: oklch(0.640 0.105 290.0);
+  --status-infra-tint: oklch(0.240 0.045 290.0);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: var(--text-lg);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+h3 {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+a {
+  color: var(--primary);
+}
+
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible,
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.num,
+td.num,
+th.num,
+.metric-value,
+.trace-id,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-id,
+.mono {
+  font-size: 0.75rem;
+}
+
+.muted {
+  color: var(--ink-muted);
+}
+
+.secondary {
+  color: var(--ink-secondary);
+}
+
+.panel {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.panel-body {
+  padding: 0.875rem;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.spread {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  padding: 0.125rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.pill.pass {
+  color: var(--status-pass);
+  background: var(--status-pass-tint);
+  border-color: var(--status-pass);
+}
+
+.pill.fail {
+  color: var(--status-fail);
+  background: var(--status-fail-tint);
+  border-color: var(--status-fail);
+}
+
+.pill.warn {
+  color: var(--status-warn);
+  background: var(--status-warn-tint);
+  border-color: var(--status-warn);
+}
+
+.pill.infra {
+  color: var(--status-infra);
+  background: var(--status-infra-tint);
+  border-color: var(--status-infra);
+}
+
+.pill.solid-fail {
+  background: var(--status-fail);
+  border-color: var(--status-fail);
+  color: var(--on-status-fill);
+  font-weight: 600;
+}
+
+.pill.solid-pass {
+  background: var(--status-pass);
+  border-color: var(--status-pass);
+  color: var(--on-status-fill);
+  font-weight: 600;
+}
+
+.pill.primary {
+  color: var(--primary);
+  background: var(--primary-tint);
+  border-color: var(--primary);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  color: var(--ink);
+  padding: 0.3125rem 0.625rem;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: var(--surface-subtle);
+}
+
+.btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-ink-on-fill);
+}
+
+.btn-primary:hover {
+  background: var(--primary);
+  opacity: 0.92;
+}
+
+.btn-small {
+  padding: 0.1875rem 0.5rem;
+  font-size: 0.75rem;
+}
+
+.select,
+.input {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--ink);
+  padding: 0.25rem 0.5rem;
+  font-size: 0.8125rem;
+  min-height: 1.75rem;
+}
+
+label.field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.tab {
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-secondary);
+  padding: 0.375rem 0.75rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: var(--surface-subtle);
+}
+
+.tab.active {
+  background: var(--primary-tint);
+  border-color: var(--primary);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.data-table th,
+.data-table td {
+  text-align: left;
+  padding: 0.5rem 0.625rem;
+  border-bottom: 1px solid var(--border-hairline);
+  vertical-align: top;
+}
+
+.data-table th {
+  color: var(--ink-muted);
+  font-weight: 600;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.data-table tbody tr:hover {
+  background: var(--surface-subtle);
+}
+
+.data-table tr.selected {
+  background: var(--primary-tint);
+}
+
+.empty-state {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  padding: 1.25rem;
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.layer-label {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  letter-spacing: 0.02em;
+}
+
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem 0.75rem;
+}
+
+.kv-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.kv-item dt {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.kv-item dd {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink);
+}
+
+pre,
+.code-block {
+  margin: 0;
+  padding: 0.625rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
