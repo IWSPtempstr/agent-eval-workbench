@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel
+
+from agent_eval_workbench.security import SecretRedactor
 
 DEFAULT_TITLE = "Agent Eval Workbench Report"
 SCHEMA_VERSION = "agent-eval-report-v1"
@@ -18,6 +21,45 @@ def _jsonable(value: Any) -> Any:
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
+    return value
+
+
+def _redact_json_arguments(value: Any, redactor: SecretRedactor) -> Any:
+    if not isinstance(value, str):
+        return redactor.redact_obj(value)
+    stripped = value.strip()
+    if not stripped:
+        return redactor.redact_text(value)
+    try:
+        parsed = json.loads(stripped)
+    except (TypeError, ValueError):
+        return redactor.redact_text(value)
+    redacted = redactor.redact_obj(parsed)
+    try:
+        return json.dumps(redacted, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return redactor.redact_text(value)
+
+
+def _sanitize_function_arguments(value: Any, redactor: SecretRedactor) -> Any:
+    if isinstance(value, Mapping):
+        result: dict[Any, Any] = {}
+        for key, item in value.items():
+            if key == "function" and isinstance(item, Mapping) and "arguments" in item:
+                function = {
+                    fn_key: (
+                        _redact_json_arguments(fn_value, redactor)
+                        if fn_key == "arguments"
+                        else _sanitize_function_arguments(fn_value, redactor)
+                    )
+                    for fn_key, fn_value in item.items()
+                }
+                result[key] = function
+            else:
+                result[key] = _sanitize_function_arguments(item, redactor)
+        return result
+    if isinstance(value, list):
+        return [_sanitize_function_arguments(item, redactor) for item in value]
     return value
 
 

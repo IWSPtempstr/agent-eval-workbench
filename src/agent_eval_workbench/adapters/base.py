@@ -106,8 +106,11 @@ def _get_field(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
-def normalize_tool_call(call: Any, *, index: int = 0) -> dict[str, Any] | None:
+def normalize_tool_call(
+    call: Any, *, index: int = 0, redactor: SecretRedactor | None = None
+) -> dict[str, Any] | None:
     """Normalize OpenAI/LangChain/Agents tool-call variants into one compatible shape."""
+    active_redactor = redactor or SecretRedactor()
     function = _get_field(call, "function")
     if isinstance(function, Mapping) or function is not None:
         fn_name = _get_field(function, "name")
@@ -130,14 +133,22 @@ def normalize_tool_call(call: Any, *, index: int = 0) -> dict[str, Any] | None:
             if candidate is not None:
                 raw_arguments = candidate
                 break
-    parsed_arguments = _parse_arguments(raw_arguments)
+    parsed_arguments = active_redactor.redact_obj(_parse_arguments(raw_arguments))
     if isinstance(raw_arguments, str) and raw_arguments.strip():
-        arguments_json = raw_arguments
+        try:
+            decoded = json.loads(raw_arguments)
+        except json.JSONDecodeError:
+            arguments_json = active_redactor.redact_text(raw_arguments)
+        else:
+            redacted_decoded = active_redactor.redact_obj(decoded)
+            if isinstance(redacted_decoded, Mapping):
+                parsed_arguments = {str(key): value for key, value in redacted_decoded.items()}
+            arguments_json = json.dumps(redacted_decoded, ensure_ascii=False)
     else:
         arguments_json = canonical_json(parsed_arguments)
     call_id = (
-        _get_field(call, "id")
-        or _get_field(call, "call_id")
+        _get_field(call, "call_id")
+        or _get_field(call, "id")
         or _get_field(call, "tool_call_id")
         or f"call_{index}"
     )

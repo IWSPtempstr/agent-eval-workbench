@@ -10,7 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from agent_eval_workbench.bundle.builder import ReportPayloadBuilder
-from agent_eval_workbench.bundle.normalize import DEFAULT_TITLE, SCHEMA_VERSION
+from agent_eval_workbench.bundle.normalize import (
+    DEFAULT_TITLE,
+    SCHEMA_VERSION,
+    _sanitize_function_arguments,
+)
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
 
@@ -38,7 +42,7 @@ def load_report_template() -> str:
 
 
 def _escape_json_for_html(payload_json: str) -> str:
-    escaped = payload_json.replace("</", "<\\/")
+    escaped = payload_json.replace("<", "\\u003c")
     escaped = escaped.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     return escaped
 
@@ -58,6 +62,7 @@ def _render_html(
     if calibration is not None:
         builder.add_calibration(calibration)
     payload = builder.build(redactor=redactor)
+    payload = _sanitize_function_arguments(payload, redactor)
     payload_json = canonical_json(payload)
     redactor.assert_no_secrets(payload_json, context="report payload")
     escaped = _escape_json_for_html(payload_json)
@@ -103,6 +108,7 @@ def export_report_dir(
     if calibration is not None:
         builder.add_calibration(calibration)
     payload = builder.build(redactor=active)
+    payload = _sanitize_function_arguments(payload, active)
     payload_json = canonical_json(payload)
     active.assert_no_secrets(payload_json, context="report payload")
     template = load_report_template()

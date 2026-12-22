@@ -7,6 +7,7 @@ import os
 import select
 import shlex
 import subprocess
+import threading
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -25,7 +26,32 @@ from agent_eval_workbench.adapters.base import (
     await_sync,
     coerce_step_request,
 )
+from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
+
+_REASONING_CONTROL_FIELDS = frozenset(
+    {
+        "reasoning",
+        "reasoning_budget",
+        "reasoning_effort",
+        "reasoning_summary",
+        "include_reasoning",
+        "thinking",
+    }
+)
+
+
+def _strip_reasoning_fields(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: _strip_reasoning_fields(item)
+            for key, item in value.items()
+            if str(key) not in _REASONING_CONTROL_FIELDS
+        }
+    if isinstance(value, (list, tuple)):
+        return type(value)(_strip_reasoning_fields(item) for item in value)
+    return value
+
 
 DEFAULT_SUBPROCESS_ENV_ALLOWLIST: tuple[str, ...] = (
     "PATH",
@@ -228,6 +254,30 @@ class SubprocessStdioAdapter(AgentAdapter):
         self.cwd = str(cwd) if cwd is not None else None
         self.max_line_bytes = max_line_bytes
         self._process: subprocess.Popen[bytes] | None = None
+        self._stderr_buffer = bytearray()
+        self._stderr_lock = threading.Lock()
+        self._stderr_limit = 64 * 1024
+
+    def _start_stderr_drain(self, process: subprocess.Popen[bytes]) -> None:
+        stream = process.stderr
+        if stream is None:
+            return
+        fd = stream.fileno()
+
+        def _drain() -> None:
+            try:
+                while True:
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        break
+                    with self._stderr_lock:
+                        room = self._stderr_limit - len(self._stderr_buffer)
+                        if room > 0:
+                            self._stderr_buffer.extend(chunk[:room])
+            except (OSError, ValueError):
+                pass
+
+        threading.Thread(target=_drain, name="agenteval-stderr-drain", daemon=True).start()
 
     def _terminate_process(self) -> None:
         process = self._process
@@ -279,16 +329,18 @@ class SubprocessStdioAdapter(AgentAdapter):
         except OSError as exc:
             message = self.redactor.redact_text(f"failed to start subprocess: {exc}")
             raise AdapterError(message) from None
+        with self._stderr_lock:
+            self._stderr_buffer.clear()
+        self._start_stderr_drain(self._process)
         return self._process
 
     def start(self) -> SubprocessStdioAdapter:
         self._ensure_process()
         return self
 
-    def _read_line(self, process: subprocess.Popen[bytes]) -> bytes:
+    def _read_line(self, process: subprocess.Popen[bytes], deadline: float) -> bytes:
         assert process.stdout is not None
         fd = process.stdout.fileno()
-        deadline = time.monotonic() + self.timeout_s
         buffer = bytearray()
         while True:
             remaining = deadline - time.monotonic()
@@ -328,7 +380,7 @@ class SubprocessStdioAdapter(AgentAdapter):
     def _exchange(self, request: StepRequest) -> StepResponse:
         process = self._ensure_process()
         assert process.stdin is not None
-        payload = self.redactor.redact_obj(request.model_dump(mode="json"))
+        payload = self.redactor.redact_obj(_strip_reasoning_fields(request.model_dump(mode="json")))
         try:
             encoded = (
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -337,14 +389,30 @@ class SubprocessStdioAdapter(AgentAdapter):
             raise AdapterProtocolError(
                 self.redactor.redact_text(f"failed to serialize step_request: {exc}")
             ) from None
-        try:
-            process.stdin.write(encoded)
-            process.stdin.flush()
-        except (BrokenPipeError, OSError) as exc:
+        deadline = time.monotonic() + self.timeout_s
+        write_done = threading.Event()
+        write_errors: list[BaseException] = []
+
+        def _writer() -> None:
+            try:
+                process.stdin.write(encoded)
+                process.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                write_errors.append(exc)
+            finally:
+                write_done.set()
+
+        threading.Thread(target=_writer, name="agenteval-stdin-writer", daemon=True).start()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not write_done.wait(timeout=remaining):
+            raise AdapterTimeoutError(
+                f"subprocess stdio timed out after {self.timeout_s}s writing step_request"
+            )
+        if write_errors:
             raise AdapterProtocolError(
-                self.redactor.redact_text(f"subprocess stdin write failed: {exc}")
+                self.redactor.redact_text(f"subprocess stdin write failed: {write_errors[0]}")
             ) from None
-        raw_line = self._read_line(process)
+        raw_line = self._read_line(process, deadline)
         try:
             text = raw_line.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -463,14 +531,22 @@ class SubprocessHttpAdapter(AgentAdapter):
             body = response.text
         except Exception:
             body = ""
-        return redactor.redact_text(body)[:500]
+        try:
+            parsed = json.loads(body)
+        except (TypeError, ValueError):
+            return redactor.redact_text(body)[:500]
+        redacted = redactor.redact_obj(parsed)
+        try:
+            return canonical_json(redacted)[:500]
+        except (TypeError, ValueError):
+            return redactor.redact_text(body)[:500]
 
     def _parse_step_response(self, response: httpx.Response) -> StepResponse:
         if not 200 <= response.status_code < 300:
             body = self._safe_body(response, self.redactor)
             raise AdapterHTTPError(
                 f"POST /v1/agent/step failed with HTTP {response.status_code}: {body}"
-            )
+            ) from None
         parsed: Any = None
         parse_failure: Exception | None = None
         try:
@@ -479,9 +555,9 @@ class SubprocessHttpAdapter(AgentAdapter):
             safe = self.redactor.redact_text(str(exc))
             parse_failure = AdapterProtocolError(f"invalid JSON step_response: {safe}")
         if parse_failure is not None:
-            raise parse_failure
+            raise parse_failure from None
         if not isinstance(parsed, Mapping):
-            raise AdapterProtocolError("step_response body must be a JSON object")
+            raise AdapterProtocolError("step_response body must be a JSON object") from None
         sanitized = self.redactor.redact_obj(dict(parsed))
         validation_failure: Exception | None = None
         result: StepResponse | None = None
@@ -491,7 +567,7 @@ class SubprocessHttpAdapter(AgentAdapter):
             safe = self.redactor.redact_text(str(exc))
             validation_failure = AdapterProtocolError(f"invalid step_response payload: {safe}")
         if validation_failure is not None:
-            raise validation_failure
+            raise validation_failure from None
         assert result is not None
         return result
 
@@ -543,16 +619,20 @@ class SubprocessHttpAdapter(AgentAdapter):
         assert response is not None
         return self._parse_step_response(response)
 
+    def _step_payload(self, request: StepRequest) -> dict[str, Any]:
+        payload = self.redactor.redact_obj(_strip_reasoning_fields(request.model_dump(mode="json")))
+        return payload
+
     def step(self, request: StepRequest) -> StepResponse:
         request = coerce_step_request(request)
-        payload = self.redactor.redact_obj(request.model_dump(mode="json"))
+        payload = self._step_payload(request)
         if self._async_client:
             return await_sync(self._post_step_async(payload))
         return self._post_step(payload)
 
     async def astep(self, request: StepRequest) -> StepResponse:
         request = coerce_step_request(request)
-        payload = self.redactor.redact_obj(request.model_dump(mode="json"))
+        payload = self._step_payload(request)
         if self._async_client:
             return await self._post_step_async(payload)
         return self._post_step(payload)
@@ -560,7 +640,9 @@ class SubprocessHttpAdapter(AgentAdapter):
     def _validate_health_response(self, response: httpx.Response) -> bool:
         if not 200 <= response.status_code < 300:
             body = self._safe_body(response, self.redactor)
-            raise AdapterHTTPError(f"GET /healthz failed with HTTP {response.status_code}: {body}")
+            raise AdapterHTTPError(
+                f"GET /healthz failed with HTTP {response.status_code}: {body}"
+            ) from None
         return True
 
     def healthz(self) -> bool:

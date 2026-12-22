@@ -313,17 +313,8 @@ class OpenAIAgentsAdapter(AgentAdapter):
         request = coerce_step_request(request)
         fn, default_input = self._runner_callable(prefer_async=False)
         try:
-            try:
-                outcome = self._invoke_arguments(fn, request, default_input=default_input)
-                outcome = await_sync(outcome)
-            except (TypeError, KeyError, AttributeError):
-                outcome = self._invoke_arguments(
-                    fn,
-                    request,
-                    default_input=default_input,
-                    force_dict_request=True,
-                )
-                outcome = await_sync(outcome)
+            outcome = self._invoke_arguments(fn, request, default_input=default_input)
+            outcome = await_sync(outcome)
             return self._convert_result(outcome)
         except Exception as exc:
             if isinstance(exc, AdapterError):
@@ -334,19 +325,9 @@ class OpenAIAgentsAdapter(AgentAdapter):
         request = coerce_step_request(request)
         fn, default_input = self._runner_callable(prefer_async=True)
         try:
-            try:
-                outcome = self._invoke_arguments(fn, request, default_input=default_input)
-                if inspect.isawaitable(outcome):
-                    outcome = await outcome
-            except (TypeError, KeyError, AttributeError):
-                outcome = self._invoke_arguments(
-                    fn,
-                    request,
-                    default_input=default_input,
-                    force_dict_request=True,
-                )
-                if inspect.isawaitable(outcome):
-                    outcome = await outcome
+            outcome = self._invoke_arguments(fn, request, default_input=default_input)
+            if inspect.isawaitable(outcome):
+                outcome = await outcome
             return self._convert_result(outcome)
         except Exception as exc:
             if isinstance(exc, AdapterError):

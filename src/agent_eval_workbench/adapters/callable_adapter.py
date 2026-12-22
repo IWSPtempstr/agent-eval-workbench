@@ -110,16 +110,9 @@ class CallableAgentAdapter(AgentAdapter):
 
     async def _invoke_async(self, request: StepRequest) -> Any:
         try:
-            try:
-                outcome = self._call_raw(request, self.input_mode)
-                if inspect.isawaitable(outcome):
-                    outcome = await outcome
-            except (TypeError, KeyError, AttributeError):
-                if self.input_mode != "request":
-                    raise
-                outcome = self._call_raw(request, "dict")
-                if inspect.isawaitable(outcome):
-                    outcome = await outcome
+            outcome = self._call_raw(request, self.input_mode)
+            if inspect.isawaitable(outcome):
+                outcome = await outcome
         except Exception as exc:
             error = self._wrap_error(exc)
             if error is exc:
@@ -130,14 +123,8 @@ class CallableAgentAdapter(AgentAdapter):
     def step(self, request: StepRequest) -> StepResponse:
         request = coerce_step_request(request)
         try:
-            try:
-                outcome = self._call_raw(request, self.input_mode)
-                outcome = await_sync(outcome)
-            except (TypeError, KeyError, AttributeError):
-                if self.input_mode != "request":
-                    raise
-                outcome = self._call_raw(request, "dict")
-                outcome = await_sync(outcome)
+            outcome = self._call_raw(request, self.input_mode)
+            outcome = await_sync(outcome)
         except Exception as exc:
             error = self._wrap_error(exc)
             if error is exc:

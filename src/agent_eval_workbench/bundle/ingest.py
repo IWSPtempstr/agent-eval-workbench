@@ -21,6 +21,7 @@ from agent_eval_workbench.bundle.normalize import (
     _normalize_steps,
     _normalize_suite,
 )
+from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.schemas.results import (
     AttributionResult,
     CalibrationResult,
@@ -33,6 +34,15 @@ from agent_eval_workbench.schemas.trajectory import EvalBundle, TrajectoryIR
 
 if TYPE_CHECKING:
     from agent_eval_workbench.bundle.builder import ReportPayloadBuilder
+
+
+def _record_key(record: Mapping[str, Any]) -> str:
+    clean = {key: value for key, value in record.items() if key != "_context"}
+    try:
+        return canonical_json(clean)
+    except (TypeError, ValueError):
+        return repr(clean)
+
 
 _BUNDLE_TRAJECTORY_KEYS = ("trajectories", "traces", "trajectory_irs")
 _COLLECTION_KEYS = {
@@ -58,6 +68,13 @@ _COLLECTION_KEYS = {
 
 
 class _IngestMixin:
+    def _append_unique(self, records: list[dict[str, Any]], record: dict[str, Any]) -> None:
+        key = _record_key(record)
+        for existing in records:
+            if _record_key(existing) == key:
+                return
+        records.append(record)
+
     # ------------------------------------------------------------------ public
     def add_runs(self, runs: Any, *, suite: str | None = None) -> ReportPayloadBuilder:
         self._add_runs(runs, fallback_suite=suite)
@@ -93,11 +110,11 @@ class _IngestMixin:
             self._add_runs(parsed, fallback_suite=fallback_suite, context=context)
             return
         if isinstance(runs, EvalBundle):
-            ctx = _derive_context(_as_dict(runs), fallback_suite)
+            data = _as_dict(runs)
+            ctx = _derive_context(data, fallback_suite)
             if context:
                 ctx.update({k: v for k, v in context.items() if v is not None})
-            for trajectory in runs.trajectories:
-                self._register_trajectory(trajectory, ctx)
+            self._add_bundle_data(data, ctx)
             return
         if isinstance(runs, TrajectoryIR):
             ctx = _derive_context(_as_dict(runs), fallback_suite)
@@ -158,23 +175,17 @@ class _IngestMixin:
 
         # Replay runs and counterfactual reports may embed a trajectory; detect first.
         if (
-            "replay_mode" in data
-            or "replay_trace_id" in data
-            or "control_runs" in data
-            or "treatment_runs" in data
+            data.get("replay_mode") is not None
+            or data.get("replay_trace_id") is not None
+            or data.get("control_runs") is not None
+            or data.get("treatment_runs") is not None
         ):
             self._add_replay(data)
             return
 
         # Bundle-like mappings with trajectories.
         if any(key in data for key in _BUNDLE_TRAJECTORY_KEYS):
-            bundle_keys = next(key for key in _BUNDLE_TRAJECTORY_KEYS if key in data)
-            raw_trajectories = data.get(bundle_keys) or []
-            for item in raw_trajectories:
-                self._add_single_trajectory_entry(item, ctx)
-            for key, kind in _COLLECTION_KEYS.items():
-                if key in data and key not in _BUNDLE_TRAJECTORY_KEYS:
-                    self._add_collection(kind, data[key], ctx)
+            self._add_bundle_data(data, ctx)
             return
 
         # Base/stress suite split wrappers.
@@ -263,6 +274,23 @@ class _IngestMixin:
                         elif key == "comparability_checks":
                             self.add_comparability_checks(data[key])
                 return
+
+        # Single derived record wrappers produced by CLI document expansion.
+        has_trajectory_marker = any(
+            key in data for key in ("trace_id", "source_trace_id", "steps", "agent_meta")
+        )
+        if not has_trajectory_marker:
+            for key, kind in (
+                ("evaluation", "eval"),
+                ("evaluation_result", "eval"),
+                ("cost", "cost"),
+                ("cost_result", "cost"),
+                ("attribution", "attribution"),
+                ("attribution_result", "attribution"),
+            ):
+                if key in data and data[key] is not None:
+                    self._add_collection(kind, data[key], ctx)
+                    return
 
         # Single records.
         if "trace_id" in data and (
@@ -357,6 +385,37 @@ class _IngestMixin:
             return
         raise TypeError("Unrecognized report run mapping")
 
+    def _add_bundle_data(self, data: Mapping[str, Any], ctx: Mapping[str, Any]) -> None:
+        for key in _BUNDLE_TRAJECTORY_KEYS:
+            if key in data:
+                for item in _as_list(data.get(key)):
+                    self._add_single_trajectory_entry(item, ctx)
+                break
+        sources: list[Mapping[str, Any]] = [data]
+        execution = data.get("execution_metadata")
+        if isinstance(execution, Mapping):
+            sources.append(execution)
+            for nested in ("derived", "derived_records", "records"):
+                nested_data = execution.get(nested)
+                if isinstance(nested_data, Mapping):
+                    sources.append(nested_data)
+        for source in sources:
+            for key, kind in _COLLECTION_KEYS.items():
+                if key in _BUNDLE_TRAJECTORY_KEYS:
+                    continue
+                if key in source and source[key] is not None:
+                    self._add_collection(kind, source[key], ctx)
+            for key, kind in (
+                ("evaluation", "eval"),
+                ("evaluation_result", "eval"),
+                ("cost", "cost"),
+                ("cost_result", "cost"),
+                ("attribution", "attribution"),
+                ("attribution_result", "attribution"),
+            ):
+                if key in source and source[key] is not None:
+                    self._add_collection(kind, source[key], ctx)
+
     def _add_collection(self, kind: str, value: Any, ctx: Mapping[str, Any]) -> None:
         if kind == "checks":
             self.add_comparability_checks(value)
@@ -395,6 +454,15 @@ class _IngestMixin:
                 else:
                     inner_ctx["domain"] = str(data[key])
         self._register_trajectory(data, inner_ctx)
+        for key in ("evaluation", "evaluation_result"):
+            if data.get(key) is not None:
+                self._add_evaluation(data[key], context=inner_ctx)
+        for key in ("cost", "cost_result"):
+            if data.get(key) is not None:
+                self._add_cost(data[key], context=inner_ctx)
+        for key in ("attribution", "attribution_result"):
+            if data.get(key) is not None:
+                self._add_attribution(data[key], context=inner_ctx)
 
     def _register_trajectory(self, entry: Any, ctx: Mapping[str, Any]) -> None:
         data = _as_dict(entry)
@@ -477,7 +545,7 @@ class _IngestMixin:
             "source_trace_id": str(data.get("source_trace_id") or data.get("trace_id") or ""),
             "_context": dict(context or {}),
         }
-        self._evaluations.append(record)
+        self._append_unique(self._evaluations, record)
 
     def _add_cost(self, entry: Any, *, context: Mapping[str, Any] | None = None) -> None:
         data = _as_dict(entry)
@@ -486,7 +554,7 @@ class _IngestMixin:
             "source_trace_id": str(data.get("source_trace_id") or data.get("trace_id") or ""),
             "_context": dict(context or {}),
         }
-        self._costs.append(record)
+        self._append_unique(self._costs, record)
 
     def _add_attribution(self, entry: Any, *, context: Mapping[str, Any] | None = None) -> None:
         data = _as_dict(entry)
@@ -539,4 +607,4 @@ class _IngestMixin:
             "rationale": first_candidate.get("rationale") or first_candidate.get("summary"),
             "_context": dict(context or {}),
         }
-        self._attributions.append(record)
+        self._append_unique(self._attributions, record)

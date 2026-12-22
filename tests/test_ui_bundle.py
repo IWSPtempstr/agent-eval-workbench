@@ -512,7 +512,8 @@ def test_export_report_html_self_contained_redacted_and_escaped(
     raw_script, payload = _extract_payload(html)
     assert "\\u2028" in raw_script and "\\u2029" in raw_script
     assert "\u2028" not in raw_script and "\u2029" not in raw_script
-    assert "<\\/script>" in raw_script
+    assert "\\u003c/script>" in raw_script
+    assert "<" not in raw_script
     assert EVIL not in html
     assert "</script><script>alert(1)" not in html
 
@@ -620,13 +621,13 @@ def test_export_report_dir_writes_index_and_redacted_payload(tmp_path: Path) -> 
         assert secret not in html
         assert secret not in payload_text
     assert EVIL not in html
-    assert "<\\/script>" in html
+    assert "\\u003c/script>" in html
     raw_script, html_payload = _extract_payload(html)
     file_payload = json.loads(payload_text)
     assert html_payload == file_payload
     assert file_payload["title"] == "Dir Export"
     assert file_payload["suite_split"] == {"base": 1, "stress": 1}
-    assert raw_script.count("<\\/script>") >= 1
+    assert raw_script.count("\\u003c/script>") >= 1
     assert REDACTED_TOKEN in html_payload["trajectories"][0]["steps"][0]["content"]
 
 

@@ -39,7 +39,7 @@ class _RecordsMixin:
                     data["pass_pow_k"] = data[alias]
                     break
         record = {**data, "_context": ctx}
-        self._metrics.append(record)
+        self._append_unique(self._metrics, record)
 
     def _add_replay(self, entry: Any) -> None:
         data = _as_dict(entry)
@@ -89,7 +89,7 @@ class _RecordsMixin:
                 record["treatment_success_rate"] = _as_float(
                     data.get("treatment_success_rate") or (record["treatment"].get("success_rate"))
                 )
-            self._replays.append(record)
+            self._append_unique(self._replays, record)
             return
 
         source_trace_id = str(
@@ -129,7 +129,7 @@ class _RecordsMixin:
                 "steps": replay_steps,
             },
         }
-        self._replays.append(record)
+        self._append_unique(self._replays, record)
 
     def _add_calibration(self, entry: Any) -> None:
         if entry is None:
@@ -248,4 +248,4 @@ class _RecordsMixin:
                 "suite": data.get("suite"),
             },
         }
-        self._calibrations.append(record)
+        self._append_unique(self._calibrations, record)

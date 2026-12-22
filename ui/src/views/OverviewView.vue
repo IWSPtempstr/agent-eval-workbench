@@ -40,33 +40,38 @@ interface DecaySeries {
   points: DecayPoint[]
 }
 
-const decaySeries = computed<DecaySeries[]>(() =>
-  sortedRows.value
-    .filter((row) => row.pass_at_1 !== null && row.pass_at_1 !== undefined)
-    .map((row, index) => {
-      const base = Math.max(0, Math.min(1, row.pass_at_1 as number))
-      const maxK = Math.max(5, row.k ?? 1)
-      const points: DecayPoint[] = []
-      for (let k = 1; k <= maxK; k += 1) {
-        points.push({
-          k,
-          pass_pow_k: Math.pow(base, k),
-          pass_at_k: 1 - Math.pow(1 - base, k),
-        })
+const decaySeries = computed<DecaySeries[]>(() => {
+  const series: DecaySeries[] = []
+  sortedRows.value.forEach((row, index) => {
+    const points: DecayPoint[] = []
+    for (const point of row.stability_curve ?? []) {
+      if (
+        typeof point.k !== 'number' ||
+        typeof point.pass_pow_k !== 'number' ||
+        typeof point.pass_at_k !== 'number' ||
+        !Number.isFinite(point.pass_pow_k) ||
+        !Number.isFinite(point.pass_at_k)
+      ) {
+        continue
       }
-      return {
-        key: `${row.model}|${row.domain}|${row.suite}`,
-        label: `${row.model} · ${row.domain} · ${row.suite}`,
-        colorIndex: index % 6,
-        points,
-      }
-    }),
-)
+      points.push({ k: point.k, pass_pow_k: point.pass_pow_k, pass_at_k: point.pass_at_k })
+    }
+    points.sort((a, b) => a.k - b.k)
+    if (points.length === 0) return
+    series.push({
+      key: `${row.model}|${row.domain}|${row.suite}`,
+      label: `${row.model} · ${row.domain} · ${row.suite}`,
+      colorIndex: index % 6,
+      points,
+    })
+  })
+  return series
+})
 
 const decayMaxK = computed(() =>
   decaySeries.value.reduce(
-    (max, series) => Math.max(max, series.points[series.points.length - 1]?.k ?? 1),
-    5,
+    (max, series) => Math.max(max, ...series.points.map((point) => point.k)),
+    1,
   ),
 )
 
@@ -230,7 +235,7 @@ const spentWasteLabel = computed(() => {
         </div>
         <div class="panel-body">
           <div v-if="decaySeries.length === 0" class="empty-state">
-            No pass@1 observations match the current filters.
+            No exact stability curve observations match the current filters.
           </div>
           <template v-else>
             <svg

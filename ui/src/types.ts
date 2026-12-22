@@ -19,6 +19,12 @@ export interface ModelInfo {
   suites: string[]
 }
 
+export interface StabilityCurvePoint {
+  k: number
+  pass_at_k: number | null
+  pass_pow_k: number | null
+}
+
 export interface MetricRow {
   model: string
   domain: string
@@ -46,6 +52,7 @@ export interface MetricRow {
   task_coverage_k?: number | null
   gradable_rate?: number | null
   ungradable_rate?: number | null
+  stability_curve?: StabilityCurvePoint[]
 }
 
 export interface ConfusionMetrics {
