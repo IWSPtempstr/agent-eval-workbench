@@ -13,6 +13,7 @@ from agent_eval_workbench.cli_bundle_cmd import execute_bundle, execute_view
 from agent_eval_workbench.cli_calibrate import execute_calibrate
 from agent_eval_workbench.cli_common import run_guarded
 from agent_eval_workbench.cli_gate import execute_diff, execute_gate
+from agent_eval_workbench.cli_mcp import mcp_cmd, skills_app
 from agent_eval_workbench.cli_replay import execute_replay
 from agent_eval_workbench.cli_run import execute_run
 from agent_eval_workbench.server.proxy import ProxyConfig, create_proxy_app
@@ -461,6 +462,10 @@ def proxy_cmd(
         return 0
 
     run_guarded(action)
+
+
+app.command("mcp")(mcp_cmd)
+app.add_typer(skills_app, name="skills")
 
 
 def main() -> None:

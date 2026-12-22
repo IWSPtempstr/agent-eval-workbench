@@ -1,0 +1,69 @@
+---
+name: agenteval-analyst
+description: "Diagnose agent evaluation failures and attribute root causes using deterministic agenteval MCP tools: comparability checks, Pareto coding, 4-layer RCA (including scorer false negatives), citation verification, and counterfactual replay."
+---
+
+# `agenteval-analyst` — Failure Diagnosis & Root-Cause Attribution
+
+Use this skill when inspecting `.eval.json` bundles, Track A benchmarks, or calibration JSON files via `agenteval mcp` tools. Never read multi-megabyte raw bundles into context when summary/slice tools exist.
+
+## 1. Mandatory 6-Step Diagnostic Workflow
+
+Follow this order on every analysis:
+
+1. **Check Comparability & Coverage First** (`get_metrics`)
+   - Inspect `source_format`, `task_coverage_k`, `gradable_rate`, `only_in_baseline`, `only_in_candidate`, and `comparability_warnings`.
+   - Never compare runs on mismatched task cohorts. Strict diffs must come from `common_cohort_task_ids` only.
+   - If `source_format` is `track_a_summary`, report per-framework numbers; do not invent a single overall score.
+2. **Open Coding → Axial Coding → Pareto** (`list_failures`)
+   - Start with aggregated failure counts and shares (`total_failures` is pre-truncation).
+   - Keep `excluded_counts` (`infra_error`, `simulator_fault`) and `ungradable_count` (e.g. `proxy` traces with both labels `None`) **strictly separate** from Agent failures.
+   - Focus first on the top 1–3 failure categories driving the largest share.
+3. **Inspect Evidence Slices** (`get_trace_slice`, `get_violations`, `get_state_diff`, `get_calibration`)
+   - Pull only the narrow step window `[start_step, end_step]` around suspected divergence.
+   - In `get_violations`, check `source` (`precomputed` vs `stage1_live`), `check_scope` (note missing schemas/policies), and `recovered_at_step` so recovered hiccups are not blamed as root causes.
+   - Use `get_state_diff` for environment ground truth (`guardrail_violated`, `terminal_state_diff`, hashes). Treat `{}` (empty diff) as different from `None` (missing) and honor `not_applicable`.
+4. **Apply 4-Layer Root-Cause Analysis (RCA)**
+   Classify each representative failure into the earliest causal layer:
+   - **L1 — Model / Prompt**: policy disobedience, premature stop, ignored constraint, hallucinated ID, repetition loop.
+   - **L2 — Tool Schema / Arguments**: invalid invocation, wrong parameter type/name, missing prerequisite call.
+   - **L3 — Tool / Environment / Simulator Fault**: `infra_error`, injected chaos fault, simulator leakage/derailment (do **not** blame the agent).
+   - **L4 — Scorer False Negative / Judge Bias**: compare `benchmark_passed` vs `workbench_passed` (`disagreements`), inspect `terminal_state_diff` for valid free-text paraphrases rejected by strict DB-hash equality, and inspect `get_calibration` (`precision`, `fpr`, `rogan_gladen_rate`, `paired_bootstrap_delta_precision`, `mcnemar_accuracy`).
+5. **Verify Every Citation Before Writing the Report** (`verify_citations`)
+   - Pass every `{trace_id, step_index, quote}` you plan to cite.
+   - Every cited item **must** return `valid: true`. Drop or fix any invalid citation; never paraphrase a synthetic quote inside quotation marks.
+   - Never treat Stage 1 rule `note`s as verbatim raw step quotes.
+6. **Check Causal Verification Status** (`run_counterfactual_replay`)
+   - Only run when the server enabled live replay and the bundle has `supports_replay=True` with actual target snapshot present.
+   - Report status honestly:
+     - `replay_supported` — paired counterfactual control vs treatment verified the hypothesis.
+     - `inconclusive` — replay ran, but `paired_gradable_count == 0` or no decisive signal.
+     - `live_disabled` / `not_applicable` / `budget_exceeded` — state the hypothesis as **`unverified_hypothesis`**; if the tool returned a `suggested_cli` command, include it honestly.
+
+## 2. Hard Anti-Hallucination & Safety Rules
+
+- **No mental math**: Never compute `pass^k`, `pass@k`, `CPS`, confidence intervals, or confusion-matrix rates in your head. Quote exact numbers returned by `get_metrics` / `get_calibration`.
+- **No fake zeros**: Unknown, missing, or inapplicable metrics must stay `n/a` / `None`.
+- **No secret echo**: Never print API keys, tokens, `.env` contents, or try to bypass `[REDACTED_SECRET]`.
+- **No privilege escalation**: `allow_live`, `max_budget_usd`, `out_path`, and `root_dir` are server-side policy only; never invent or pass undeclared arguments.
+- **No silent denominator mixing**: Keep `raw` vs `hybrid` calibration denominators distinct; never copy paired `valid_bootstrap_ratio` onto a single-judge Rogan-Gladen estimate.
+
+## 3. MCP Tool Reference (8 Tools)
+
+| Tool | Public Parameters | Purpose |
+|---|---|---|
+| `get_metrics` | `bundle_path`, `baseline_path?`, `k=3` | Fixed-cohort metrics, Track A dispatch, strict common-cohort diff |
+| `get_calibration` | `calibration_path` | Raw vs Hybrid confusion matrix, RG estimate, paired Bootstrap & McNemar |
+| `list_failures` | `bundle_path`, `domain?`, `category?`, `limit=20` | Failure Pareto summary + separated `excluded_counts`/`ungradable_count` |
+| `get_trace_slice` | `bundle_path`, `trace_id`, `start_step=0`, `end_step=10` | Redacted closed-interval step slice (`truncated` flag) |
+| `get_violations` | `bundle_path`, `trace_id` | Violated constraints only (`violated=True`) with MAST codes & recovery |
+| `get_state_diff` | `bundle_path`, `trace_id` | `terminal_state_diff`, `guardrail_violated`, state hashes |
+| `verify_citations` | `bundle_path`, `citations` | Strict anti-hallucination check on `trace_id`/`step_index`/`quote` |
+| `run_counterfactual_replay` | `bundle_path`, `trace_id`, `from_step`, `intervention`, `trials=1` | Policy-gated counterfactual replay (4 patch keys by value only) |
+
+## 4. Recommended Output Structure
+
+1. **Verdict & Comparability**: `source_format`, cohort size, coverage, exclusions, and key deltas from `get_metrics`.
+2. **Failure Pareto**: top failure categories with counts/shares over pre-truncation `total_failures` (plus `ungradable` / `excluded` counts).
+3. **4-Layer RCA Findings**: each finding cites verified `trace_id`/`step_index`, layer (`L1`–`L4`), evidence, and verification label (`replay_supported` vs `unverified_hypothesis`).
+4. **Actionable Next Steps**: concrete prompt/tool/scorer fixes, regression task candidates, and exact `agenteval` CLI commands (run via `agenteval-run`).

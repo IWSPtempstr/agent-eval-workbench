@@ -66,8 +66,26 @@ agenteval view runs/ --port 8765 --no-browser
 
 ### CLI Subcommands & Exit Codes
 
-`run` · `diff` · `replay` · `calibrate` · `bundle` · `view` · `gate`  
+`run` · `diff` · `replay` · `calibrate` · `bundle` · `view` · `gate` · `proxy` · `mcp` · `skills`
 Exit codes: `0` pass/ok · `1` regression / threshold fail / `cassette_mismatch` / low coverage · `2` CLI/config/schema error · `3` unreachable gateway with no cache.
+
+### Zero-Code-Change Proxy, MCP Diagnostic Server & Built-in Skills (v1.1)
+
+```bash
+# 1. Record any OpenAI-compatible agent with zero code changes (placeholder key mode)
+agenteval proxy --upstream https://api.openai.com/v1 --inject-key-env OPENAI_API_KEY \
+  --max-budget-usd 1.00 --out runs/proxy.eval.json --html runs/proxy_report.html
+
+# 2. Start read-only stdio MCP server (7 read-only tools + gated replay facade + 2 skill prompts)
+agenteval mcp --root-dir runs/
+
+# 3. Inspect or install built-in skills (`agenteval-run`, `agenteval-analyst`)
+agenteval skills path
+agenteval skills install --target dir --dest ~/.claude/skills
+```
+
+- `agenteval-run`: chooses between `proxy`, active adapters, offline cassettes, and passive ingestion, with exact CLI flags and exit codes.
+- `agenteval-analyst`: drives comparability checks, Pareto coding, 4-layer RCA (including scorer false negatives), `verify_citations`, and honest `replay_supported` vs `unverified_hypothesis` reporting.
 
 ### `pytest` Native Plugin
 

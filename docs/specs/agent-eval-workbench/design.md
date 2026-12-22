@@ -986,7 +986,7 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 
 ## 11. 设计状态
 
-- **状态**：`v1.1_spec_approved_ready_for_impl`（v1.0 Tag `v1.0-business-eval`；`T-021` `agenteval proxy` 已于 `dfcffec` 交付；以下 §12 v1.1 增量设计已闭环 `R-01`～`R-13` 并获 Codex CLI 第三轮复审 **`APPROVE`**，批准按依赖实施 `T-022`～`T-025`）
+- **状态**：`v1.1_completed_codex_approved`（v1.0 Tag `v1.0-business-eval`；`T-021` `agenteval proxy` 已于 `dfcffec` 交付；`T-022`～`T-025` MCP + 双 Skill 已闭环规范 `R-01`～`R-13` 与代码审查 `F-01`～`F-10` 并获 Codex CLI 第三轮复审 **`APPROVE`**，`511 passed in 15.33s`）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
 - **日期**：2026-12-22
 
