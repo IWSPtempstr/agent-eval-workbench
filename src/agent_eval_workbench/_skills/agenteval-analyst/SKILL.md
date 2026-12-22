@@ -19,6 +19,7 @@ Follow this order on every analysis:
    - Start with aggregated failure counts and shares (`total_failures` is pre-truncation).
    - Keep `excluded_counts` (`infra_error`, `simulator_fault`) and `ungradable_count` (e.g. `proxy` traces with both labels `None`) **strictly separate** from Agent failures.
    - Focus first on the top 1–3 failure categories driving the largest share.
+   - If `list_failures` returns `total_failures == 0` and you still need to inspect a trace, read `trace_id` values from `get_metrics.sample_traces` (never guess `trace_id`s).
 3. **Inspect Evidence Slices** (`get_trace_slice`, `get_violations`, `get_state_diff`, `get_calibration`)
    - Pull only the narrow step window `[start_step, end_step]` around suspected divergence.
    - In `get_violations`, check `source` (`precomputed` vs `stage1_live`), `check_scope` (note missing schemas/policies), and `recovered_at_step` so recovered hiccups are not blamed as root causes.

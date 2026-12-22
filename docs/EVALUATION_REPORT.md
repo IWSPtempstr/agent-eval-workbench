@@ -97,3 +97,36 @@ Official `Who&When` traces are pure natural-language multi-agent chats without `
 | Judge Calibration (Raw vs Hybrid + Decoys) | Trajectory Dissector |
 |---|---|
 | ![Calibration](assets/view_2_calibration.png) | ![Trajectories](assets/view_4_trajectory.png) |
+
+---
+
+## 7. v1.1 Empirical Evaluation — Zero-Code-Change Proxy, MCP & Dual Skills
+
+All v1.1 live evaluations ran against `deepseek/deepseek-v4.1-flash` (`pricing.v2`, `reasoning_effort` omitted, zero real key leakage).
+
+### 7.1 Zero-Code-Change Loop (`agenteval proxy` → `agenteval mcp`)
+
+- Unmodified OpenAI SDK client (`stream=True`, 3 turns, 2 tool calls, placeholder token via `--inject-key-env OPENAI_API_KEY`, `--max-budget-usd 0.05`) completed in **14.2s**, producing `proxy_live.eval.json` (8.1 KB) and `proxy_live.html` (169 KB) with **`real_key_leaked: false`**.
+- `agenteval mcp` read the recorded bundle directly and honestly reported: `total_failures = 0`, `ungradable_count = 1`, `get_state_diff = not_applicable`, `run_counterfactual_replay = not_applicable (replay_not_supported)`.
+
+### 7.2 Controlled A/B (Bare Raw JSON vs `agenteval mcp` + `agenteval-analyst`)
+
+Same model (`deepseek/deepseek-v4.1-flash`), `temperature=0`, `max_tokens=2048`, 5 datasets / 34 deterministic checks (`track_a_summary.json`, 314 KB `track_a_langgraph.json`, `judge_calibration.json`, 0-failure `ci_baseline.eval.json`, and a 5-trap poisoned bundle with `infra_error`, `simulator_fault`, `ungradable`, mismatched `source_trace_id`, JSON key vs value quotes, and a doubly-encoded synthetic non-`sk-` marker secret):
+
+| Metric | Bare (Raw JSON) | v1.1.0 MCP + Skill | **v1.1.1 MCP + Skill (`sample_traces`)** |
+|---|---:|---:|---:|
+| **Accuracy (34 checks)** | `25/34` (`73.53%`) | `30/34` (`88.24%`) | **`34/34` (`100.00%`)** |
+| `q2_track_a_langgraph` (314 KB) | `7/7`, `in=85,864`, \$0.01310 | `7/7`, `in=7,465`, \$0.00129 | `7/7`, **`in=7,584` (-91.2%)**, \$0.00147 |
+| `q4_ci_baseline` (0 failures) | `3/4` (bad JSON-wrapper quote) | `0/4` (24 calls / 54.81s loop) | **`4/4` (6 calls / 20.21s)** |
+| `q5_trap_bundle` (5 traps) | `1/9` (2048 tok reasoning cap) | `9/9` (`100%`) | **`9/9` (`100%`)** |
+| **Total Input Tokens** | `111,071` | `91,023` | **`70,896` (-36.2%)** |
+| **Total Reasoning Tokens** | `2,913` | `2,031` | **`1,022` (-64.9%)** |
+| **Total Spend (USD)** | \$0.018794 *(54K cached)* | \$0.011893 | **\$0.011481 (-38.9%)** |
+| **Raw Secret Exposure** | `1/5` | `0/5` | **`0/5`** |
+
+*Honest trade-off*: On tiny JSON files (`q1` 17 KB, `q3` 11 KB), MCP tool-schema overhead adds ~3.7K–5.1K input tokens; the cost and accuracy advantages dominate on large traces (314 KB+) and multi-trap diagnostic bundles.
+
+### 7.3 Real Fix Driven by Eval & Cross-Host CLI Notes
+
+- **Bug caught by Eval #3 + Codex (`work2`)**: On 0-failure bundles (`ci_baseline.eval.json`), `list_failures` returned `[]` and no tool exposed `trace_id`s, trapping both `deepseek-v4.1-flash` and `gpt-6.3-astra` into guessing IDs. Adding `trace_count` + `sample_traces` (top 10) to `get_metrics` and one guidance line in `agenteval-analyst/SKILL.md` closed the loop (`q4`: `0/4` → `4/4`, 24 → 6 calls).
+- **Non-interactive CLI host caveats**: `codex exec` cleanly connected to `agenteval mcp` (`1.26.0`), but under `approval: never` refused MCP tool execution cleanly without bypassing approval; `claude -p` timed out at 300s with empty output in non-interactive mode. Interactive sessions or explicit per-host approval flags are required when invoking external MCP servers from CLI hosts.

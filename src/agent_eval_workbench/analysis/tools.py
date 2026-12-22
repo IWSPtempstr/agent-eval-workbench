@@ -204,6 +204,20 @@ def _load_bundle_strict(
     return extract_bundle_data(resolved, doc), ["summary_only_bundle"], None
 
 
+def _sample_traces(data: BundleData, *, limit: int = 10) -> tuple[int, list[dict[str, Any]]]:
+    ordered = sorted(data.records, key=lambda r: (r.task_id, r.trace_id))
+    samples = [
+        {
+            "trace_id": r.trace_id,
+            "task_id": r.task_id,
+            "domain": r.domain,
+            "status": r.status,
+        }
+        for r in ordered[:limit]
+    ]
+    return len(ordered), samples
+
+
 def _compare_bundle_data(
     cand: BundleData,
     base: BundleData,
@@ -324,11 +338,14 @@ def get_metrics(
     if cand_err or cand is None:
         return redact_deep(cand_err, active)
     full = _summary(cand, k)
+    trace_count, sample_traces = _sample_traces(cand)
     result = {
         "status": "ok",
         "source_format": "eval_bundle",
         **full,
         "full_bundle_summary": full,
+        "trace_count": trace_count,
+        "sample_traces": sample_traces,
         "warnings": list(cand_warnings),
     }
     if baseline_path is None or base_doc is None or base_resolved is None:
@@ -349,17 +366,17 @@ def get_metrics(
     if base_err or base is None:
         return redact_deep(base_err, active)
     summary_only = not _has_raw(doc) or not _has_raw(base_doc)
-    return redact_deep(
-        _compare_bundle_data(
-            cand,
-            base,
-            k=k,
-            summary_only=summary_only,
-            warnings=[*cand_warnings, *base_warnings],
-            extra_top=None,
-        ),
-        active,
+    compared = _compare_bundle_data(
+        cand,
+        base,
+        k=k,
+        summary_only=summary_only,
+        warnings=[*cand_warnings, *base_warnings],
+        extra_top=None,
     )
+    compared["trace_count"] = trace_count
+    compared["sample_traces"] = sample_traces
+    return redact_deep(compared, active)
 
 
 def get_calibration(

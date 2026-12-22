@@ -133,6 +133,9 @@ def test_ci_baseline_positive_controls_and_readonly_invariance() -> None:
     assert metrics["source_format"] == "eval_bundle"
     assert metrics["pass_at_1"] == 1.0
     assert metrics["pass_pow_k"] == 1.0
+    assert metrics["trace_count"] >= 1
+    assert len(metrics["sample_traces"]) == min(10, metrics["trace_count"])
+    assert "trace_id" in metrics["sample_traces"][0]
 
     failures = list_failures(str(CI_BASELINE))
     assert failures["status"] == "ok"
@@ -670,6 +673,8 @@ def test_codex_f01_f09_regressions(tmp_path: Path) -> None:
     assert o_fail["warnings"]
     o_met = get_metrics(str(orphan), k=1)
     assert o_met["pass_at_1"] is None
+    assert o_met["trace_count"] == 0
+    assert o_met["sample_traces"] == []
 
     # Round 2 F-05: deeply nested plain dict a.b.c.d holding JSON string rejects key, accepts value.
     deep_step = [
