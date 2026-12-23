@@ -265,12 +265,12 @@
 
 ## 进度摘要
 
-- 已完成：28（v1.0 `T-001` ~ `T-020` 共 23 项 + `T-021` `agenteval proxy` + Phase 5 / v1.1 `T-022` ~ `T-025`，全部获 Codex CLI **`APPROVE`**）
+- 已完成：28（v1.0 `T-001` ~ `T-020` 共 23 项 + `T-021` `agenteval proxy` + Phase 5 / v1.1 `T-022` ~ `T-025`，全部获 Codex CLI **`APPROVE`** 并推送 `origin/main`）
 - 进行中：0
 - 阻塞：0
-- 待执行：0（总任务数 28）
-- 下一步：可按需推送 GitHub 并发布 Tag / GitHub Pages。
-- 最后更新：2026-12-22
+- 待执行：5（Phase 6 / v1.2 `T-026` ~ `T-030`，总任务数 33）
+- 下一步：提交 v1.2 规范给 Codex CLI 独立审验，获 `APPROVE` 后按序实施 `T-026` → `T-030`。
+- 最后更新：2026-12-23
 
 ---
 
@@ -311,3 +311,87 @@
 - 前置依赖：`T-024`
 - 涉及文件：`AGENTS.md`, `README.md`, `tests/test_analysis_tools.py`, `tests/test_mcp_server.py`, `tests/test_skills_cli.py`
 - **实际证据**：`ruff check .`、`ruff format --check .`（161 files）、`git diff --check 1741ce4` 全过，全量 `pytest -q` **511 passed in 15.33s**，wheel 打包核验通过，Codex（`work2:1.1`）三轮代码审查 **`APPROVE`**（`F-01`～`F-09` 全部闭环；P2 `F-10` 注明 `io_safety.py` 267L / `formats.py` 403L 略超 250/400 子预算但远低于 800L 通用护栏）。
+
+---
+
+## Phase 6（v1.2）— 被动轨迹行为挖掘与双轴校准决策点续写
+
+### T-026 — 决策点不可变 Schema 与封闭安全锚点沙盒（`schemas/decision_point.py`, `sandbox/anchor_sandbox.py`）
+
+- 状态：`pending`
+- 前置依赖：`T-025` + Codex 批准 v1.2 规范（闭环 `R-01`～`R-13`）
+- 涉及文件：`src/agent_eval_workbench/schemas/{decision_point,__init__}.py`, `src/agent_eval_workbench/sandbox/{anchor_sandbox,anchor_runner_worker,__init__}.py`, `tests/test_anchor_sandbox.py`
+- 实现动作：
+  1. 保持 `TrajectoryIR v1.2.0` 冻结不变；实现 `schemas/decision_point.py` 的 1 个类型别名（`BehaviorFrame`）+ **8 个** `StrictImmutableModel`（含无 `reasoning_summary` 的 `DecisionPointPrefixMessage` 与完整透传状态的 `DecisionPointCalibrationSummary`）；
+  2. 实现封闭 AST 白名单 `AnchorAstValidator`（彻底移除 `Import`/`ImportFrom`，拒绝未列 AST 节点、`_` 开头名称/属性、间接调用、`while`/装饰器/默认值/注解）；
+  3. 实现固定引导器 `anchor_runner_worker.py` 与 `AnchorSubprocessRunner`（最小 `__builtins__` 预绑定 `re`/`json`/`math`、空 `cwd`、`scrub_subprocess_env`、`RLIMIT_CPU/AS/FSIZE/NOFILE/NPROC`、禁网、`start_new_session=True` + `killpg`、硬原始捕获上限 1MiB/64KiB 内全量先脱敏再截断、超上限直接 `killpg` 且零原文回显、断链异常、返回条数/字节/`evidence_steps`/`marker` 完整校验）；
+  4. 编写完整安全反例单测（含 `import re` / `import os` / `import importlib` 拒绝与预绑定 `re.search` 放行、`__builtins__["__import__"]("os")`、`__class__.__subclasses__`、`open()`、`socket`、`while True`、超过 256 字节及跨分块秘密、超原始上限零原文回显、partial output 后损坏 JSON、`evidence_steps` 越界、孤儿进程回收与 8 个模型往返测试）。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_anchor_sandbox.py tests/test_schema_contract.py tests/test_security.py -q`
+- 预期证据：全部安全逃逸与 DoS 反例被拦截、零密钥泄露、冻结 `TrajectoryIR` 契约全绿，新增 `.py` 文件均 ≤ 800 行。
+
+### T-027 — 预定义行为目录、`MiningBudgetLedger` 与确定性 `Anchor Synthesis Loop` 挖掘器
+
+- 状态：`pending`
+- 前置依赖：`T-026`
+- 涉及文件：`src/agent_eval_workbench/datasets/{behavior_catalog,decision_point,__init__}.py`, `tests/test_decision_point_miner.py`
+- 实现动作：
+  1. 内置 6 个预定义高频行为族（覆盖 `action`/`failure`/`claim`）；
+  2. 实现 fail-closed `MiningBudgetLedger`（dispatch 前原子预留、结算复检总额、未知花费保守阻断后续请求、cassette 命中零计费）；
+  3. 实现 2 个受控内部原语（`probe_corpus_schema`、`AnchorTrialFeedback`）与 `BehaviorMiner`（防 `--input`/`--out` 同 inode 或符号链接覆写、前后核验 `(st_dev, st_ino, mtime_ns, size, sha256)`、Catalog Match → Synthesis Loop 含 Reviewer 阈值 `approved and score >= 4` → Anchor-and-Confirm → 按帧切分 + 派生 `input_source` 保守保留 + 剔除 `reasoning_summary`）；
+  4. 编写离线 Cassette 单测：目录命中、自定义查询多轮试跑修订、Reviewer 拒审/确认率不足/越界 `Reject`、实际花费超预留与未知花费阻断、并发与取消结算、同 inode 覆写拦截及 `--seed` 100% 逐字节复现。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_decision_point_miner.py -q`
+- 预期证据：离线 0-API 复现全部路径，源输入零修改，预算账本严格 fail-closed。
+
+### T-028 — 双轴续写评测、极性安全校准、`formats.py`、`agenteval mine`/`eval-dp` 与 `gate` 接线
+
+- 状态：`pending`
+- 前置依赖：`T-027`
+- 涉及文件：`src/agent_eval_workbench/evaluation/{decision_point_judge,__init__}.py`, `src/agent_eval_workbench/analysis/formats.py`, `src/agent_eval_workbench/{cli_mine,cli_gate,cli}.py`, `tests/test_decision_point_eval.py`
+- 实现动作：
+  1. 实现 `DecisionPointContinuationRunner`（单轮续写、不执行工具、`--seed` + 离线 Cassette）；
+  2. 实现 `DualAxisDecisionPointJudge`（严格按 §13.5 完整真值表输出 `pass`/`fail`/`inconclusive_single_turn`/`ungradable` 与固定分母，多 Judge 按 `--seed` 匿名打乱）；
+  3. 实现极性安全 `DecisionPointCalibrationSummary` 接线（`positive_class_polarity="violation_present_true"` 复用 `RoganGladenCalibrator` 与 `compute_cohens_kappa`，覆盖全违例/零违例/缺类/不可评/无标定集 `uncalibrated`）；
+  4. 先行在 `analysis/formats.py` 扩展识别 `decision_point_benchmark` 与 `decision_point_eval`，并在 `cli_gate.py` 接入 `decision_point_eval` 门禁分支；
+  5. 实现 `agenteval mine` 与 `agenteval eval-dp`（退出码 `0/1/2/3`）并跑通真实 `mine → eval-dp → gate` 离线闭环测试。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_decision_point_eval.py -q`
+- 预期证据：完整真值表、极性校准边界、CLI 全部退出码与 `mine → eval-dp → gate` 闭环全绿。
+
+### T-029 — 只读 MCP 扩展（`get_decision_point_report`）、双内置 Skill 增量更新与打包契约验证
+
+- 状态：`pending`
+- 前置依赖：`T-028`
+- 涉及文件：`src/agent_eval_workbench/analysis/{tools,__init__}.py`, `src/agent_eval_workbench/mcp_server.py`, `skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `src/agent_eval_workbench/_skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `tests/test_{analysis_tools,mcp_server,skill_contract}.py`
+- 实现动作：
+  1. 在 `analysis/tools.py` 与 `mcp_server.py` 新增第 9 个只读工具 `get_decision_point_report(path: str)`（复用 `io_safety` + `redact_deep`，验证 MCP schema 绝不暴露任何动态脚本执行或挖掘写入参数）；
+  2. 增量更新 `agenteval-run`（补充 `agenteval mine`、`agenteval eval-dp` 与 `gate` 决策点分支）与 `agenteval-analyst`（补充双轴解读、`inconclusive_single_turn`、未校准与锚点召回盲区口径），不新建第 3 个 Skill，各 ≤ 200 行并逐字节镜像至 `_skills/`；
+  3. 补充真实 `stdio` MCP round-trip 与 Skill 契约测试。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_analysis_tools.py tests/test_mcp_server.py tests/test_skill_contract.py tests/test_skills_cli.py -q`
+- 预期证据：MCP 9 工具全部通过 stdio round-trip（含真实 `decision_point_eval` 文件），双 Skill ≤ 200 行且镜像逐字节一致。
+
+### T-030 — 锁定清单公开真实轨迹端到端实测、文档归档与 Codex 终审
+
+- 状态：`pending`
+- 前置依赖：`T-029`
+- 涉及文件：`examples/benchmarks/v12_public_corpus_manifest.json`, `examples/benchmarks/v12_public_corpus_manifest.sha256`, `examples/benchmarks/v12_dp_benchmark.json`, `examples/benchmarks/v12_dp_eval_deepseek.json`, `examples/benchmarks/v12_dp_eval_gpt6luna.json`, `examples/benchmarks/v12_dp_eval_summary.json`, `scripts/verify_v12_public_eval.py`, `tests/test_v12_public_eval_verifier.py`, `docs/EVALUATION_REPORT.md`, `README.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
+- 锁定公开实测协议（闭环 `R-13`/`R2-06`/`R2-07`/`R3-02`/`R3-03`/`R5-01`）：
+  - **受审计输入清单与固定哈希锚点**：已落盘受审计清单 `examples/benchmarks/v12_public_corpus_manifest.json`（锁定仓库内可复现公开 `EvalBundle`：`examples/ci_baseline.eval.json`，SHA-256 `899187c0dfb3cabe0d2b28da80e65da3480a380f31442ccd8c5c2873ffeca01b`），清单自身 64 位 SHA-256 **`01b3d59ac18ddcfa389f1e62f7be3877fb0988e5d2e718dec31d456da9433e69`** 已固化写入 `examples/benchmarks/v12_public_corpus_manifest.sha256` 并同步记录于 `acceptance.md` §6 审计表；**不依赖任何未定义 shell 环境变量**；
+  - **独立源重算与防伪造校验（`scripts/verify_v12_public_eval.py` + `tests/test_v12_public_eval_verifier.py`）**：
+    1. 从 `--expected-manifest-sha256-file examples/benchmarks/v12_public_corpus_manifest.sha256` 读取固定 64 位 SHA-256（缺失/空值/非 64 位十六进制直接以退出码 `2` 拒绝），校验 `v12_public_corpus_manifest.json` 实际 SHA-256 与之匹配且该哈希同步出现在 `acceptance.md` §6，并逐一校验每个源输入文件 SHA-256；
+    2. 逐个解析锁定源文件的原始轨迹，按规则（`len(steps) >= 2` 且含合法 `trace_id`）独立重算 `eligible_trace_ids`、`excluded_trace_count` 与 `coverage_rate`，逐项对拍 `v12_dp_eval_summary.json` 的 `scanned_trace_ids`、`excluded_trace_count`、`coverage_rate == 1.0` 以及 `v12_dp_benchmark.json` 每条实例的 `source_trace_id ∈ eligible_trace_ids`；
+    3. 核验精确模型集合 `{"deepseek/deepseek-v4.1-flash", "gpt-6-luna"}`、`overshoot_usd == 0.0`、`total_spend_usd <= 1.00`、`docs/EVALUATION_REPORT.md` 归档引用；
+    4. 配套 `tests/test_v12_public_eval_verifier.py` 验证 6 类失败反例：缺失 `.sha256` 文件、空/畸形哈希值、篡改 manifest、coverage 不足、错误 `excluded_trace_count`、伪造 summary；
+  - **模型与硬预算分配（总上限 = `$1.00`，任何 `overshoot_usd > 0` 判失败）**：
+    - `agenteval mine`（目录命中 `$0.15` + 自定义 Synthesis Loop `$0.20` + 越界 Reject `$0.05`）：合计上限 **`$0.40`**；
+    - `agenteval eval-dp`（`deepseek/deepseek-v4.1-flash`）：`--max-budget-usd 0.25` → `v12_dp_eval_deepseek.json`；
+    - `agenteval eval-dp`（`gpt-6-luna`）：`--max-budget-usd 0.35` → `v12_dp_eval_gpt6luna.json`；
+    - 全部 `--seed 42`，实测总计 `total_spend_usd <= 1.00` 且 `overshoot_usd == 0.0`。
+- 验收命令（干净 shell 零未定义环境变量，现场重算 + 实跑 `gate`/`mcp`/密钥扫描）：
+  ```bash
+  /root/anaconda3/envs/agent-learning/bin/python -m ruff check . && \
+  /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && \
+  /root/anaconda3/envs/agent-learning/bin/python -m pytest -q && \
+  /root/anaconda3/envs/agent-learning/bin/python scripts/verify_v12_public_eval.py --manifest examples/benchmarks/v12_public_corpus_manifest.json --expected-manifest-sha256-file examples/benchmarks/v12_public_corpus_manifest.sha256 --acceptance-doc docs/specs/agent-eval-workbench/acceptance.md && \
+  agenteval gate examples/benchmarks/v12_dp_eval_deepseek.json --max-violation-rate 1.0 --max-ungradable-rate 1.0 && \
+  /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_v12_public_eval_verifier.py tests/test_security.py tests/test_mcp_server.py -q
+  ```
+- 预期证据：受审计 manifest SHA-256 与源文件 SHA-256 全部匹配、源轨迹独立重算覆盖率与排除计数逐项对拍通过、反例测试通过、实际运行 `agenteval gate`（通过与退化拦截）与真实 `agenteval mcp` `stdio` 调用 `tools/list` + `get_decision_point_report` 读取 `v12_dp_eval_deepseek.json` 通过、密钥扫描 0 泄露、全量 `ruff`/`format`/`pytest` 全绿，并经 Codex CLI 独立代码终审 **`APPROVE`**（外部审查结果记录在 `acceptance.md`，不替代上述确定性命令证据）。

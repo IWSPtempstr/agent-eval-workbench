@@ -76,6 +76,8 @@
 | 2026-12-22 | v1.1 / `T-021`（`dfcffec`） | `ruff` + `pytest` + 真实网关 smoke | **完成**：`agenteval proxy`（683L）交付（passthrough / `--inject-key-env` / SSE / 已知累计开销预算熔断 / JSON 原子替换与可选 HTML `write_text`），**488 passed in 11.75s**，真实网关 smoke 零密钥泄露 | `src/agent_eval_workbench/server/{proxy,proxy_sse}.py`, `tests/test_proxy.py` |
 | 2026-12-22 | v1.1 规范三轮审核（Codex CLI） | 只读源码/离线反例核验 | **APPROVE**：`R-01`～`R-13` 全部闭环（首审 BLOCK → 二审剩 1 P0 + 5 P1 → 三审 **`APPROVE`**），批准启动 `T-022`/`T-023` → `T-024` → `T-025` | `scratch/codex_v11_spec_review.md`, `scratch/codex_v11_spec_rereview.md`, `scratch/codex_v11_spec_r3.md` |
 | 2026-12-22 | v1.1 实现三轮终审（Codex CLI） | `ruff` + `format` + `pytest` + 仓库外 wheel 安装 + 真实 `stdio` round-trip | **`APPROVE`**：`F-01`～`F-09` 全部闭环（首审 2 P0 + 7 P1 + 1 P2 → 二审剩 3 P1 → 三审 **`APPROVE`**）；`511 passed in 15.33s`、`ruff`/格式（161 files）/`git diff --check` 全过；P2 `F-10` 注明 `io_safety.py` 267L / `formats.py` 403L 符合 800L 通用护栏 | `scratch/codex_v11_code_review.md`, `scratch/codex_v11_code_r2.md`, `scratch/codex_v11_code_r3.md` |
+| 2026-12-23 | v1.2 / 公开语料清单锚点冻结 | `sha256sum examples/benchmarks/v12_public_corpus_manifest.json` | 冻结公开语料清单 `examples/benchmarks/v12_public_corpus_manifest.json`（含 `examples/ci_baseline.eval.json`，SHA-256 `899187c0dfb3cabe0d2b28da80e65da3480a380f31442ccd8c5c2873ffeca01b`），固定清单 SHA-256 = `01b3d59ac18ddcfa389f1e62f7be3877fb0988e5d2e718dec31d456da9433e69` | `examples/benchmarks/v12_public_corpus_manifest.json`, `examples/benchmarks/v12_public_corpus_manifest.sha256` |
+| 2026-12-23 | v1.2 规范独立审验（Codex CLI） | 只读对抗式规范审验（7 轮） | **`APPROVE`**：`R-01`～`R-13`、`R2-01`～`R2-08`、`R3-01`～`R3-03`、`R5-01` 全部闭环，零 P0/P1 阻断项，正式解锁 Phase 6（`T-026`～`T-030`） | `scratch/codex_v12_spec_r1.md`～`r7.md` |
 
 ---
 
@@ -87,3 +89,14 @@
 - [x] `T-023`：`skills/` 与 `_skills/` 恰含 2 份 `SKILL.md`、逐字节一致、各 ≤ 200 行、**既有 CLI 示例**解析验证与离线 cassette 实测退出码 `0` 通过且零密钥（`tests/test_skill_contract.py`）
 - [x] `T-024`：真实 `agenteval mcp` 子进程 `stdio` round-trip 验证 8 工具 schema 无提权参数、2 prompts 原文一致、原始 `stdout` 纯 JSON-RPC 零杂音、`stderr` 脱敏、`--allow-live` 缺配置退出码 `2`（非未知命令）；`agenteval skills path|install` 默认两份、并发无覆盖/符号链接/退出码通过（`tests/test_mcp_server.py`, `tests/test_skills_cli.py`）
 - [x] `T-025`：wheel 仓库外安装验证 `_skills/*/SKILL.md`、`AGENTS.md`/`README.md` 同步、新增/修改 `.py` 文件 ≤ 800 行、全量 `ruff`/`format`/`pytest` 全绿（`511 passed`）并经 Codex CLI（`work2:1.1`）终审 **`APPROVE`**
+
+---
+
+## 8. v1.2（Phase 6：`T-026`～`T-030`）增量验收清单
+
+- [x] v1.2 规范增量（闭环 `R-01`～`R-13`、`R2-01`～`R2-08`、`R3-01`～`R3-03` 与 `R5-01` 后的 `proposal.md` §11、`design.md` §13、`tasks.md` Phase 6、`acceptance.md` §8）经 Codex CLI 独立复审 **`APPROVE`**
+- [ ] `T-026`：`TrajectoryIR v1.2.0` 保持 100% 冻结不变；1 个类型别名（`BehaviorFrame`）+ **8 个**决策点不可变模型、禁 `Import`/`ImportFrom` 的封闭白名单 `AnchorAstValidator` 与固定引导器 `AnchorSubprocessRunner`（预绑定 `re`/`json`/`math`、最小 `__builtins__`、禁网、进程组 `killpg`、1MiB/64KiB 硬原始上限内全量先脱敏再截断、超上限零原文回显、断链异常、返回 DoS 上限）全部通过 `tests/test_anchor_sandbox.py`
+- [ ] `T-027`：6 族预定义目录、硬预算 `MiningBudgetLedger`（最坏上界预留、缺定价/未知花费阻断、超额即 `BudgetOvershootError` 失败、并发/取消/cassette 零计费）、防同 inode/符号链接覆写及前后 `(st_dev, st_ino, mtime_ns, size, sha256)` 校验、`StepRecord.actor_type` 完整 5 枚举映射、`BehaviorMiner`（Catalog Match / Synthesis Loop + Reviewer 门控 / Reject / `--seed` 100% 离线复现）全部通过 `tests/test_decision_point_miner.py`
+- [ ] `T-028`：完整真值表双轴判分（含 `inconclusive_single_turn` 与 `avoided_violation_but_low_quality_count`）、极性安全 `DecisionPointCalibrationSummary`（完整透传 `calibration_status`/`ci_status`/`rejection_reason`/`valid_bootstrap_ratio`，覆盖全违例/零违例/缺类/缺目标总体/低 bootstrap ratio/`uncalibrated`）、`analysis/formats.py`、`agenteval mine`、`agenteval eval-dp` 与 `agenteval gate` 专用分支通过 `tests/test_decision_point_eval.py`
+- [ ] `T-029`：MCP 新增第 9 个只读工具 `get_decision_point_report`（零动态代码执行参数）通过真实 `stdio` round-trip；双内置 Skill 增量更新、各 ≤ 200 行且 `skills/` 与 `_skills/` 逐字节一致
+- [ ] `T-030`：落盘受审计 `v12_public_corpus_manifest.json` 及固定哈希文件 `v12_public_corpus_manifest.sha256`（同步记录于 §6 审计表，零未定义环境变量依赖），产出 `v12_dp_benchmark.json` / `v12_dp_eval_{deepseek,gpt6luna}.json` / `v12_dp_eval_summary.json`，由 `scripts/verify_v12_public_eval.py` 现场核验 `.sha256` 文件、manifest 及源 SHA-256、从源轨迹独立重算 `eligible_trace_ids` / `coverage_rate == 1.0` / `excluded_trace_count` 并对拍 benchmark 与 summary、验证 `overshoot_usd == 0.0` 且 `total_spend_usd <= 1.00`，通过 `tests/test_v12_public_eval_verifier.py` 6 类失败反例、实际运行 `agenteval gate` 与 `agenteval mcp` `stdio` 查询、密钥零泄露扫描及全仓 `ruff`/`format`/`pytest`（新增/修改 `.py` 文件 ≤ 800 行），并经 Codex CLI 终审 **`APPROVE`**

@@ -1,0 +1,12 @@
+{
+  "dataset": "tau2-bench-retail-ci-baseline",
+  "eligibility_rule": "len(steps) >= 2 and valid non-empty trace_id",
+  "files": [
+    {
+      "format": "eval_bundle",
+      "path": "examples/ci_baseline.eval.json",
+      "sha256": "899187c0dfb3cabe0d2b28da80e65da3480a380f31442ccd8c5c2873ffeca01b"
+    }
+  ],
+  "manifest_version": "1.0.0"
+}

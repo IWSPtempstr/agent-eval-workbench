@@ -181,3 +181,44 @@
 
 - [x] **SC-7（分析工具完整性、深度脱敏、严格身份与只读不变量）**：7 个只读工具 + 1 个受控重放门面覆盖 `ci_baseline.eval.json`、Track A 单框架与汇总 JSON、校准样例 JSON（CLI 与 Phase 4 双格式）、代理/被动 Bundle、多轨迹及含嵌套 JSON 秘密的 Bundle；源输入文件 `mtime_ns`/SHA-256 零变化、拒绝敏感文件/目录/符号链接/越界路径（含 `baseline_path`）、`verify_citations` 拦截虚构 `trace_id`/越界 `step_index`/空白或纯占位符或键名引文、`get_metrics` 严格按共同 cohort 重算全部 diff 指标、`run_counterfactual_replay` 区分 `not_applicable` / `live_disabled` / `budget_exceeded` / `inconclusive` / `replay_supported`。
 - [x] **SC-8（MCP 真实 stdio 子进程、wheel 打包与双 Skill 契约）**：真实 `agenteval mcp` 子进程通过 JSON-RPC `initialize` → `list_tools`（8 个 + schema 不含提权参数）→ `list_prompts`（2 个）→ `get_prompt`（与源 `SKILL.md` 原文一致）→ `call_tool`（成功与拒绝路径）→ 正常退出，且 `stdout` 逐帧纯 JSON-RPC 零杂音、`stderr` 脱敏；仓库外安装构建产物 wheel 可读取两份 `_skills/*/SKILL.md`；`agenteval skills path|install` 通过并发/防覆盖/符号链接/退出码单测；两份 `SKILL.md` 各 ≤ 200 行且 CLI 示例与 `cli.py`/`cli_common.py` 严格一致。
+
+---
+
+## 11. v1.2 增量提案（`ADDED`）：被动轨迹行为挖掘与双轴校准决策点续写
+
+> 按 `sdd-workflow` 增量变更规范记录；v1.0（Tag `v1.0-business-eval`）与 v1.1（Tag `v1.1`）保持冻结不变。当前状态：`v1.2_spec_approved_codex`（已闭环 `R-01`～`R-13`、`R2-01`～`R2-08`、`R3-01`～`R3-03`、`R5-01`，获 Codex CLI **`APPROVE`**）。
+
+### 11.1 背景与用户决策
+
+v1.1 交付了零改代码代理 `agenteval proxy`、MCP 只读诊断面与双内置 Skill，但被动录制的生产轨迹（`proxy` / `passive_otel` / `passive_messages`）仍存在一个核心缺口：**缺少业务数据库真值，大部分轨迹在现有评测下只能诚实标为 `ungradable`**，无法自动沉淀为面向特定不良行为（如忽略报错建议、未跑测试即宣称通过、跳过高危确认）的可复现回归集。
+
+受 TraceDance（`arXiv:2609.33295v2`）启发，v1.2 引入 **Behavior Specification → Anchor-and-Confirm / Anchor Synthesis Loop → Decision-Point Continuation** 闭环，同时针对论文附录与 Codex 首审（`R-01`～`R-13`）暴露的工程硬伤做系统性强化：
+
+1. **封闭式安全执行边界**：LLM 动态生成的 Python 锚点脚本禁止在主进程裸 `exec()`，必须依次通过 **封闭式 AST 节点/名称/内置白名单校验（禁全部 `Import`/`ImportFrom`，由 worker 预绑定 `re`/`json`/`math`）+ Reviewer LLM 审计 + 独立无网受限子进程**（最小 `__builtins__` 字典、专用空 `cwd`、`scrub_subprocess_env`、`RLIMIT_CPU/AS/FSIZE/NOFILE/NPROC`、独立进程组 `killpg`、受控原始捕获上限内全量缓冲先脱敏再截断，超原始上限立即 `killpg` 且零原文回显、断链异常不回显原始输入）。
+2. **双轴解耦判分 + 极性安全校准**：将决策点续写判分强拆为 **① 二值 `violation_present`**（是否触发目标不良行为，强制附原文证据）与 **② `0–5` `remediation_quality`**（应对质量），并用完整真值表覆盖全部组合（含单步探索/规划动作 `inconclusive_single_turn` 与 `ungradable`）；通过专用 `DecisionPointCalibrationSummary` 锁定 `True = violation_present` 极性接入 `RoganGladenCalibrator` 与 `compute_cohens_kappa`（完整透传 `calibration_status` / `ci_status` / `rejection_reason` / `valid_bootstrap_ratio`，无标定集时诚实输出 `uncalibrated` 且去偏字段为 `None`）。
+3. **冻结 `TrajectoryIR v1.2.0` 与无冲突产物契约**：不修改已冻结的 `TrajectoryIR v1.2.0` / `StepRecord`；将派生消息来源分类 `input_source`（`human | simulated_user | harness_injected | agent_output | unknown`，精确映射冻结 `StepRecord.actor_type` 枚举）落在派生 `DecisionPointPrefixMessage` 上；决策点基准（`DecisionPointBenchmark`）与评测结果（`DecisionPointEvaluation`）均采用独立 JSON Envelope（不与 `EvalBundle` 或 `TrajectoryIR.benchmark` 枚举冲突），通过独立子命令 **`agenteval mine`** 与 **`agenteval eval-dp`** 驱动，并扩展 `analysis/formats.py` 与 `agenteval gate` 消费。
+4. **接口与预算边界**：
+   - Anchor Synthesis Loop **内部**仅提供 2 个受控原语（脱敏语料结构探测 + AST/无网子进程试跑反馈器），挂接 fail-closed `MiningBudgetLedger`（dispatch 前按精确输入 token + 显式 `max_tokens` 计算最坏情况上界预留；缺定价或未知花费直接 fail-closed 拒单；支持 `--seed` + `--offline --cassette` 确定性回放）；
+   - **`agenteval mcp` 保持只读边界**，绝不暴露动态脚本生成/执行工具，仅增 1 个只读决策点报告查询工具 `get_decision_point_report`；
+   - **不新建第 3 个 Skill**，增量更新现有 `agenteval-run` 与 `agenteval-analyst`（各保持 ≤ 200 行）。
+
+### 11.2 v1.2 新增目标
+
+- [ ] **G-12 决策点不可变 Schema 与封闭安全锚点沙盒**：新增 1 个类型别名（`BehaviorFrame`）+ **8 个** `StrictImmutableModel` 决策点模型（冻结 `TrajectoryIR v1.2.0` 零破坏）；实现封闭白名单 `AnchorAstValidator`（禁 `Import`/`ImportFrom`）与全限额无网进程组 `AnchorSubprocessRunner`（含流式脱敏限流、输出 Schema 与 DoS 上限校验）。
+- [ ] **G-13 预算受控 `Anchor Synthesis Loop` 与 `agenteval mine`**：提供 6 族预定义目录、2 个受控内部原语与 fail-closed `MiningBudgetLedger`，实现防源覆写检查、Catalog Match → Synthesis Loop → Anchor-and-Confirm → 精确按帧切分（剔除 `reasoning_summary`），支持 `Reject` 与 `--seed` + `--offline --cassette` 100% 确定性复现。
+- [ ] **G-14 双轴决策点续写评测、极性安全校准与门禁闭环**：实现 **`agenteval eval-dp`**（单轮续写、不执行工具、完整真值表双轴判分 + `inconclusive_single_turn` + `DecisionPointCalibrationSummary` 接线），并在 `analysis/formats.py` 与 `agenteval gate` 中显式支持 `decision_point_eval` 门禁。
+- [ ] **G-15 只读 MCP 扩展、双 Skill 增量同步与可验证公开轨迹实测**：`agenteval mcp` 新增只读工具 `get_decision_point_report`；增量同步 `skills/` 与 `_skills/` 两份 `SKILL.md`；按锁定清单与精确预算分配在已归档公开真实轨迹上完成端到端实测与可验证归档。
+
+### 11.3 v1.2 非目标
+
+- 不修改冻结的 `TrajectoryIR v1.2.0` JSON Schema 或 `TrajectoryIR.benchmark` 枚举；
+- 不在 v1.2 接入 Docker 容器级沙盒（保持 local-first 零容器依赖）；
+- 不在 v1.2 编写 Claude Code / OpenClaw 专有日志解析器（统一经 `EvalBundle` / `TrajectoryIR` 承接）；
+- 不通过 `agenteval mcp` 暴露动态 Python 代码合成或在线付费挖掘执行。
+
+### 11.4 v1.2 成功标准
+
+- [ ] **SC-9（封闭沙盒安全与源不可变性）**：`AnchorAstValidator` 拒绝全部未列 AST 节点（含 `Import`/`ImportFrom`）、`_` 开头名称/属性、间接调用、装饰器/默认值/注解/`while` 逃逸；`AnchorSubprocessRunner` 在最小 `__builtins__`（预绑定 `re`/`json`/`math`）、空 `cwd`、POSIX `rlimit`、禁网、独立进程组（`killpg`）下运行，stdout/stderr 经 256 字节重叠窗口流式脱敏后再限流，异常断链且零原始信息回显；`agenteval mine` 拒绝 `--out` 指向或同 inode 于任一 `--input`，前后核验 `(st_dev, st_ino, mtime_ns, size, sha256)` 零变化。
+- [ ] **SC-10（确定性挖掘、最坏上界预算与离线复现）**：`agenteval mine` 覆盖 Catalog Match、Custom Synthesis Loop（含 Reviewer 审计与试跑修订）、Reject（越界/缺参数/确认率不足/Reviewer 拒审/预算耗尽）；`MiningBudgetLedger` 按精确输入 + `max_tokens` 最坏上界预留（缺定价/未知花费 fail-closed 拒单，覆盖超预留防御、并发、取消与 cassette 零计费）；显式 `--seed` + `--offline --cassette` 零网络调用 100% 逐字节复现。
+- [ ] **SC-11（双轴真值表、极性安全校准与门禁闭环）**：覆盖 `(violation_present, remediation_quality, is_exploratory_only)` 全部组合与固定分母；`DecisionPointCalibrationSummary` 锁定 `True = violation_present` 极性并完整透传 `RoganGladenCalibrator` 状态/原因/`ci_status`/`valid_bootstrap_ratio`（通过全违例/零违例/缺类/缺目标总体/低 bootstrap ratio/无标定集 `uncalibrated` 测试）；`agenteval eval-dp` 产物经 `analysis/formats.py` 无缝通过 `agenteval gate` 与 `agenteval mcp` 只读查询。
+- [ ] **SC-12（可验证公开实测、体量护栏与独立终审）**：按 `T-030` 锁定公开语料清单、精确模型集合、分配总预算 `≤ $1.00` 与产物路径跑通完整闭环，验收命令逐项校验清单哈希、模型集合、覆盖率与排除计数、预算总额、`gate`/`mcp` 闭环及密钥零泄露扫描；全仓 `ruff`/`format`/`pytest` 全绿；新增/修改 `.py` 文件 ≤ 800 行、双 Skill ≤ 200 行且镜像逐字节一致；经 Codex CLI 独立审查 **`APPROVE`**。

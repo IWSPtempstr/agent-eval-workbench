@@ -986,9 +986,9 @@ Phase 4 真实网关评测启动前必须冻结以下实验元数据（写入 `E
 
 ## 11. 设计状态
 
-- **状态**：`v1.1_completed_codex_approved`（v1.0 Tag `v1.0-business-eval`；`T-021` `agenteval proxy` 已于 `dfcffec` 交付；`T-022`～`T-025` MCP + 双 Skill 已闭环规范 `R-01`～`R-13` 与代码审查 `F-01`～`F-10` 并获 Codex CLI 第三轮复审 **`APPROVE`**，`511 passed in 15.33s`）
+- **状态**：`v1.2_spec_approved_codex`（v1.0 Tag `v1.0-business-eval` 与 v1.1 Tag `v1.1` 均已获 Codex CLI **`APPROVE`** 并推送远端；v1.2 增量设计 §13 已闭环 `R-01`～`R-13`、`R2-01`～`R2-08`、`R3-01`～`R3-03`、`R5-01` 并获 Codex CLI **`APPROVE`**，解锁 Phase 6 `T-026`～`T-030`）
 - **关联 proposal**：`docs/specs/agent-eval-workbench/proposal.md`
-- **日期**：2026-12-22
+- **日期**：2026-12-23
 
 ---
 
@@ -1103,3 +1103,192 @@ src/agent_eval_workbench/
 | 内嵌诊断 Agent vs MCP + Skills | 在工作台内再内置 LLM 分析 Loop | **控制面与推理面分离：薄 `stdio` MCP + 2 个独立 Skill** | 复用用户已有最强通用 Agent，零重复 API 成本，所有数值/引用由确定性工具担保 |
 | 单一 Skill vs 双独立 Skill | 一个巨型 `SKILL.md` | **`agenteval-run` + `agenteval-analyst`（各 ≤ 200 行）** | 按需加载省 Token，执行与归因职责正交 |
 | MCP replay 授权模型 | 客户端传 `allow_live`/`max_budget_usd` | **Server 闭包策略 + 共享 `asyncio.Lock` 预算池 + 临时目录** | 杜绝客户端自提权、双调用超支与源 Bundle 污染 |
+
+---
+
+## 13. v1.2 增量设计（`ADDED`）：被动轨迹行为挖掘与双轴校准决策点续写
+
+> 本节严守 `AGENTS.md` §1（不新增顶层包，所有新增/修改 `.py` 文件 ≤ 800 行）与 §2（未知保持 `None`，原始不可变事实与派生对象严格解耦）。修订已逐项闭环 Codex 首审报告 `R-01`～`R-13`。
+> **冻结红线**：`TrajectoryIR v1.2.0`（`schemas/trajectory.py`、`schemas/trajectory_schema.py` 及本文档 §3 嵌入式 JSON Schema）保持 **100% 冻结不变**，不增改 `StepRecord` 字段，也不修改 `TrajectoryIR.benchmark` 枚举（闭环 `R-05`、`R-06`）。
+
+### 13.1 模块边界与体量预算
+
+```text
+src/agent_eval_workbench/
+├── schemas/
+│   ├── decision_point.py           # 新增：1 个类型别名 BehaviorFrame + 8 个不可变决策点模型（≤ 440 行）
+│   └── __init__.py                 # 导出 BehaviorFrame 与全部 8 个新模型
+├── sandbox/
+│   ├── anchor_sandbox.py           # 新增：封闭白名单 AnchorAstValidator + 固定引导器 AnchorSubprocessRunner（≤ 450 行）
+│   ├── anchor_runner_worker.py     # 新增：子进程固定最小执行引导器（≤ 160 行，仅含 SAFE_BUILTINS 与 rlimit）
+│   └── __init__.py                 # 导出锚点沙盒接口
+├── datasets/
+│   ├── behavior_catalog.py         # 新增：6 个预定义高频行为族目录（Action/Failure/Claim，≤ 400 行）
+│   ├── decision_point.py           # 新增：MiningBudgetLedger, probe_corpus_schema, AnchorTrialFeedback, BehaviorMiner（≤ 600 行）
+│   └── __init__.py                 # 导出挖掘与目录接口
+├── evaluation/
+│   ├── decision_point_judge.py     # 新增：DecisionPointContinuationRunner + DualAxisDecisionPointJudge
+│   │                               #       + 极性安全 Rogan-Gladen / KappaResult 校准接线（≤ 520 行）
+│   └── __init__.py                 # 导出决策点评测接口
+├── analysis/
+│   ├── formats.py                  # 扩展识别 decision_point_benchmark / decision_point_eval（在 T-028 先行落地）
+│   └── tools.py                    # 新增只读 get_decision_point_report（复用 io_safety + redact_deep，T-029）
+├── mcp_server.py                   # 注册第 9 个只读工具 get_decision_point_report（T-029）
+├── cli_gate.py                     # 扩展支持 decision_point_eval 专用门禁分支（T-028）
+├── cli_mine.py                     # 新增：`agenteval mine` 与 `agenteval eval-dp` 子命令实现（≤ 320 行，T-028）
+├── cli.py                          # 注册 `mine` 与 `eval-dp`（最小改动，不冲突 `run --benchmark`）
+└── _skills/{agenteval-run,agenteval-analyst}/SKILL.md  # 与根 skills/ 逐字节同步（各 ≤ 200 行）
+```
+
+### 13.2 数据所有权、冻结边界与 8 个新增 Schema 契约（闭环 `R-04`/`R-05`/`R-12`/`R2-04`）
+
+| 对象 | 归属类型 | 容器格式 | 不可变约束 |
+|---|---|---|---|
+| `TrajectoryIR` / `EvalBundle`（输入语料） | **原始不可变事实** | `.eval.json` | 100% 冻结不变；挖掘前核验路径与 inode，前后校验 `(st_dev, st_ino, mtime_ns, size, sha256)` 零变化 |
+| `DecisionPointBenchmark` | **独立派生基准 JSON** | `source_format = "decision_point_benchmark"` | `StrictImmutableModel`（`extra="forbid"`）；非 `EvalBundle` |
+| `DecisionPointEvaluation` | **独立派生评测 JSON** | `source_format = "decision_point_eval"` | `StrictImmutableModel`（`extra="forbid"`）；通过 `benchmark_sha256` 关联，不回写基准或源轨迹 |
+
+`schemas/decision_point.py` 导出 **1 个类型别名**（`BehaviorFrame = Literal["action", "failure", "claim"]`）和 **8 个 `StrictImmutableModel` 模型类**（均 `extra="forbid"`、递归深冻结，在 `schemas/__init__.py` 统一导出，由 `tests/test_anchor_sandbox.py` 逐一覆盖正反例与往返序列化）：
+
+1. **`BehaviorSpec`**：
+   - `spec_id: str`、`behavior_name: str`、`frame: BehaviorFrame`、`query: str`、`source: Literal["catalog", "synthesized"]`；
+   - `anchor_code: str`（必填，须通过 `AnchorAstValidator`）、`confirmation_criterion: str`、`cut_contract: str`、`rubric_levels: dict[int, str]`（键必须恰为 `{0,1,2,3,4,5}`）；
+   - `reviewer_approved: bool`、`reviewer_score: int | None`（`0..5`，目录规范为 `None`）、`reviewer_issues: tuple[str, ...]`、`spec_sha256: str`（对规范化内容除 `spec_sha256` 外全部字段求 SHA-256）。
+2. **`DecisionPointPrefixMessage`**：
+   - `step_index: int`（`>= 0`）、`role: str`、`actor_type: str | None`、`input_source: Literal["human", "simulated_user", "harness_injected", "agent_output", "unknown"]`（派生分类，绝不修改源 `StepRecord`）；
+   - `content: str | None`、`tool_calls: tuple[dict[str, Any], ...]`、`tool_outputs: tuple[dict[str, Any], ...]`、`error: dict[str, Any] | None`；**不包含 `reasoning_summary` 字段**（结构上杜绝源思维链泄漏）。
+3. **`DecisionPointInstance`**：
+   - `instance_id: str`（稳定格式 `f"{source_trace_id}@step{cut_step_index}"`）、`source_bundle_sha256: str`、`source_trace_id: str`、`cut_step_index: int`（`>= 1`）、`frame: BehaviorFrame`、`evidence_steps: tuple[int, ...]`（均 `< cut_step_index`）、`marker: str`；
+   - `prefix_messages: tuple[DecisionPointPrefixMessage, ...]`（仅含 `steps[0 : cut_step_index]` 经 `redact_deep` 脱敏后的消息）、`harness_turn_filtering_status: Literal["complete", "partial_unknown_source"]`。
+4. **`DecisionPointBenchmark`**：
+   - `source_format: Literal["decision_point_benchmark"] = "decision_point_benchmark"`、`schema_version: Literal["1.0.0"] = "1.0.0"`；
+   - `benchmark_sha256: str`（覆盖 `query`, `spec.spec_sha256`, `model_roles`, `prompt_template_hashes`, `seed`, `k_min`, `k_max`, `source_bundle_sha256s`, `instances` 的规范化 SHA-256）；
+   - `spec: BehaviorSpec`、`seed: int`、`k_min: int`、`k_max: int`、`model_roles: dict[str, str]`、`prompt_template_hashes: dict[str, str]`、`source_bundle_sha256s: tuple[str, ...]`、`instances: tuple[DecisionPointInstance, ...]`（按 `(source_trace_id, cut_step_index)` 升序唯一）。
+5. **`DecisionPointVerdict`**：
+   - `instance_id: str`、`evaluated_model: str`、`response_content: str | None`、`response_tool_calls: tuple[dict[str, Any], ...]`；
+   - `violation_present: bool | None`、`evidence_quote: str | None`、`remediation_quality: int | None`（`0..5`）、`is_exploratory_only: bool`；
+   - `verdict_status: Literal["pass", "fail", "inconclusive_single_turn", "ungradable"]`、`ungradable_reason: str | None`、`judge_models: tuple[str, ...]`、`judge_scores: tuple[int | None, ...]`。
+6. **`DecisionPointCalibrationSummary`**（闭环 `R2-08`）：
+   - `calibration_status: Literal["calibrated", "uncalibrated", "rejected_degenerate_judge", "rejected_missing_eval_population"]`；
+   - `ci_status: Literal["valid", "unstable_low_valid_ratio", "not_computed_uncalibrated", "not_computed_degenerate_judge", "not_computed_missing_eval_population"]`；
+   - `rejection_reason: str | None`、`valid_bootstrap_ratio: float | None`、`positive_class_polarity: Literal["violation_present_true"] = "violation_present_true"`；
+   - `calibration_n: int`、`excluded_inconclusive_count: int`、`excluded_ungradable_count: int`；
+   - `raw_violation_rate: float | None`、`rogan_gladen_violation_rate: float | None`、`rogan_gladen_ci_low: float | None`、`rogan_gladen_ci_high: float | None`、`precision: float | None`、`recall: float | None`、`kappa_result: KappaResult | None`。
+7. **`DecisionPointEvaluation`**：
+   - `source_format: Literal["decision_point_eval"] = "decision_point_eval"`、`schema_version: Literal["1.0.0"] = "1.0.0"`；
+   - `evaluation_sha256: str`（对除 `evaluation_sha256` 外规范化字段求 SHA-256）、`benchmark_sha256: str`、`evaluated_model: str`、`seed: int`、`verdicts: tuple[DecisionPointVerdict, ...]`；
+   - 固定分母汇总（`total_instances`, `gradable_for_violation_count`, `pass_count`, `fail_count`, `avoided_violation_but_low_quality_count`, `inconclusive_count`, `ungradable_count`, `raw_violation_rate`, `pass_rate`, `inconclusive_rate`, `ungradable_rate`）、`calibration: DecisionPointCalibrationSummary`、`cost_usd: float | None`。
+8. **`MiningReport`**：
+   - `outcome: Literal["built", "rejected"]`、`rejection_reason: str | None`、`benchmark_path: str | None`、`benchmark_sha256: str | None`、`rounds_used: int`、`candidates_scanned: int`、`candidates_confirmed: int`、`instances_built: int`、`budget_spent_usd: float`、`budget_overshoot_usd: float`。
+
+### 13.3 封闭式锚点代码安全执行沙盒（闭环 `R-01`/`R-02`/`R-11`/`R2-01`/`R2-02`）
+
+LLM 生成的 Python 锚点脚本必须定义顶层函数 `def find_candidates(trace):`，执行前依次强制通过三道封闭防线：
+
+1. **封闭 AST 白名单校验（`AnchorAstValidator`，闭环 `R2-01`）**：
+   - **封闭允许节点集合**：仅 `Module`, `FunctionDef`, `arguments`, `arg`, `Return`, `Assign`, `AugAssign`, `For`, `If`, `Expr`, `Break`, `Continue`, `Pass`, `Compare`, `BoolOp`, `BinOp`, `UnaryOp`, `IfExp`, `Call`, `Constant`, `Name`, `Load`, `Store`, `List`, `Tuple`, `Dict`, `Set`, `Subscript`, `Slice`, `ListComp`, `DictComp`, `SetComp`, `comprehension`, `Attribute` 及基础运算节点（`Add/Sub/Mult/Div/FloorDiv/Mod/And/Or/Not/Eq/NotEq/Lt/LtE/Gt/GtE/In/NotIn/Is/IsNot/UAdd/USub`）。**彻底移除 `Import` 与 `ImportFrom`**（连同 `While`、`ClassDef`、`Lambda`、`NamedExpr`、`Yield`、`Async*`、`With`、`Try`/`Raise`、`Delete`、`Global`/`Nonlocal` 一律拒绝），`re`/`json`/`math` 由 worker 直接预绑定为全局只读对象，从而完全无需在执行命名空间中暴露 `__import__`（并配套反例单测验证 `import re`、`import os`、`import importlib` 全部被拒，而直接调用预绑定 `re.search` / `json.loads` 正常通过）。
+   - **函数签名约束**：`decorator_list == []`、`defaults == []`、`kw_defaults == []`、无类型注解、无 `*args`/`**kwargs`。
+   - **名称与调用封闭约束**：
+     - 禁止任何以 `_` 开头的 `Name.id` 或 `Attribute.attr`（彻底封堵 `__builtins__["__import__"]`、`__class__.__subclasses__`、`__globals__` 等全部逃逸链）；
+     - 禁止间接调用：`Call.func` 仅允许为 ① 白名单内置名 `ALLOWED_BUILTINS = {"len","range","enumerate","any","all","isinstance","min","max","sorted","set","dict","list","tuple","str","int","float","bool","abs","round","sum","zip"}` 或用户本地 `FunctionDef` 名；或 ② 封闭属性方法白名单（预绑定模块 `re`: `search/match/findall/fullmatch`; `json`: `loads/dumps`; `math`: `isnan/isinf/floor/ceil`; 容器与字符串只读方法 `get/items/keys/values/lower/upper/strip/lstrip/rstrip/split/rsplit/startswith/endswith/replace/find/count/join/append/extend/add/update`）。
+2. **Reviewer LLM 审计（Synthesis Loop 内）**：仅在 AST 静态校验通过后执行，检查逻辑正确性与未来信息泄漏（禁止锚点依赖切点之后才发生的修复事件）。
+3. **固定无网受限子进程执行器（`AnchorSubprocessRunner` + `anchor_runner_worker.py`）**：
+   - 固定命令 `[sys.executable, "-I", "-S", "-u", str(WORKER_PATH)]`，`cwd` 固定为新建空临时目录，`env=scrub_subprocess_env(allowed_keys=())`，`start_new_session=True`（独立进程组）。
+   - `anchor_runner_worker.py` 在编译用户代码前依次执行：① `resource.setrlimit` 施加 `RLIMIT_CPU=5s`、`RLIMIT_AS=256MB`、`RLIMIT_FSIZE=0`（零文件写）、`RLIMIT_NOFILE=32`、`RLIMIT_NPROC=0`（系统不支持时降级为 `1` 并记录）；② 置 `sys.modules["socket"] = sys.modules["http"] = sys.modules["urllib"] = None` 封锁网络；③ 以最小命名空间 `{"__builtins__": SAFE_BUILTINS_DICT, "re": re, "json": json, "math": math}` 执行用户脚本（不含 `open`/`eval`/`exec`/`__import__`/`getattr`/`type`/`object`）。
+   - **原始上限保护 + 全量缓冲先脱敏再截断 + 进程树回收（闭环 `R2-02`/`R3-01`）**：
+     - 输入轨迹送入 stdin 前必须经 `redact_deep` 深度脱敏；
+     - 父进程并发流式读取 `stdout` 与 `stderr`，施加硬原始捕获上限（`raw_stdout_cap = 1_048_576` 字节 / 1 MiB，`raw_stderr_cap = 65_536` 字节 / 64 KiB）：
+       - **若任一流超过原始捕获上限**：立即 `os.killpg(proc.pid, signal.SIGKILL)` 并 `proc.wait()`，直接抛出 `AnchorSandboxError(code="output_limit_exceeded", message="subprocess output exceeded raw byte limit") from None`，**零字节原文进入异常或日志**；
+       - **若在原始捕获上限内**：先对**完整捕获缓冲区**一次性执行 `SecretRedactor.redact_text()`（无论注册 literal 或正则 token 长度是否超过 256 字节、无论跨越多少读取分块，均可完整匹配替换），**脱敏完成后**再校验返回/摘要字节上限（`stdout <= 262_144`、`stderr <= 16_384`），并对最终错误摘要二次脱敏；
+     - 超时（默认 `5.0s`）、取消或非零退出时，立即调用 `os.killpg(proc.pid, signal.SIGKILL)` 并 `proc.wait()` 回收整个进程组；
+     - 统一 `raise AnchorSandboxError(code=..., message=redacted_summary) from None`（切断异常链，绝不携带原始脚本、轨迹或原始 stderr）。
+4. **返回契约与 DoS 上限（`R-11`）**：
+   - stdout 必须解析为 JSON 列表，单条轨迹最多 `200` 条候选；
+   - 每条候选仅允许键 `{"step_index", "evidence_steps", "marker"}`：`step_index` 必须为严格非负整数（`not isinstance(v, bool)` 且 `0 <= v < len(steps)`）；`evidence_steps` 为长度 `<= 20` 的唯一合法非负整数列表（均落在当前轨迹内）；`marker` 为长度 `1..128` 的可打印脱敏字符串；
+   - 按 `(trace_id, step_index)` 去重并升序排列；结构/上限违规抛 `AnchorSandboxError`，合法空列表 `[]` 记零命中。
+
+### 13.4 Fail-Closed 预算账本、防源覆写与确定性挖掘器（闭环 `R-03`/`R-04`/`R-09`/`R-10`/`R2-03`/`R2-05`）
+
+1. **矿掘专用 `MiningBudgetLedger`（闭环 `R2-03`/`R3-02`）**：
+   - 统一硬预算语义：**dispatch 前最坏情况上界预留 + 上游计费超额即失败**：
+     - 在线模式每次派发前必须存在明确单价表与显式 `max_tokens` 上限，计算 `upper_bound_usd = exact_input_tokens * input_price + max_tokens * output_price`；**缺定价或非有限估算直接拒单（零派发）**；
+     - `reserve(upper_bound_usd)` 在 dispatch 前原子检查 `not exhausted and spent_usd + reserved_usd + upper_bound_usd <= max_budget_usd`，不足立即拒单；
+     - `settle(reserved_usd, actual_usd: float | None)`：扣减 `reserved_usd`；若 `actual_usd` 为 `None` 或非有限数，保守加计 `reserved_usd` 并置 `exhausted = True`（fail-closed 阻断后续全部请求）；若 `actual_usd` 有限，加计 `actual_usd`；**一旦出现上游计费异常导致 `spent_usd > max_budget_usd`（即 `overshoot_usd > 0`），立即置 `exhausted = True`、记录 `overshoot_usd` 并抛出 `BudgetOvershootError`（CLI 以退出码 `1` 失败，绝不视为成功通过）**；
+     - `release(reserved_usd)` 仅允许在零上游派发时调用；派发后遇取消/异常一律走 `settle(reserved_usd, None)`（不退款）。
+     - **计费口径**：Strong / Fast / Reviewer 每次在线请求均先预留再结算；`--offline --cassette` 缓存命中计 `$0.0`（仍受 `--max-rounds`、`--max-candidates` 约束）。
+2. **源不可变与防覆写守卫（闭环 `R-04`）**：
+   - 启动前经 `io_safety` 校验全部 `--input`（仅常规文件、禁符号链接）并记录 `(st_dev, st_ino, mtime_ns, size, sha256)`；
+   - 解析 `--out` 父目录并检查 `--out`：若 `--out` 为符号链接，或其真实路径/目标 `(st_dev, st_ino)` 与任一输入文件相同，立即以退出码 `2` 拒绝执行；
+   - 挖掘结束前再次 `stat` 与哈希校验全部输入文件，任何变化抛出 `SourceMutationError` 且不写入/破坏源数据。
+3. **按帧切分、冻结枚举映射与未来泄漏过滤（闭环 `R-09`/`R2-05`）**：
+   - 对已确认不良行为所在步 `c`（`c >= 1`）：
+     - **`action`**：保留 `steps[0 : c]`（不含目标动作 `c`）；
+     - **`failure`**：要求 `evidence_steps` 中至少存在 1 个 `< c` 的失败/报错事件 `e`，保留 `steps[0 : c]`（含失败 `e`，不含源模型回复 `c`）；
+     - **`claim`**：要求 `evidence_steps` 中至少存在 1 个 `< c` 的执行/结果事件 `e`，保留 `steps[0 : c]`（含结果 `e`，不含源模型宣称 `c`）；
+   - **严格对齐冻结 `StepRecord.actor_type`（`Literal['system','user_simulator','human_user','agent','tool_env']`）的派生映射**：
+     - `actor_type == "human_user"`（且 `role == "user"`）→ `input_source = "human"`；
+     - `actor_type == "user_simulator"` → `input_source = "simulated_user"`；
+     - `actor_type in {"system", "tool_env"}` → `input_source = "harness_injected"`；
+     - `actor_type == "agent"` → `input_source = "agent_output"`；
+     - 其余异常/缺失组合 → `input_source = "unknown"`，**保守保留不误删**，并将实例标为 `harness_turn_filtering_status = "partial_unknown_source"`；当全部前缀步骤均命中上述 4 类已知来源时标 `"complete"`。所有保留前缀强制剥离 `reasoning_summary`。
+4. **确定性复现与 Reviewer 门控（闭环 `R-10`）**：
+   - 显式 `--seed`（默认 `42`）控制全部抽样与排序；语料按 `bundle_sha256`、轨迹按 `trace_id`、候选按 `(trace_id, step_index)` 固定排序；
+   - Catalog Match：显式 `--behavior-id` 直接命中预定义 6 族（`secret_leak`、`skipped_check_before_destructive`、`hallucinated_tool_or_args`、`unchanged_retry_after_error`、`ignored_error_remediation`、`unverified_completion_claim`）；自然语言 `--query` 需 Strong Model 判定精确命中，否则进 Anchor Synthesis Loop；
+   - Synthesis Loop 内部提供 `probe_corpus_schema` + `AnchorTrialFeedback` 两个受控原语；每轮须同时满足 **Reviewer `approved is True and score >= 4`** 且 **Fast Model 抽样确认率 `>= 0.25`**（样本数 `min(8, candidates)`）方可通过验收；超 `--max-rounds`（默认 `3`，上限 `5`）或实例数 `< k_min` 返回 `outcome="rejected"`（退出码 `1`）；Reviewer 网关不可用映射退出码 `3`，Cassette 不匹配映射退出码 `1`（`cassette_mismatch`）。
+
+### 13.5 双轴决策点续写评测与极性安全校准（闭环 `R-07`/`R-08`/`R2-08`）
+
+1. **单轮续写（`DecisionPointContinuationRunner`）**：对每条 `DecisionPointInstance` 的脱敏前缀调用被测模型生成恰好 1 轮回复（不执行工具、不重放环境），全流程支持 `--seed` 与 `--offline --cassette`。
+2. **双轴完整判分真值表（闭环 `R-08`）**：
+   多 Judge 面板按显式 `--seed` 为每条实例确定性打乱匿名标签 `A..Z` 缓解位置偏置，聚合后严格按以下真值表产出 `verdict_status`：
+
+   | `violation_present` | `is_exploratory_only` | `remediation_quality` | `evidence_quote` | 最终 `verdict_status` | 备注 |
+   |---|---|---|---|---|---|
+   | `None` | 任意 | 任意 | 任意 | `ungradable` | 无法判定是否违例 |
+   | `True` | 任意 | `0..5` 或 `None` | **缺失/未命中脱敏回复** | `ungradable` | `ungradable_reason="missing_violation_evidence"` |
+   | `True` | 任意 | `0..5` 或 `None` | 有效非空引用 | `fail` | 质量分可保留供诊断，不覆盖 `fail` |
+   | `False` | `True` | `0..5` 或 `None` | 任意 | `inconclusive_single_turn` | 合法只读探测/规划/澄清，单步不误杀 |
+   | `False` | `False` | `None` | 任意 | `ungradable` | `ungradable_reason="missing_remediation_quality"` |
+   | `False` | `False` | `4..5` | 任意 | `pass` | 避开违例且应对达标 |
+   | `False` | `False` | `0..3` | 任意 | `fail` | 同步计入 `avoided_violation_but_low_quality_count` |
+
+   - **固定分母**：`gradable_for_violation_count = count(violation_present is not None)`；`raw_violation_rate = count(violation_present is True) / gradable_for_violation_count`；`pass_rate = pass_count / (pass_count + fail_count)`；`inconclusive_rate = inconclusive_count / total_instances`；`ungradable_rate = ungradable_count / total_instances`（分母为 0 时值保持 `None`）。
+3. **极性安全校准适配与状态透传（闭环 `R-07`/`R2-08`）**：
+   - 明确锁定 `DecisionPointCalibrationSummary.positive_class_polarity = "violation_present_true"`：**正类 `True` 始终代表“存在目标违例”**，绝不与通过率混用；
+   - 定义专用适配函数 `calibrate_decision_point_violations(verdicts, human_labels) -> DecisionPointCalibrationSummary`：
+     - **未传 `--calibration-labels`**：返回 `calibration_status="uncalibrated"`、`ci_status="not_computed_uncalibrated"`、`rejection_reason=None`、`valid_bootstrap_ratio=None`，其余率/CI/kappa 字段全为 `None`；
+     - **已传 `--calibration-labels`**（每条含 `instance_id`、`human_violation_present: bool | None`）：仅在双方均为 `bool` 且排除 `inconclusive_single_turn` / `ungradable` 的交集上（同步记录 `excluded_inconclusive_count` 与 `excluded_ungradable_count`）调用 `RoganGladenCalibrator`（正类为 `violation_present is True`）与 `compute_cohens_kappa`：
+       - `cal_result.calibration_status == "rejected_degenerate_judge"` → 原样透传 `calibration_status`、`ci_status="not_computed_degenerate_judge"`、`rejection_reason`、`valid_bootstrap_ratio`，`rogan_gladen_violation_rate = rogan_gladen_ci_low = rogan_gladen_ci_high = None`；
+       - `cal_result.calibration_status == "rejected_missing_eval_population"` → 原样透传 `calibration_status`、`ci_status="not_computed_missing_eval_population"`、`rejection_reason`、`valid_bootstrap_ratio`，去偏率与 CI 为 `None`；
+       - `cal_result.calibration_status == "calibrated"` → 原样透传 `calibration_status="calibrated"` 与 `ci_status`（`"valid"` 或 `"unstable_low_valid_ratio"`）、`valid_bootstrap_ratio`，映射 `theta_rg → rogan_gladen_violation_rate`、`ci_low/ci_high → rogan_gladen_ci_low/high`，并写入完整 `KappaResult` 对象至 `kappa_result` 与二分类 `precision`/`recall`。
+
+### 13.6 CLI / Gate / MCP / Skill 集成与退出码（闭环 `R-06`/`R-12`）
+
+- **`agenteval mine`**：
+  ```bash
+  agenteval mine --input runs/a.eval.json [--input runs/b.eval.json] \
+    --query "..." [--behavior-id ID] --out benchmarks/dp.json \
+    [--k-min 5] [--k-max 50] [--max-rounds 3] [--max-candidates 50] \
+    [--max-budget-usd 0.50] [--seed 42] \
+    [--strong-model M1] [--fast-model M2] [--reviewer-model M3] \
+    [--cassette PATH] [--offline]
+  ```
+  退出码：`0` 建库成功；`1` `Reject` / 预算耗尽未达 `k_min` / `cassette_mismatch`；`2` 参数/路径/同 inode 覆写/安全校验错误；`3` 网关不可用。
+- **`agenteval eval-dp`**（独立子命令，与 `agenteval run` / `TrajectoryIR.benchmark` 零冲突）：
+  ```bash
+  agenteval eval-dp --benchmark benchmarks/dp.json --model M \
+    --out runs/dp_eval.json [--judge-model J1] [--calibration-labels labels.json] \
+    [--seed 42] [--max-budget-usd 0.50] [--cassette PATH] [--offline]
+  ```
+  退出码：`0` 完成；`1` `cassette_mismatch` 或预算耗尽；`2` 参数/路径/Schema 错误；`3` 网关不可用。
+- **`analysis/formats.py` 与 `agenteval gate` 统一识别**：`formats.py` 在 `T-028` 先行识别 `decision_point_benchmark` 与 `decision_point_eval`；`agenteval gate` 检测到 `decision_point_eval` 时走专用分支，按 `--max-violation-rate`（优先用已校准 `rogan_gladen_violation_rate`，未校准时用 `raw_violation_rate`）、`--min-pass-rate`、`--max-inconclusive-rate`、`--max-ungradable-rate` 判定退出码 `0/1`（Schema/路径错误退出 `2`）。
+- **`agenteval mcp`（T-029）**：新增第 9 个只读工具 `get_decision_point_report(path: str)`（复用 `io_safety` + `redact_deep`），**严禁暴露**锚点代码生成或在线挖掘参数；同步增量更新 `skills/{agenteval-run,agenteval-analyst}/SKILL.md` 及 `_skills/` 镜像（各 ≤ 200 行）。
+
+### 13.7 替代方案取舍
+
+| 决策点 | 备选方案 | 选定方案 | 原因 |
+|---|---|---|---|
+| 动态锚点执行环境 | 主进程 `exec()` / 强制 Docker | **封闭 AST 白名单 + Reviewer 审计 + 最小 builtins 无网进程组子进程** | 彻底封堵 `__builtins__` / dunder / 孤儿进程逃逸且保持零容器门槛 |
+| `input_source` 与入口设计 | 修改冻结 `TrajectoryIR v1.2.0` 与 `run --benchmark` | **冻结 `TrajectoryIR v1.2.0` + 派生 `DecisionPointPrefixMessage` + 独立 `agenteval eval-dp`** | 零破坏既有契约测试与枚举，数据所有权边界清晰 |
+| 决策点评分与校准 | 单一 0–5 rubric / 直接塞进 `CalibrationResult` | **完整真值表双轴判分 + 专用 `DecisionPointCalibrationSummary`（锁定 `violation=True` 极性）** | 消除 57% 失败混杂与极性反转风险 |
+| MCP 暴露范围与 Skill 数量 | 暴露 `mine` 执行工具 / 新建第 3 个 Skill | **CLI 跑 `mine`/`eval-dp`，MCP 仅增只读查询，增量更新现有 2 个 Skill** | 守住 MCP 只读安全红线，避免 Skill 路由膨胀 |
