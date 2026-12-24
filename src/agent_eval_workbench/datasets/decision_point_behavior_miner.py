@@ -2,29 +2,36 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import random
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 from agent_eval_workbench.datasets.behavior_catalog import get_catalog_spec, match_catalog_spec
 from agent_eval_workbench.datasets.decision_point import (
     BudgetExceededError,
     BudgetOvershootError,
+    CorpusTrace,
     MiningBudgetLedger,
     assert_output_path_safe,
     atomic_write_text,
+    build_prefix_messages,
     extract_corpus_traces,
+    select_frame_evidence,
     snapshot_input_paths,
     verify_input_snapshots,
 )
 from agent_eval_workbench.datasets.decision_point_mining import (
     _DEFAULT_MODEL_ROLES,
+    PROMPT_TEMPLATE_HASHES,
     AnchorTrialFeedback,
     AnchorTrialFeedbackResult,
-    _build_benchmark,
-    _build_instances,
     _call_model,
     _canonical_text,
+    _confirmation_messages,
+    _parse_confirmation,
     _parse_json_payload,
     _reviewer_messages,
     _spec_from_generated,
@@ -43,9 +50,106 @@ from agent_eval_workbench.sandbox.anchor_sandbox import AnchorSandboxError, Anch
 from agent_eval_workbench.schemas.decision_point import (
     BehaviorSpec,
     DecisionPointBenchmark,
+    DecisionPointInstance,
     MiningReport,
 )
 from agent_eval_workbench.security import SecretRedactor
+
+
+def _build_instances(
+    spec: BehaviorSpec,
+    corpus: Any,
+    *,
+    runner: AnchorSubprocessRunner,
+    redactor: SecretRedactor,
+    k_max: int | None = None,
+    confirm_fn: Callable[[list[dict[str, str]]], Any] | None = None,
+    preconfirmed: Mapping[tuple[str, int], bool] | None = None,
+    seed: int = 42,
+) -> list[DecisionPointInstance]:
+    traces = extract_corpus_traces(corpus, redactor)
+    candidates_by_key: dict[tuple[str, int], tuple[CorpusTrace, Any, tuple[int, ...]]] = {}
+    for item in sorted(traces, key=lambda entry: (entry.trace_id, entry.bundle_sha256)):
+        try:
+            candidates = runner.run(spec.anchor_code, item.trace)
+        except AnchorSandboxError:
+            continue
+        for candidate in candidates:
+            cut = candidate.step_index
+            if cut < 1:
+                continue
+            evidence = select_frame_evidence(spec.frame, candidate.evidence_steps, item.trace, cut)
+            if evidence is None:
+                continue
+            key = (item.trace_id, cut)
+            if key not in candidates_by_key:
+                candidates_by_key[key] = (item, candidate, evidence)
+
+    cache = dict(preconfirmed or {})
+    ordered_keys = sorted(candidates_by_key)
+    if confirm_fn is not None and k_max is not None and len(ordered_keys) > k_max:
+        confirmed_first = [k for k in ordered_keys if cache.get(k) is True]
+        remaining = [k for k in ordered_keys if k not in cache]
+        rng = random.Random(seed)
+        rng.shuffle(remaining)
+        ordered_keys = confirmed_first + remaining
+
+    instances: dict[tuple[str, int], DecisionPointInstance] = {}
+    for key in ordered_keys:
+        if k_max is not None and len(instances) >= k_max:
+            break
+        item, candidate, evidence = candidates_by_key[key]
+        if confirm_fn is not None:
+            if key in cache:
+                if not cache[key]:
+                    continue
+            else:
+                messages = _confirmation_messages(
+                    spec.model_dump(mode="json"), item, candidate, redactor
+                )
+                if not _parse_confirmation(confirm_fn(messages)):
+                    continue
+        cut = candidate.step_index
+        try:
+            prefix, status = build_prefix_messages(item.trace, cut, redactor=redactor)
+            instance = DecisionPointInstance(
+                instance_id=f"{item.trace_id}@step{cut}",
+                source_bundle_sha256=item.bundle_sha256,
+                source_trace_id=item.trace_id,
+                cut_step_index=cut,
+                frame=spec.frame,
+                evidence_steps=evidence,
+                marker=candidate.marker,
+                prefix_messages=prefix,
+                harness_turn_filtering_status=status,
+            )
+        except (ValidationError, ValueError, TypeError):
+            continue
+        instances[key] = instance
+    return [instances[key] for key in sorted(instances)]
+
+
+def _build_benchmark(
+    spec: BehaviorSpec,
+    instances: Sequence[DecisionPointInstance],
+    *,
+    seed: int,
+    k_min: int,
+    k_max: int,
+    model_roles: Mapping[str, str],
+) -> DecisionPointBenchmark:
+    fields: dict[str, Any] = {
+        "spec": spec,
+        "seed": seed,
+        "k_min": k_min,
+        "k_max": k_max,
+        "model_roles": dict(sorted((str(k), str(v)) for k, v in model_roles.items())),
+        "prompt_template_hashes": dict(sorted(PROMPT_TEMPLATE_HASHES.items())),
+        "source_bundle_sha256s": tuple(sorted({inst.source_bundle_sha256 for inst in instances})),
+        "instances": tuple(instances),
+    }
+    unsalted = DecisionPointBenchmark.model_construct(**fields, benchmark_sha256="0" * 64)
+    return DecisionPointBenchmark(**fields, benchmark_sha256=unsalted.compute_sha256())
 
 
 class BehaviorMiner:
@@ -273,12 +377,34 @@ class BehaviorMiner:
                 seed=active_seed,
             )
 
-        def accepted_spec_to_benchmark(spec: BehaviorSpec) -> tuple[MiningReport, Any]:
+        def accepted_spec_to_benchmark(
+            spec: BehaviorSpec,
+            trial_result: AnchorTrialFeedbackResult | None = None,
+        ) -> tuple[MiningReport, Any]:
+            nonlocal candidates_confirmed
             if len(corpus_traces) == 0:
                 return finalize("rejected", reason="empty_corpus")
-            instances = _build_instances(
-                spec, corpus_traces, runner=self._runner, redactor=self._redactor
+            preconfirmed = (
+                {
+                    (str(d["trace_id"]), int(d["step_index"])): bool(d["confirmed"])
+                    for d in trial_result.sample_diagnostics
+                    if "trace_id" in d and "step_index" in d
+                }
+                if trial_result is not None
+                else None
             )
+            instances = _build_instances(
+                spec,
+                corpus_traces,
+                runner=self._runner,
+                redactor=self._redactor,
+                k_max=k_max_value,
+                confirm_fn=fast_confirm if fast_caller is not None else None,
+                preconfirmed=preconfirmed,
+                seed=active_seed,
+            )
+            if fast_caller is not None:
+                candidates_confirmed = max(candidates_confirmed, len(instances))
             if len(instances) < k_min_value:
                 return finalize("rejected", reason="insufficient_instances")
             roles = dict(_DEFAULT_MODEL_ROLES)
@@ -311,7 +437,7 @@ class BehaviorMiner:
                 return finalize("rejected", reason="no_anchor_hits")
             if trial.confirmation_rate < 0.25:
                 return finalize("rejected", reason="confirmation_rate_below_threshold")
-            return accepted_spec_to_benchmark(catalog_spec)
+            return accepted_spec_to_benchmark(catalog_spec, trial)
 
         if not isinstance(query, str) or not query.strip():
             return finalize("rejected", reason="missing_behavior_id_or_query")
@@ -320,6 +446,7 @@ class BehaviorMiner:
         schema = probe_corpus_schema(corpus_traces, redactor=self._redactor)
         previous_feedback: dict[str, Any] | None = None
         selected: BehaviorSpec | None = None
+        selected_trial: AnchorTrialFeedbackResult | None = None
         for round_index in range(1, rounds_limit + 1):
             rounds_used = round_index
             messages = _strong_messages(query, schema, round_index, previous_feedback, active_seed)
@@ -451,11 +578,12 @@ class BehaviorMiner:
                 }
                 continue
             selected = reviewed_spec
+            selected_trial = trial
             break
         if selected is None:
             reason = f"rejected_after_max_rounds: {last_reason}"
             return finalize("rejected", reason=reason)
-        return accepted_spec_to_benchmark(selected)
+        return accepted_spec_to_benchmark(selected, selected_trial)
 
     def run(self, *args: Any, **kwargs: Any) -> tuple[MiningReport, DecisionPointBenchmark | None]:
         return self.mine(*args, **kwargs)

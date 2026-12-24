@@ -634,3 +634,27 @@ def test_corpus_trace_fast_path_and_confirmation_messages_redact_and_strip() -> 
     rendered = json.dumps(messages)
     assert secret not in rendered and "reasoning_summary" not in rendered
     assert "HIDDEN_FAST_REASONING" not in rendered
+
+
+def test_miner_enforces_k_max_and_only_includes_fast_confirmed_instances(tmp_path) -> None:
+    bundles = [
+        _bundle(
+            f"t{i:02d}",
+            [_step(0, "human_user", "user", content="hi"), _step(1, content="api_key=abc")],
+        )
+        for i in range(6)
+    ]
+
+    def fast_half(messages: list[dict[str, str]]) -> str:
+        text = json.dumps(messages)
+        confirmed = any(f"t0{i}" in text for i in (0, 2, 4))
+        return json.dumps({"confirmed": confirmed})
+
+    out = tmp_path / "capped.json"
+    miner = BehaviorMiner(fast_llm=fast_half, max_rounds=1, k_min=1, k_max=2)
+    report, benchmark = miner.mine(
+        behavior_id="secret_leak", bundles=bundles, out_path=out, seed=42
+    )
+    assert report.outcome == "built" and benchmark is not None
+    assert len(benchmark.instances) == 2
+    assert all(inst.source_trace_id in {"t00", "t02", "t04"} for inst in benchmark.instances)

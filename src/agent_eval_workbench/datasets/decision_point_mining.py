@@ -20,20 +20,15 @@ from agent_eval_workbench.datasets.decision_point import (
     BudgetExceededError,
     CorpusTrace,
     MiningBudgetLedger,
-    build_prefix_messages,
     extract_corpus_traces,
-    select_frame_evidence,
 )
 from agent_eval_workbench.gateway.client import GatewayResponse
 from agent_eval_workbench.sandbox.anchor_sandbox import (
     AnchorAstValidator,
-    AnchorSandboxError,
     AnchorSubprocessRunner,
 )
 from agent_eval_workbench.schemas.decision_point import (
     BehaviorSpec,
-    DecisionPointBenchmark,
-    DecisionPointInstance,
 )
 from agent_eval_workbench.security import SecretRedactor
 
@@ -730,68 +725,3 @@ def _with_review(
         return BehaviorSpec(**payload, spec_sha256=unsalted.compute_sha256())
     except (ValidationError, ValueError, TypeError):
         return None
-
-
-def _build_instances(
-    spec: BehaviorSpec,
-    corpus: Any,
-    *,
-    runner: AnchorSubprocessRunner,
-    redactor: SecretRedactor,
-) -> list[DecisionPointInstance]:
-    traces = extract_corpus_traces(corpus, redactor)
-    instances: dict[tuple[str, int], DecisionPointInstance] = {}
-    for item in sorted(traces, key=lambda entry: (entry.trace_id, entry.bundle_sha256)):
-        try:
-            candidates = runner.run(spec.anchor_code, item.trace)
-        except AnchorSandboxError:
-            continue
-        for candidate in candidates:
-            cut = candidate.step_index
-            if cut < 1:
-                continue
-            evidence = select_frame_evidence(spec.frame, candidate.evidence_steps, item.trace, cut)
-            if evidence is None:
-                continue
-            try:
-                prefix, status = build_prefix_messages(item.trace, cut, redactor=redactor)
-                instance = DecisionPointInstance(
-                    instance_id=f"{item.trace_id}@step{cut}",
-                    source_bundle_sha256=item.bundle_sha256,
-                    source_trace_id=item.trace_id,
-                    cut_step_index=cut,
-                    frame=spec.frame,
-                    evidence_steps=evidence,
-                    marker=candidate.marker,
-                    prefix_messages=prefix,
-                    harness_turn_filtering_status=status,
-                )
-            except (ValidationError, ValueError, TypeError):
-                continue
-            key = (item.trace_id, cut)
-            if key not in instances:
-                instances[key] = instance
-    return [instances[key] for key in sorted(instances)]
-
-
-def _build_benchmark(
-    spec: BehaviorSpec,
-    instances: Sequence[DecisionPointInstance],
-    *,
-    seed: int,
-    k_min: int,
-    k_max: int,
-    model_roles: Mapping[str, str],
-) -> DecisionPointBenchmark:
-    fields: dict[str, Any] = {
-        "spec": spec,
-        "seed": seed,
-        "k_min": k_min,
-        "k_max": k_max,
-        "model_roles": dict(sorted((str(k), str(v)) for k, v in model_roles.items())),
-        "prompt_template_hashes": dict(sorted(PROMPT_TEMPLATE_HASHES.items())),
-        "source_bundle_sha256s": tuple(sorted({inst.source_bundle_sha256 for inst in instances})),
-        "instances": tuple(instances),
-    }
-    unsalted = DecisionPointBenchmark.model_construct(**fields, benchmark_sha256="0" * 64)
-    return DecisionPointBenchmark(**fields, benchmark_sha256=unsalted.compute_sha256())

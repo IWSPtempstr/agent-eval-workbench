@@ -66,8 +66,9 @@ def _render_html(
     payload_json = canonical_json(payload)
     redactor.assert_no_secrets(payload_json, context="report payload")
     escaped = _escape_json_for_html(payload_json)
+    expected_count = escaped.count(PAYLOAD_PLACEHOLDER) * template.count(PAYLOAD_PLACEHOLDER)
     html = template.replace(PAYLOAD_PLACEHOLDER, escaped)
-    if PAYLOAD_PLACEHOLDER in html:
+    if html.count(PAYLOAD_PLACEHOLDER) != expected_count:
         raise ValueError("Uninjected report payload placeholder remains after injection")
     return html
 
@@ -115,8 +116,9 @@ def export_report_dir(
     if PAYLOAD_PLACEHOLDER not in template:
         raise RuntimeError(f"Report template does not contain {PAYLOAD_PLACEHOLDER} placeholder")
     escaped = _escape_json_for_html(payload_json)
+    expected_count = escaped.count(PAYLOAD_PLACEHOLDER) * template.count(PAYLOAD_PLACEHOLDER)
     html = template.replace(PAYLOAD_PLACEHOLDER, escaped)
-    if PAYLOAD_PLACEHOLDER in html:
+    if html.count(PAYLOAD_PLACEHOLDER) != expected_count:
         raise ValueError("Uninjected report payload placeholder remains after injection")
     (directory / "payload.json").write_text(payload_json, encoding="utf-8")
     (directory / "index.html").write_text(html, encoding="utf-8")

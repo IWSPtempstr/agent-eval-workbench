@@ -378,3 +378,14 @@ def test_overview_view_uses_backend_curve_without_browser_extrapolation() -> Non
     assert "Math.pow" not in source
     assert "Math.pow(1 - base" not in source
     assert "stability_curve" in source
+
+
+def test_export_report_html_allows_placeholder_literal_inside_trace_content(
+    tmp_path: Path,
+) -> None:
+    trace = _trace_dict()
+    trace["steps"][0]["content"] = f"Reading exporter template with {PLACEHOLDER} literal."
+    out_file = export_report_html([{"trajectory": trace}], tmp_path / "self_ref.html")
+    html = out_file.read_text(encoding="utf-8")
+    assert PLACEHOLDER in html
+    assert html.count(PLACEHOLDER) == 1

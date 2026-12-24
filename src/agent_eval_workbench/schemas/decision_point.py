@@ -205,6 +205,8 @@ class DecisionPointBenchmark(StrictImmutableModel):
             raise ValueError("k_min must be >= 1")
         if not _is_strict_int(self.k_max) or self.k_max < self.k_min:
             raise ValueError("k_max must be >= k_min")
+        if len(self.instances) > self.k_max:
+            raise ValueError(f"instances count {len(self.instances)} exceeds k_max={self.k_max}")
         for digest in self.source_bundle_sha256s:
             _validate_sha256(digest, "source_bundle_sha256s[]")
         keys = [(inst.source_trace_id, inst.cut_step_index) for inst in self.instances]
