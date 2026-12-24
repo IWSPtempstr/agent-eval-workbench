@@ -79,17 +79,24 @@ class ContinuationResult:
     cost_usd: float | None = None
 
 
-def _format_tool_call(call: Mapping[str, Any], fallback_id: str) -> dict[str, Any]:
-    if "function" in call and isinstance(call["function"], Mapping) and call.get("id"):
+def _tool_call_id(item: Mapping[str, Any]) -> str | None:
+    for field in ("call_id", "id", "tool_call_id"):
+        value = item.get(field)
+        if value is not None and value != "":
+            return str(value)
+    return None
+
+
+def _format_tool_call(call: Mapping[str, Any], call_id: str) -> dict[str, Any]:
+    if "function" in call and isinstance(call["function"], Mapping):
         fn = call["function"]
         args = fn.get("arguments", "{}")
         args_str = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
         return {
-            "id": str(call["id"]),
+            "id": call_id,
             "type": "function",
             "function": {"name": str(fn.get("name") or "tool"), "arguments": args_str},
         }
-    call_id = str(call.get("id") or call.get("call_id") or fallback_id)
     name = str(call.get("tool_name") or call.get("name") or "tool")
     raw_args = call.get("arguments", {})
     args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, ensure_ascii=False)
@@ -106,53 +113,66 @@ def _prefix_messages(instance: Any, redactor: SecretRedactor) -> list[dict[str, 
         if isinstance(instance, Mapping)
         else getattr(instance, "prefix_messages", ())
     )
+    steps = [
+        item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+        for item in prefix
+    ]
+    owners: dict[str, int] = {}
+    calls_by_step: dict[int, dict[str, Mapping[str, Any]]] = {}
+    outputs_by_step: dict[int, dict[str, Mapping[str, Any]]] = {}
+    for step_pos, data in enumerate(steps):
+        if data.get("role") == "assistant":
+            for call in data.get("tool_calls") or ():
+                if isinstance(call, Mapping) and (call_id := _tool_call_id(call)) is not None:
+                    owners[call_id] = step_pos
+                    calls_by_step.setdefault(step_pos, {}).setdefault(call_id, call)
+        for output in data.get("tool_outputs") or ():
+            if not isinstance(output, Mapping):
+                continue
+            call_id = _tool_call_id(output)
+            if call_id in owners:
+                outputs_by_step.setdefault(owners[call_id], {}).setdefault(call_id, output)
+
     messages: list[dict[str, Any]] = []
-    for step_pos, item in enumerate(prefix):
-        data = item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+    for step_pos, data in enumerate(steps):
         role = str(data.get("role") or "user")
+        if role == "tool":
+            continue
         content = data.get("content")
         text = redactor.redact_text(content) if isinstance(content, str) else ""
         if data.get("error"):
             err_text = json.dumps(redactor.redact_obj(dict(data["error"])), ensure_ascii=False)
             text = f"{text}\n[error] {err_text}".strip()
-        calls = data.get("tool_calls") or []
-        outputs = data.get("tool_outputs") or []
-        if role == "assistant" and calls:
-            formatted_calls = [
-                _format_tool_call(
-                    redactor.redact_obj(dict(call)),
-                    f"call_{step_pos}_{idx}",
-                )
-                for idx, call in enumerate(calls)
-                if isinstance(call, Mapping)
-            ]
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": text or None,
-                    "tool_calls": formatted_calls,
-                }
+
+        calls = calls_by_step.get(step_pos, {})
+        outputs = outputs_by_step.get(step_pos, {})
+        if not outputs:
+            if text or not data.get("tool_calls") or role != "assistant":
+                messages.append({"role": role, "content": text})
+            continue
+
+        # The API requires all results immediately after the assistant's tool calls.
+        wire_ids = {call_id: redactor.redact_text(call_id) for call_id in outputs}
+        messages.append(
+            {
+                "role": "assistant",
+                "content": text or None,
+                "tool_calls": [
+                    _format_tool_call(redactor.redact_obj(dict(call)), wire_ids[call_id])
+                    for call_id, call in calls.items()
+                    if call_id in outputs
+                ],
+            }
+        )
+        for call_id, output in outputs.items():
+            out_payload = redactor.redact_obj(dict(output))
+            out_content = out_payload.get("output", out_payload)
+            out_str = (
+                out_content
+                if isinstance(out_content, str)
+                else json.dumps(out_content, ensure_ascii=False)
             )
-            for idx, call_obj in enumerate(formatted_calls):
-                if idx < len(outputs) and isinstance(outputs[idx], Mapping):
-                    out_payload = redactor.redact_obj(dict(outputs[idx]))
-                    out_content = out_payload.get("output", out_payload)
-                    out_str = (
-                        out_content
-                        if isinstance(out_content, str)
-                        else json.dumps(out_content, ensure_ascii=False)
-                    )
-                else:
-                    out_str = "{}"
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call_obj["id"],
-                        "content": out_str,
-                    }
-                )
-        else:
-            messages.append({"role": role, "content": text})
+            messages.append({"role": "tool", "tool_call_id": wire_ids[call_id], "content": out_str})
     return messages
 
 

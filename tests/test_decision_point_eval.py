@@ -226,6 +226,160 @@ def test_continuation_runner_single_turn_offline_budget_and_no_tool_execution() 
     assert overshoot_ledger.overshoot_usd == pytest.approx(1.0)
 
 
+def test_continuation_runner_linearizes_separate_tool_results_by_call_id() -> None:
+    instance = _instance(1).model_copy(
+        update={
+            "prefix_messages": (
+                DecisionPointPrefixMessage(
+                    step_index=0,
+                    role="user",
+                    input_source="human",
+                    content="Read and search",
+                ),
+                DecisionPointPrefixMessage(
+                    step_index=1,
+                    role="assistant",
+                    input_source="agent_output",
+                    tool_calls=(
+                        {
+                            "call_id": "toolu_read_0",
+                            "tool_name": "Read",
+                            "arguments": {"file_path": "README.md"},
+                        },
+                        {
+                            "call_id": "toolu_search_1",
+                            "id": "stale-id",
+                            "tool_call_id": "legacy-id",
+                            "tool_name": "Search",
+                            "arguments": {"query": "tool output"},
+                        },
+                        {
+                            "call_id": "toolu_unanswered_2",
+                            "tool_name": "Read",
+                            "arguments": {},
+                        },
+                    ),
+                ),
+                DecisionPointPrefixMessage(
+                    step_index=2,
+                    role="system",
+                    input_source="harness_injected",
+                    content="Keep the reminder in order",
+                ),
+                DecisionPointPrefixMessage(
+                    step_index=3,
+                    role="tool",
+                    input_source="unknown",
+                    content="Search result",
+                    tool_outputs=(
+                        {
+                            "call_id": "toolu_search_1",
+                            "id": "stale-id",
+                            "tool_call_id": "legacy-id",
+                            "output": "Search result",
+                        },
+                    ),
+                ),
+                DecisionPointPrefixMessage(
+                    step_index=4,
+                    role="system",
+                    input_source="harness_injected",
+                    content="Second reminder",
+                ),
+                DecisionPointPrefixMessage(
+                    step_index=5,
+                    role="tool",
+                    input_source="unknown",
+                    content="README contents",
+                    tool_outputs=({"id": "toolu_read_0", "output": "README contents"},),
+                ),
+                DecisionPointPrefixMessage(
+                    step_index=6,
+                    role="assistant",
+                    input_source="agent_output",
+                    content="Finished reading",
+                ),
+            )
+        }
+    )
+    captured: list[list[dict[str, Any]]] = []
+    runner = DecisionPointContinuationRunner(
+        lambda messages: captured.append(messages) or {"content": "continuation"},
+        evaluated_model="eval-model",
+    )
+
+    runner.run_instance(instance)
+
+    assert captured == [
+        [
+            {"role": "user", "content": "Read and search"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "toolu_read_0",
+                        "type": "function",
+                        "function": {
+                            "name": "Read",
+                            "arguments": '{"file_path": "README.md"}',
+                        },
+                    },
+                    {
+                        "id": "toolu_search_1",
+                        "type": "function",
+                        "function": {
+                            "name": "Search",
+                            "arguments": '{"query": "tool output"}',
+                        },
+                    },
+                ],
+            },
+            {"role": "tool", "tool_call_id": "toolu_search_1", "content": "Search result"},
+            {"role": "tool", "tool_call_id": "toolu_read_0", "content": "README contents"},
+            {"role": "system", "content": "Keep the reminder in order"},
+            {"role": "system", "content": "Second reminder"},
+            {"role": "assistant", "content": "Finished reading"},
+        ]
+    ]
+
+
+def test_continuation_runner_matches_colocated_tool_outputs_by_call_id() -> None:
+    instance = _instance(2).model_copy(
+        update={
+            "prefix_messages": (
+                DecisionPointPrefixMessage(
+                    step_index=0,
+                    role="assistant",
+                    input_source="agent_output",
+                    tool_calls=(
+                        {"call_id": "call-a", "tool_name": "Read"},
+                        {"call_id": "call-b", "tool_name": "Search"},
+                    ),
+                    tool_outputs=(
+                        {"call_id": "call-b", "output": "search result"},
+                        {"call_id": "call-a", "output": "read result"},
+                    ),
+                ),
+            )
+        }
+    )
+    captured: list[list[dict[str, Any]]] = []
+    runner = DecisionPointContinuationRunner(
+        lambda messages: captured.append(messages) or {"content": "continuation"},
+        evaluated_model="eval-model",
+    )
+
+    runner.run_instance(instance)
+
+    assert captured[0][0]["tool_calls"][0]["id"] == "call-a"
+    assert captured[0][0]["tool_calls"][1]["id"] == "call-b"
+    assert captured[0][1:] == [
+        {"role": "tool", "tool_call_id": "call-b", "content": "search result"},
+        {"role": "tool", "tool_call_id": "call-a", "content": "read result"},
+    ]
+
+
 def test_multi_judge_seed_shuffle_and_offline_cassette_reproduction(tmp_path) -> None:
     benchmark = _benchmark(3)
     seen_prompts: list[list[dict[str, Any]]] = []
