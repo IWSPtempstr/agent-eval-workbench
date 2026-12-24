@@ -265,11 +265,11 @@
 
 ## 进度摘要
 
-- 已完成：28（v1.0 `T-001` ~ `T-020` 共 23 项 + `T-021` `agenteval proxy` + Phase 5 / v1.1 `T-022` ~ `T-025`，全部获 Codex CLI **`APPROVE`** 并推送 `origin/main`）
+- 已完成：34（v1.0 `T-001` ~ `T-020` + `T-021` `agenteval proxy` + Phase 5 / v1.1 `T-022` ~ `T-025` + Phase 6 / v1.2 `T-026` ~ `T-031`，全部获 Codex CLI **`APPROVE`**）
 - 进行中：0
 - 阻塞：0
-- 待执行：5（Phase 6 / v1.2 `T-026` ~ `T-030`，总任务数 33）
-- 下一步：提交 v1.2 规范给 Codex CLI 独立审验，获 `APPROVE` 后按序实施 `T-026` → `T-030`。
+- 待执行：0（总任务数 34）
+- 下一步：可按需执行 `git commit`、打 `v1.2` Tag 并推送远端；也可随时运行 `scripts/export_local_sessions.py --limit 20` 导出本机会话试跑。
 - 最后更新：2026-12-23
 
 ---
@@ -318,7 +318,7 @@
 
 ### T-026 — 决策点不可变 Schema 与封闭安全锚点沙盒（`schemas/decision_point.py`, `sandbox/anchor_sandbox.py`）
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-025` + Codex 批准 v1.2 规范（闭环 `R-01`～`R-13`）
 - 涉及文件：`src/agent_eval_workbench/schemas/{decision_point,__init__}.py`, `src/agent_eval_workbench/sandbox/{anchor_sandbox,anchor_runner_worker,__init__}.py`, `tests/test_anchor_sandbox.py`
 - 实现动作：
@@ -331,7 +331,7 @@
 
 ### T-027 — 预定义行为目录、`MiningBudgetLedger` 与确定性 `Anchor Synthesis Loop` 挖掘器
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-026`
 - 涉及文件：`src/agent_eval_workbench/datasets/{behavior_catalog,decision_point,__init__}.py`, `tests/test_decision_point_miner.py`
 - 实现动作：
@@ -344,7 +344,7 @@
 
 ### T-028 — 双轴续写评测、极性安全校准、`formats.py`、`agenteval mine`/`eval-dp` 与 `gate` 接线
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-027`
 - 涉及文件：`src/agent_eval_workbench/evaluation/{decision_point_judge,__init__}.py`, `src/agent_eval_workbench/analysis/formats.py`, `src/agent_eval_workbench/{cli_mine,cli_gate,cli}.py`, `tests/test_decision_point_eval.py`
 - 实现动作：
@@ -358,7 +358,7 @@
 
 ### T-029 — 只读 MCP 扩展（`get_decision_point_report`）、双内置 Skill 增量更新与打包契约验证
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-028`
 - 涉及文件：`src/agent_eval_workbench/analysis/{tools,__init__}.py`, `src/agent_eval_workbench/mcp_server.py`, `skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `src/agent_eval_workbench/_skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `tests/test_{analysis_tools,mcp_server,skill_contract}.py`
 - 实现动作：
@@ -370,7 +370,7 @@
 
 ### T-030 — 锁定清单公开真实轨迹端到端实测、文档归档与 Codex 终审
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-029`
 - 涉及文件：`examples/benchmarks/v12_public_corpus_manifest.json`, `examples/benchmarks/v12_public_corpus_manifest.sha256`, `examples/benchmarks/v12_dp_benchmark.json`, `examples/benchmarks/v12_dp_eval_deepseek.json`, `examples/benchmarks/v12_dp_eval_gpt6luna.json`, `examples/benchmarks/v12_dp_eval_summary.json`, `scripts/verify_v12_public_eval.py`, `tests/test_v12_public_eval_verifier.py`, `docs/EVALUATION_REPORT.md`, `README.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
 - 锁定公开实测协议（闭环 `R-13`/`R2-06`/`R2-07`/`R3-02`/`R3-03`/`R5-01`）：
@@ -395,3 +395,15 @@
   /root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_v12_public_eval_verifier.py tests/test_security.py tests/test_mcp_server.py -q
   ```
 - 预期证据：受审计 manifest SHA-256 与源文件 SHA-256 全部匹配、源轨迹独立重算覆盖率与排除计数逐项对拍通过、反例测试通过、实际运行 `agenteval gate`（通过与退化拦截）与真实 `agenteval mcp` `stdio` 调用 `tools/list` + `get_decision_point_report` 读取 `v12_dp_eval_deepseek.json` 通过、密钥扫描 0 泄露、全量 `ruff`/`format`/`pytest` 全绿，并经 Codex CLI 独立代码终审 **`APPROVE`**（外部审查结果记录在 `acceptance.md`，不替代上述确定性命令证据）。
+
+### T-031 — 本地编码会话只读导出与隐私清洗脚本（`scripts/export_local_sessions.py`）
+
+- 状态：`done`
+- 前置依赖：`T-028`（可与 `T-029`/`T-030` 并行，不阻塞公开集实测）
+- 涉及文件：`.gitignore`, `scripts/export_local_sessions.py`, `tests/test_export_local_sessions.py`
+- 实现动作：
+  1. `.gitignore` 保持忽略 `data/exports/`，防止本地会话误提交；
+  2. 实现只读导出脚本 `scripts/export_local_sessions.py`（≤ 450 行）：解析 Claude Code 与 Codex JSONL、过滤 `isSidechain` 支线与 compaction 总结轮次、剥离 `thinking`/`reasoning` 块、先全量执行 `SecretRedactor` / `redact_deep` + `[WORKSPACE]`/`[HOME]`/`[EMAIL]`/`[IP]` 脱敏再按普通 `4,000`（`1,500+2,500`）/ 报错 `8,000`（`2,500+5,500`）字符留头留尾裁剪、输出标准 `passive_messages` JSONL 至 `data/exports/local_sessions/`（支持 `--source`、`--limit`、`--dry-run`）；
+  3. 编写 `tests/test_export_local_sessions.py` 覆盖两类方言解析、支线/压缩/思考链过滤、跨截断边界密钥与 PII 脱敏、报错放宽 `8,000` 裁剪、源只读零修改，以及与 `agenteval run --benchmark custom --adapter passive_messages` 端到端导入验证。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_export_local_sessions.py tests/test_security.py -q`
+- 预期证据：全部单测通过、零密钥/PII 泄露、产出 JSONL 可直接导入为合法 `EvalBundle` 并被 `agenteval mine` 消费。

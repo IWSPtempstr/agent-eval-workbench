@@ -1,4 +1,4 @@
-"""Stdio MCP diagnostic server exposing 7 read-only tools, replay facade, and 2 skill prompts."""
+"""Stdio MCP diagnostic server exposing 9 read-only tools, replay facade, and 2 skill prompts."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from agent_eval_workbench.analysis import (
     ReplayPolicy,
     SharedBudgetLedger,
     get_calibration,
+    get_decision_point_report,
     get_metrics,
     get_state_diff,
     get_trace_slice,
@@ -49,6 +50,7 @@ _TOOL_ALLOWED_KEYS: dict[str, frozenset[str]] = {
     "get_violations": frozenset({"bundle_path", "trace_id"}),
     "get_state_diff": frozenset({"bundle_path", "trace_id"}),
     "verify_citations": frozenset({"bundle_path", "citations"}),
+    "get_decision_point_report": frozenset({"path"}),
     "run_counterfactual_replay": frozenset(
         {"bundle_path", "trace_id", "from_step", "intervention", "trials"}
     ),
@@ -196,7 +198,7 @@ def create_mcp_server(
     replay_policy: ReplayPolicy | None = None,
     redactor: SecretRedactor | None = None,
 ) -> FastMCP:
-    """Build a configured FastMCP server with 8 tools and 2 verbatim skill prompts."""
+    """Build a configured FastMCP server with 9 tools and 2 verbatim skill prompts."""
     active_redactor = redactor or SecretRedactor()
     validated_root = validate_root_dir(root_dir)
     policy = replay_policy or ReplayPolicy(allow_live=False)
@@ -277,6 +279,11 @@ def create_mcp_server(
     def tool_get_state_diff(bundle_path: str, trace_id: str) -> dict[str, Any]:
         """Return terminal_state_diff, guardrail_violated, and hashes for a trace."""
         return _run_sync(get_state_diff, bundle_path, trace_id)
+
+    @server.tool(name="get_decision_point_report")
+    def tool_get_decision_point_report(path: str) -> dict[str, Any]:
+        """Read a redacted decision-point benchmark or dual-axis evaluation report."""
+        return _run_sync(get_decision_point_report, path)
 
     @server.tool(name="verify_citations")
     def tool_verify_citations(

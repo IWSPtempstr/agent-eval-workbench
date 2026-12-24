@@ -15,6 +15,7 @@ runs/
 data/cache/
 data/raw/
 data/downloads/
+data/exports/
 *.sqlite
 *.sqlite3
 *.db

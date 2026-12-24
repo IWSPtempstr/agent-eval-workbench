@@ -1,0 +1,425 @@
+"""Decision-point single-turn continuation runner over redacted prefix messages."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from agent_eval_workbench.security import SecretRedactor
+
+if TYPE_CHECKING:
+    from agent_eval_workbench.schemas.decision_point import DecisionPointInstance
+
+
+def _canonical_text(payload: Any) -> str:
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+
+
+def _run_awaitable(awaitable: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(awaitable)
+    box: dict[str, Any] = {}
+
+    def runner() -> None:
+        try:
+            box["value"] = asyncio.run(awaitable)
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    thread = threading.Thread(target=runner)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _parse_json_object(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = [line for line in text.splitlines() if not line.strip().startswith("```")]
+        text = "\n".join(lines).strip()
+    for candidate in (text, text[text.find("{") : text.rfind("}") + 1]):
+        try:
+            loaded = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(loaded, Mapping):
+            return dict(loaded)
+    return None
+
+
+def _valid_quality(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 5:
+        return value
+    return None
+
+
+@dataclass(frozen=True)
+class ContinuationResult:
+    """Single-turn response generated for one decision-point instance."""
+
+    instance_id: str
+    evaluated_model: str
+    response_content: str | None
+    response_tool_calls: tuple[dict[str, Any], ...] = ()
+    cost_usd: float | None = None
+
+
+def _format_tool_call(call: Mapping[str, Any], fallback_id: str) -> dict[str, Any]:
+    if "function" in call and isinstance(call["function"], Mapping) and call.get("id"):
+        fn = call["function"]
+        args = fn.get("arguments", "{}")
+        args_str = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+        return {
+            "id": str(call["id"]),
+            "type": "function",
+            "function": {"name": str(fn.get("name") or "tool"), "arguments": args_str},
+        }
+    call_id = str(call.get("id") or call.get("call_id") or fallback_id)
+    name = str(call.get("tool_name") or call.get("name") or "tool")
+    raw_args = call.get("arguments", {})
+    args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, ensure_ascii=False)
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": args_str},
+    }
+
+
+def _prefix_messages(instance: Any, redactor: SecretRedactor) -> list[dict[str, Any]]:
+    prefix = (
+        instance.get("prefix_messages", ())
+        if isinstance(instance, Mapping)
+        else getattr(instance, "prefix_messages", ())
+    )
+    messages: list[dict[str, Any]] = []
+    for step_pos, item in enumerate(prefix):
+        data = item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+        role = str(data.get("role") or "user")
+        content = data.get("content")
+        text = redactor.redact_text(content) if isinstance(content, str) else ""
+        if data.get("error"):
+            err_text = json.dumps(redactor.redact_obj(dict(data["error"])), ensure_ascii=False)
+            text = f"{text}\n[error] {err_text}".strip()
+        calls = data.get("tool_calls") or []
+        outputs = data.get("tool_outputs") or []
+        if role == "assistant" and calls:
+            formatted_calls = [
+                _format_tool_call(
+                    redactor.redact_obj(dict(call)),
+                    f"call_{step_pos}_{idx}",
+                )
+                for idx, call in enumerate(calls)
+                if isinstance(call, Mapping)
+            ]
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": text or None,
+                    "tool_calls": formatted_calls,
+                }
+            )
+            for idx, call_obj in enumerate(formatted_calls):
+                if idx < len(outputs) and isinstance(outputs[idx], Mapping):
+                    out_payload = redactor.redact_obj(dict(outputs[idx]))
+                    out_content = out_payload.get("output", out_payload)
+                    out_str = (
+                        out_content
+                        if isinstance(out_content, str)
+                        else json.dumps(out_content, ensure_ascii=False)
+                    )
+                else:
+                    out_str = "{}"
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_obj["id"],
+                        "content": out_str,
+                    }
+                )
+        else:
+            messages.append({"role": role, "content": text})
+    return messages
+
+
+def _response_fields(raw: Any) -> tuple[str | None, tuple[dict[str, Any], ...]]:
+    if isinstance(raw, Mapping):
+        if isinstance(raw.get("choices"), list):
+            try:
+                message = raw["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError):
+                return None, ()
+            if isinstance(message, Mapping):
+                content = message.get("content")
+                calls = message.get("tool_calls") or ()
+                return (
+                    content if isinstance(content, str) else None,
+                    tuple(dict(call) for call in calls if isinstance(call, Mapping)),
+                )
+        content = raw.get("response_content", raw.get("content"))
+        calls = raw.get("response_tool_calls", raw.get("tool_calls")) or ()
+        return (
+            content if isinstance(content, str) else None,
+            tuple(dict(call) for call in calls if isinstance(call, Mapping)),
+        )
+    if isinstance(raw, str):
+        return raw, ()
+    content = getattr(raw, "response_content", getattr(raw, "content", None))
+    calls = getattr(raw, "response_tool_calls", getattr(raw, "tool_calls", ())) or ()
+    return (
+        content if isinstance(content, str) else None,
+        tuple(dict(call) for call in calls if isinstance(call, Mapping)),
+    )
+
+
+def _call_caller_sync(caller: Any, messages: Sequence[Mapping[str, Any]]) -> Any:
+    complete = getattr(caller, "complete", None)
+    if callable(complete):
+        raw = complete(messages)
+    elif callable(getattr(caller, "generate", None)):
+        raw = caller.generate(messages)
+    elif callable(caller):
+        try:
+            raw = caller(messages)
+        except TypeError:
+            raw = caller(_canonical_text(list(messages)))
+    else:
+        raise TypeError("continuation caller must be callable or expose complete()")
+    if inspect.isawaitable(raw):
+        raw = _run_awaitable(raw)
+    return raw
+
+
+class DecisionPointContinuationRunner:
+    """Generate exactly one continuation turn from redacted prefix messages per instance."""
+
+    def __init__(
+        self,
+        caller: Any = None,
+        *,
+        llm: Any = None,
+        evaluated_model: str | None = None,
+        model: str | None = None,
+        ledger: Any = None,
+        max_budget_usd: float = 10.0,
+        pricing: Mapping[str, Any] | None = None,
+        max_tokens: int = 512,
+        offline: bool | None = None,
+        cassette_store: Any = None,
+        gateway_client: Any = None,
+        gateway_config: Any = None,
+        redactor: SecretRedactor | None = None,
+    ) -> None:
+        self._caller = caller if caller is not None else llm
+        self._evaluated_model = evaluated_model or model
+        self._ledger = ledger
+        self._max_budget_usd = max_budget_usd
+        self._pricing = dict(pricing) if pricing is not None else None
+        self._max_tokens = int(max_tokens)
+        self._offline = offline
+        self._cassette_store = cassette_store
+        self._gateway_client = gateway_client
+        self._gateway_config = gateway_config
+        self._redactor = redactor or SecretRedactor()
+
+    def _resolve(self) -> tuple[Any, bool, str]:
+        caller = self._caller
+        offline = self._offline
+        if caller is None and self._gateway_client is not None:
+            caller = self._gateway_client
+        if caller is None and (
+            self._cassette_store is not None or self._gateway_config is not None
+        ):
+            from agent_eval_workbench.datasets.decision_point_mining import (
+                make_cassette_store_responder,
+            )
+            from agent_eval_workbench.gateway.client import GatewayConfig, GatewayLLMClient
+
+            responder = (
+                make_cassette_store_responder(self._cassette_store)
+                if self._cassette_store is not None
+                else None
+            )
+            config = self._gateway_config
+            if config is None:
+                config = GatewayConfig(
+                    offline=True if offline is None else bool(offline),
+                    cassette_responder=responder,
+                )
+            else:
+                if not isinstance(config, GatewayConfig):
+                    config = GatewayConfig(**dict(config))
+                if responder is not None and config.cassette_responder is None:
+                    config = config.model_copy(update={"cassette_responder": responder})
+                if responder is not None and offline is None:
+                    config = config.model_copy(update={"offline": True})
+            caller = GatewayLLMClient(config)
+        if caller is None:
+            raise ValueError("DecisionPointContinuationRunner requires a model caller")
+        if offline is None:
+            offline = bool(getattr(getattr(caller, "config", None), "offline", False))
+        model_name = (
+            self._evaluated_model
+            or getattr(getattr(caller, "config", None), "model", None)
+            or getattr(caller, "model", None)
+            or getattr(caller, "model_name", None)
+            or "evaluated-model"
+        )
+        return caller, bool(offline), str(model_name)
+
+    def run_instance(
+        self, instance: DecisionPointInstance, *, model: str | None = None, ledger: Any = None
+    ) -> ContinuationResult:
+        from agent_eval_workbench.datasets.decision_point import MiningBudgetLedger
+        from agent_eval_workbench.datasets.decision_point_mining import _extract_content_and_cost
+
+        caller, offline, default_model = self._resolve()
+        active_ledger = ledger if ledger is not None else self._ledger
+        if active_ledger is None:
+            active_ledger = MiningBudgetLedger(self._max_budget_usd)
+        messages = _prefix_messages(instance, self._redactor)
+        upper_bound = 0.0
+        if self._pricing is not None and not offline:
+            input_tokens = max(1, len(_canonical_text(messages)) // 4)
+            upper_bound = active_ledger.estimate_upper_bound_usd(
+                input_tokens,
+                int(self._pricing.get("max_output_tokens", self._max_tokens)),
+                self._pricing.get("input_price_per_token"),
+                self._pricing.get("output_price_per_token"),
+            )
+        active_ledger.reserve(upper_bound)
+        try:
+            raw = _call_caller_sync(caller, messages)
+        except BaseException:
+            try:
+                active_ledger.settle(upper_bound, None)
+            except BaseException:
+                pass
+            raise
+        _content, actual_cost = _extract_content_and_cost(
+            raw, offline=offline, pricing=self._pricing
+        )
+        active_ledger.settle(upper_bound, actual_cost)
+        content, tool_calls = _response_fields(raw)
+        redacted_content = self._redactor.redact_text(content) if content is not None else None
+        redacted_calls = tuple(dict(self._redactor.redact_obj(dict(call))) for call in tool_calls)
+        cost = actual_cost if isinstance(actual_cost, (int, float)) else None
+        return ContinuationResult(
+            instance_id=instance.instance_id,
+            evaluated_model=model or default_model,
+            response_content=redacted_content,
+            response_tool_calls=redacted_calls,
+            cost_usd=float(cost) if cost is not None and cost == cost else None,
+        )
+
+    def run(self, target: Any, *, model: str | None = None, ledger: Any = None) -> Any:
+        instances = None
+        if isinstance(target, Mapping):
+            instances = target.get("instances")
+            if instances is None and "instance_id" in target:
+                from agent_eval_workbench.schemas.decision_point import DecisionPointInstance
+
+                instance = DecisionPointInstance.model_validate(dict(target))
+                return self.run_instance(instance, model=model, ledger=ledger)
+        elif getattr(target, "instances", None) is not None:
+            instances = target.instances
+        elif getattr(target, "instance_id", None) is not None:
+            return self.run_instance(target, model=model, ledger=ledger)
+        if instances is None:
+            raise TypeError("run requires a DecisionPointInstance or benchmark with instances")
+        return [self.run_instance(item, model=model, ledger=ledger) for item in instances]
+
+    generate = run_instance
+    complete = run_instance
+    run_benchmark = run
+
+
+def active_runner_evaluated_model(runner: Any) -> str | None:
+    if runner is None:
+        return None
+    value = getattr(runner, "_evaluated_model", None)
+    if isinstance(value, str) and value:
+        return value
+    try:
+        _caller, _offline, model_name = runner._resolve()  # type: ignore[attr-defined]
+        return model_name
+    except (AttributeError, ValueError):
+        return None
+
+
+def _coerce_continuation(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {"response_content": None, "response_tool_calls": (), "evaluated_model": None}
+    if hasattr(value, "model_dump") and not isinstance(value, Mapping):
+        value = value.model_dump(mode="json")
+    if isinstance(value, Mapping):
+        content = value.get("response_content", value.get("content"))
+        calls = value.get("response_tool_calls", value.get("tool_calls")) or ()
+        return {
+            "instance_id": value.get("instance_id"),
+            "response_content": content if isinstance(content, str) else None,
+            "response_tool_calls": tuple(dict(call) for call in calls if isinstance(call, Mapping)),
+            "evaluated_model": value.get("evaluated_model", value.get("model")),
+            "cost_usd": value.get("cost_usd"),
+        }
+    if isinstance(value, str):
+        return {
+            "response_content": value,
+            "response_tool_calls": (),
+            "evaluated_model": None,
+            "cost_usd": None,
+        }
+    content = getattr(value, "response_content", getattr(value, "content", None))
+    calls = getattr(value, "response_tool_calls", getattr(value, "tool_calls", ())) or ()
+    return {
+        "instance_id": getattr(value, "instance_id", None),
+        "response_content": content if isinstance(content, str) else None,
+        "response_tool_calls": tuple(dict(call) for call in calls if isinstance(call, Mapping)),
+        "evaluated_model": getattr(value, "evaluated_model", getattr(value, "model", None)),
+        "cost_usd": getattr(value, "cost_usd", None),
+    }
+
+
+def _continuations_by_id(continuations: Any, benchmark: Any) -> dict[str, Any]:
+    if continuations is not None and (
+        hasattr(continuations, "run_instance") or hasattr(continuations, "run")
+    ):
+        continuations = continuations.run(benchmark)
+    if continuations is None:
+        return {}
+    if isinstance(continuations, Mapping):
+        if "continuations" in continuations and not any(
+            key in continuations for key in ("response_content", "content", "instance_id")
+        ):
+            return _continuations_by_id(continuations["continuations"], benchmark)
+        return dict(continuations)
+    if isinstance(continuations, (list, tuple)):
+        mapped: dict[str, Any] = {}
+        for index, item in enumerate(continuations):
+            coerced = _coerce_continuation(item)
+            instance_id = coerced.get("instance_id")
+            if not isinstance(instance_id, str) and index < len(benchmark.instances):
+                instance_id = benchmark.instances[index].instance_id
+            if isinstance(instance_id, str):
+                mapped[instance_id] = item
+        return mapped
+    coerced = _coerce_continuation(continuations)
+    if isinstance(coerced.get("instance_id"), str):
+        return {coerced["instance_id"]: continuations}
+    if len(benchmark.instances) == 1:
+        return {benchmark.instances[0].instance_id: continuations}
+    return {}

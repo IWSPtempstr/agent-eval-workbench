@@ -504,10 +504,79 @@ def list_failures(
     )
 
 
+def get_decision_point_report(
+    path: str,
+    *,
+    root_dir: Path | None = None,
+    redactor: SecretRedactor | None = None,
+) -> dict[str, Any]:
+    """Read a strict, redacted summary of a decision-point benchmark or evaluation artifact."""
+
+    active = _active(redactor)
+    _resolved, doc = resolve_and_read_json(path, root_dir=root_dir)
+    if not isinstance(doc, Mapping):
+        raise AnalysisError("unsupported_format", "decision point document must be a JSON object")
+    source_format = doc.get("source_format")
+    if source_format == "decision_point_benchmark":
+        spec = doc.get("spec") if isinstance(doc.get("spec"), Mapping) else {}
+        instances = doc.get("instances") if isinstance(doc.get("instances"), list) else []
+        result: dict[str, Any] = {
+            "status": "ok",
+            "source_format": "decision_point_benchmark",
+            "benchmark_sha256": doc.get("benchmark_sha256"),
+            "spec": {
+                "behavior_name": spec.get("behavior_name"),
+                "frame": spec.get("frame"),
+                "source": spec.get("source"),
+                "reviewer_approved": spec.get("reviewer_approved"),
+                "reviewer_score": spec.get("reviewer_score"),
+            },
+            "seed": doc.get("seed"),
+            "instance_count": len(instances),
+            "source_bundle_sha256s": doc.get("source_bundle_sha256s", []),
+            "sample_instances": instances[:10],
+        }
+        return redact_deep(result, active)
+    if source_format == "decision_point_eval":
+        calibration = doc.get("calibration")
+        verdicts = doc.get("verdicts") if isinstance(doc.get("verdicts"), list) else []
+        result = {
+            "status": "ok",
+            "source_format": "decision_point_eval",
+            "evaluation_sha256": doc.get("evaluation_sha256"),
+            "benchmark_sha256": doc.get("benchmark_sha256"),
+            "evaluated_model": doc.get("evaluated_model"),
+            "seed": doc.get("seed"),
+            "total_instances": doc.get("total_instances"),
+            "gradable_for_violation_count": doc.get("gradable_for_violation_count"),
+            "pass_count": doc.get("pass_count"),
+            "fail_count": doc.get("fail_count"),
+            "avoided_violation_but_low_quality_count": doc.get(
+                "avoided_violation_but_low_quality_count"
+            ),
+            "inconclusive_count": doc.get("inconclusive_count"),
+            "ungradable_count": doc.get("ungradable_count"),
+            "raw_violation_rate": doc.get("raw_violation_rate"),
+            "pass_rate": doc.get("pass_rate"),
+            "inconclusive_rate": doc.get("inconclusive_rate"),
+            "ungradable_rate": doc.get("ungradable_rate"),
+            "calibration": calibration,
+            "cost_usd": doc.get("cost_usd"),
+            "sample_verdicts": verdicts[:10],
+        }
+        return redact_deep(result, active)
+    raise AnalysisError(
+        "unsupported_format",
+        "unsupported decision point document format: expected "
+        "decision_point_benchmark or decision_point_eval",
+    )
+
+
 __all__ = [
     "ReplayPolicy",
     "SharedBudgetLedger",
     "get_calibration",
+    "get_decision_point_report",
     "get_metrics",
     "get_state_diff",
     "get_trace_slice",

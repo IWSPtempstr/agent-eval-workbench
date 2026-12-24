@@ -39,10 +39,34 @@ from agent_eval_workbench.evaluation.trajectory_match import (
     normalize_arguments,
 )
 
+_LAZY_EXPORTS: dict[str, str] = {
+    "ContinuationResult": "agent_eval_workbench.evaluation.decision_point_judge",
+    "DecisionPointCalibrationSummary": "agent_eval_workbench.schemas.decision_point",
+    "DecisionPointContinuationRunner": "agent_eval_workbench.evaluation.decision_point_judge",
+    "DualAxisDecisionPointJudge": "agent_eval_workbench.evaluation.decision_point_judge",
+    "calibrate_decision_point_violations": "agent_eval_workbench.evaluation.decision_point_judge",
+}
+
+
+def __getattr__(name: str):
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
 __all__ = [
     "ArgMatchMode",
     "ComparisonResult",
+    "ContinuationResult",
+    "DecisionPointCalibrationSummary",
+    "DecisionPointContinuationRunner",
     "DirectionalVerdict",
+    "DualAxisDecisionPointJudge",
     "EvidenceAnchor",
     "GuardrailRule",
     "HybridJudgeEvaluator",
@@ -65,6 +89,7 @@ __all__ = [
     "TrajectoryMatchMode",
     "TrajectoryMatchResult",
     "arguments_match",
+    "calibrate_decision_point_violations",
     "compare_raw_vs_hybrid",
     "compute_cohens_kappa",
     "normalize_arguments",

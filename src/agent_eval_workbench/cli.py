@@ -14,6 +14,7 @@ from agent_eval_workbench.cli_calibrate import execute_calibrate
 from agent_eval_workbench.cli_common import run_guarded
 from agent_eval_workbench.cli_gate import execute_diff, execute_gate
 from agent_eval_workbench.cli_mcp import mcp_cmd, skills_app
+from agent_eval_workbench.cli_mine import execute_eval_dp, execute_mine
 from agent_eval_workbench.cli_replay import execute_replay
 from agent_eval_workbench.cli_run import execute_run
 from agent_eval_workbench.server.proxy import ProxyConfig, create_proxy_app
@@ -365,6 +366,25 @@ def gate_cmd(
         int, typer.Option("--max-guardrail-violations", help="Max guardrail violations.")
     ] = 0,
     markdown: Annotated[bool, typer.Option("--markdown", help="Print GFM summary table.")] = False,
+    max_violation_rate: Annotated[
+        float | None,
+        typer.Option(
+            "--max-violation-rate",
+            help="Decision-point gate: max calibrated/raw violation rate.",
+        ),
+    ] = None,
+    min_pass_rate: Annotated[
+        float | None,
+        typer.Option("--min-pass-rate", help="Decision-point gate: min pass rate."),
+    ] = None,
+    max_inconclusive_rate: Annotated[
+        float | None,
+        typer.Option("--max-inconclusive-rate", help="Decision-point gate: max inconclusive rate."),
+    ] = None,
+    max_ungradable_rate: Annotated[
+        float | None,
+        typer.Option("--max-ungradable-rate", help="Decision-point gate: max ungradable rate."),
+    ] = None,
 ) -> None:
     """Evaluate CI quality and FinOps thresholds, returning exit code 0 or 1."""
 
@@ -382,6 +402,109 @@ def gate_cmd(
             max_cost_per_solved=max_cost_per_solved,
             max_guardrail_violations=max_guardrail_violations,
             markdown=markdown,
+            max_violation_rate=max_violation_rate,
+            min_pass_rate=min_pass_rate,
+            max_inconclusive_rate=max_inconclusive_rate,
+            max_ungradable_rate=max_ungradable_rate,
+        )
+
+    run_guarded(action)
+
+
+@app.command("mine")
+def mine_cmd(
+    out: Annotated[Path, typer.Option("--out", help="Output decision_point_benchmark JSON path.")],
+    input_paths: Annotated[
+        list[Path] | None,
+        typer.Option("--input", help="Input .eval.json bundle (repeatable, 1+)."),
+    ] = None,
+    query: Annotated[str | None, typer.Option("--query", help="Behavior query.")] = None,
+    behavior_id: Annotated[
+        str | None, typer.Option("--behavior-id", help="Catalog behavior id.")
+    ] = None,
+    k_min: Annotated[int, typer.Option("--k-min", help="Minimum instances.")] = 5,
+    k_max: Annotated[int, typer.Option("--k-max", help="Maximum instances.")] = 50,
+    max_rounds: Annotated[int, typer.Option("--max-rounds", help="Max synthesis rounds.")] = 3,
+    max_candidates: Annotated[int, typer.Option("--max-candidates", help="Max candidates.")] = 50,
+    max_budget_usd: Annotated[
+        float, typer.Option("--max-budget-usd", help="Hard mining budget in USD.")
+    ] = 0.50,
+    seed: Annotated[int, typer.Option("--seed", help="Deterministic seed.")] = 42,
+    strong_model: Annotated[
+        str | None, typer.Option("--strong-model", help="Strong model.")
+    ] = None,
+    fast_model: Annotated[str | None, typer.Option("--fast-model", help="Fast model.")] = None,
+    reviewer_model: Annotated[
+        str | None, typer.Option("--reviewer-model", help="Reviewer model.")
+    ] = None,
+    cassette: Annotated[
+        Path | None, typer.Option("--cassette", help="Cassette file or directory.")
+    ] = None,
+    offline: Annotated[bool, typer.Option("--offline", help="Offline cassette replay.")] = False,
+) -> None:
+    """Mine a decision-point behavior benchmark from input evaluation bundles."""
+
+    def action() -> int:
+        return execute_mine(
+            input_paths,
+            query=query,
+            behavior_id=behavior_id,
+            out=out,
+            k_min=k_min,
+            k_max=k_max,
+            max_rounds=max_rounds,
+            max_candidates=max_candidates,
+            max_budget_usd=max_budget_usd,
+            seed=seed,
+            strong_model=strong_model,
+            fast_model=fast_model,
+            reviewer_model=reviewer_model,
+            cassette=cassette,
+            offline=offline,
+        )
+
+    run_guarded(action)
+
+
+@app.command("eval-dp")
+def eval_dp_cmd(
+    benchmark: Annotated[
+        Path, typer.Option("--benchmark", help="Decision-point benchmark JSON path.")
+    ],
+    out: Annotated[Path, typer.Option("--out", help="Output decision_point_eval JSON path.")],
+    model: Annotated[
+        str | None, typer.Option("--model", help="Evaluated continuation model.")
+    ] = "evaluated-model",
+    judge_models: Annotated[
+        list[str] | None,
+        typer.Option("--judge-model", help="Judge model (repeatable for a panel)."),
+    ] = None,
+    calibration_labels: Annotated[
+        Path | None,
+        typer.Option("--calibration-labels", help="Optional human calibration labels JSON."),
+    ] = None,
+    seed: Annotated[int, typer.Option("--seed", help="Deterministic seed.")] = 42,
+    max_budget_usd: Annotated[
+        float, typer.Option("--max-budget-usd", help="Hard evaluation budget in USD.")
+    ] = 0.50,
+    cassette: Annotated[
+        Path | None, typer.Option("--cassette", help="Cassette file or directory.")
+    ] = None,
+    offline: Annotated[bool, typer.Option("--offline", help="Offline cassette replay.")] = False,
+) -> None:
+    """Evaluate single-turn decision-point continuations and write a dual-axis evaluation."""
+
+    def action() -> int:
+        return execute_eval_dp(
+            benchmark,
+            model=model,
+            out=out,
+            judge_models=judge_models,
+            calibration_labels=calibration_labels,
+            seed=seed,
+            max_budget_usd=max_budget_usd,
+            cassette=cassette,
+            offline=offline,
         )
 
     run_guarded(action)

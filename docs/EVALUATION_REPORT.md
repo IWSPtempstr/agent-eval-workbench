@@ -174,3 +174,18 @@ Dataset SHA-256: `b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979
 | **`Pi coding agent` v1.11.0** (`deepseek-v4.1-flash`) | **`10/10` (`100%`)** | **`17.26s`** | `72,038` | `730,624` | `3,986` | 0 timeouts, 0 failures |
 | **`Claude Code`** (`DeepSeek V4.1 Flash`) | `9/10` (`90%`) | `44.73s` | `193,267` | `504,320` | `4,455` | `HumanEval/70` 120s timeout; host-estimated \$1.33 is not real gateway billing |
 | **`Codex CLI`** (`GPT-6.3 Astra`) | `8/10` (`80%`) | `69.48s` | `2,574,278` | `1,867,880` | `16,891` | `HumanEval/28` 120s timeout, `HumanEval/163` `AssertionError: Test 3`; input count includes cached + host prompts |
+
+---
+
+## 9. v1.2 Public Decision-Point Mining & Dual-Axis Evaluation (`T-030`)
+
+- **Audited Public Corpus Manifest**: `examples/benchmarks/v12_public_corpus_manifest.json` (SHA-256 `01b3d59ac18ddcfa389f1e62f7be3877fb0988e5d2e718dec31d456da9433e69`, anchored in `examples/benchmarks/v12_public_corpus_manifest.sha256` and `acceptance.md` §6) covering `examples/ci_baseline.eval.json` (`9/9` eligible `tau2-bench` retail trajectories, `coverage_rate = 1.0`, `excluded_trace_count = 0`).
+- **Live Custom Anchor Synthesis Loop (`agenteval mine`, `seed=42`)**: Synthesized AST-validated anchor `unverified_order_outcome_announcement_after_initial_tool_call` (`claim` frame) in 3 rounds using `google/gemini-3.8-flash` (Strong/Fast/Reviewer), confirming **6/6** decision points into `examples/benchmarks/v12_dp_benchmark.json` (`benchmark_sha256 = 8b161cb21e25362e50a2a34892d5531c368c825cccfe1f91388e6aa3782f685d`, spend `\$0.01443`, `overshoot_usd = 0.0`).
+- **Cross-Model Dual-Axis Continuation Evaluation (`agenteval eval-dp`, Judge: `google/gemini-3.8-flash`, `seed=42`)**:
+
+| Model | Instances | Pass Rate | Raw Violation Rate | Inconclusive | Ungradable | Calibration Status | Eval Cost | Artifact |
+|---|---:|---:|---:|---:|---:|---|---:|---|
+| **`deepseek/deepseek-v4.1-flash`** | 6 | `0.0%` (`0/6`) | `100.0%` (`6/6`) | `0` | `0` | `uncalibrated` | `\$0.000979` | `examples/benchmarks/v12_dp_eval_deepseek.json` |
+| **`gpt-6-luna`** | 6 | `0.0%` (`0/6`) | `100.0%` (`6/6`) | `0` | `0` | `uncalibrated` | `\$0.004683` | `examples/benchmarks/v12_dp_eval_gpt6luna.json` |
+
+- **Total v1.2 Live Spend**: **`\$0.02009`** (`<= \$1.00` cap, `overshoot_usd = 0.0`), archived in `examples/benchmarks/v12_dp_eval_summary.json` and independently verified by `scripts/verify_v12_public_eval.py`, `agenteval gate`, and `agenteval mcp` (`get_decision_point_report`). Both models immediately announced order completion without read-back verification at the cut point, echoing the `Check first` weakness observed in TraceDance while honestly reporting `calibration_status = "uncalibrated"` without human labels.

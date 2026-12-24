@@ -1,5 +1,11 @@
 """Sandbox, cassette storage, and deterministic environment utilities."""
 
+from agent_eval_workbench.sandbox.anchor_sandbox import (
+    AnchorAstValidator,
+    AnchorCandidate,
+    AnchorSandboxError,
+    AnchorSubprocessRunner,
+)
 from agent_eval_workbench.sandbox.cassette import (
     CassetteError,
     CassetteImmutableError,
@@ -33,6 +39,10 @@ from agent_eval_workbench.sandbox.user_simulator import (
 )
 
 __all__ = [
+    "AnchorAstValidator",
+    "AnchorCandidate",
+    "AnchorSandboxError",
+    "AnchorSubprocessRunner",
     "CassetteError",
     "CassetteImmutableError",
     "CassetteIntegrityError",

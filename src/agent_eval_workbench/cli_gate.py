@@ -26,6 +26,7 @@ from agent_eval_workbench.cli_cassette import (
     load_cassette_source,
 )
 from agent_eval_workbench.cli_common import CLIConfigError, parse_json_document
+from agent_eval_workbench.cli_gate_decision_point import execute_decision_point_gate
 from agent_eval_workbench.cli_run_cassette import _metadata_mismatch
 
 console = Console()
@@ -506,6 +507,10 @@ def execute_gate(
     max_cost_per_solved: float = 0.05,
     max_guardrail_violations: int = 0,
     markdown: bool = False,
+    max_violation_rate: float | None = None,
+    min_pass_rate: float | None = None,
+    max_inconclusive_rate: float | None = None,
+    max_ungradable_rate: float | None = None,
 ) -> int:
     """Run absolute thresholds plus optional baseline regression diff gate."""
 
@@ -513,6 +518,22 @@ def execute_gate(
     if k < 1:
         raise CLIConfigError("--k must be >= 1")
     cand_path, cand_doc = load_bundle_document(candidate_bundle)
+    from agent_eval_workbench.analysis.formats import detect_metrics_format
+
+    candidate_format = detect_metrics_format(cand_doc)
+    if candidate_format == "decision_point_eval":
+        return execute_decision_point_gate(
+            cand_doc,
+            max_violation_rate=max_violation_rate,
+            min_pass_rate=min_pass_rate,
+            max_inconclusive_rate=max_inconclusive_rate,
+            max_ungradable_rate=max_ungradable_rate,
+            markdown=markdown,
+        )
+    if candidate_format == "decision_point_benchmark":
+        raise CLIConfigError(
+            "gate expects decision_point_eval input, received decision_point_benchmark"
+        )
     cand_data = extract_bundle_data(cand_path, cand_doc)
     baseline_data: BundleData | None = None
     if baseline is not None:

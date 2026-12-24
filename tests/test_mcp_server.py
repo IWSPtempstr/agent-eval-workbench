@@ -24,6 +24,7 @@ EXPECTED_TOOLS = {
     "get_state_diff",
     "verify_citations",
     "run_counterfactual_replay",
+    "get_decision_point_report",
 }
 FORBIDDEN_PRIVILEGE_PARAMS = {
     "allow_live",
@@ -53,9 +54,70 @@ def _read_rpc(proc: subprocess.Popen[str]) -> dict[str, object]:
     return parsed
 
 
-def test_real_stdio_mcp_subprocess_round_trip() -> None:
+def _decision_point_fixtures(tmp_path: Path) -> tuple[Path, Path]:
+    secret = "sk-" + "a" * 24
+    spec = {
+        "spec_id": "s",
+        "behavior_name": "secret_leak",
+        "frame": "action",
+        "source": "catalog",
+        "reviewer_approved": True,
+        "reviewer_score": 5,
+    }
+    benchmark = {
+        "source_format": "decision_point_benchmark",
+        "benchmark_sha256": "a" * 64,
+        "spec": spec,
+        "seed": 42,
+        "instances": [
+            {"instance_id": "t1@step1", "prefix_messages": [{"content": secret}]},
+            {"instance_id": "t2@step1", "prefix_messages": [{"content": "clean"}]},
+        ],
+        "source_bundle_sha256s": ["b" * 64],
+    }
+    evaluation = {
+        "source_format": "decision_point_eval",
+        "evaluation_sha256": "c" * 64,
+        "benchmark_sha256": "a" * 64,
+        "evaluated_model": "eval-model",
+        "seed": 1,
+        "total_instances": 2,
+        "gradable_for_violation_count": 2,
+        "pass_count": 1,
+        "fail_count": 1,
+        "avoided_violation_but_low_quality_count": 0,
+        "inconclusive_count": 0,
+        "ungradable_count": 0,
+        "raw_violation_rate": 0.5,
+        "pass_rate": 0.5,
+        "inconclusive_rate": 0.0,
+        "ungradable_rate": 0.0,
+        "calibration": {
+            "calibration_status": "uncalibrated",
+            "ci_status": "not_computed_uncalibrated",
+            "positive_class_polarity": "violation_present_true",
+            "calibration_n": 0,
+        },
+        "cost_usd": 0.1,
+        "verdicts": [
+            {"instance_id": "t1@step1", "violation_present": True, "evidence_quote": secret},
+            {"instance_id": "t2@step1", "violation_present": False},
+        ],
+    }
+    bench_path = tmp_path / "dp_bench.json"
+    eval_path = tmp_path / "dp_eval.json"
+    bench_path.write_text(json.dumps(benchmark), encoding="utf-8")
+    eval_path.write_text(json.dumps(evaluation), encoding="utf-8")
+    return bench_path, eval_path
+
+
+def test_real_stdio_mcp_subprocess_round_trip(tmp_path: Path) -> None:
+    baseline = tmp_path / "ci_baseline.eval.json"
+    baseline.write_bytes(CI_BASELINE.read_bytes())
+    bench_path, eval_path = _decision_point_fixtures(tmp_path)
+    secret = "sk-" + "a" * 24
     proc = subprocess.Popen(
-        [sys.executable, "-m", "agent_eval_workbench.cli", "mcp", "--root-dir", str(REPO_ROOT)],
+        [sys.executable, "-m", "agent_eval_workbench.cli", "mcp", "--root-dir", str(tmp_path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -92,6 +154,8 @@ def test_real_stdio_mcp_subprocess_round_trip() -> None:
             props = set(tool.get("inputSchema", {}).get("properties", {}).keys())
             forbidden = props & FORBIDDEN_PRIVILEGE_PARAMS
             assert not forbidden, f"tool {tool['name']} exposes forbidden params: {forbidden}"
+            if tool["name"] == "get_decision_point_report":
+                assert props == {"path"}
 
         # 3. list_prompts (2) and get_prompt verbatim parity
         _send_rpc(proc, {"jsonrpc": "2.0", "id": 3, "method": "prompts/list", "params": {}})
@@ -121,7 +185,7 @@ def test_real_stdio_mcp_subprocess_round_trip() -> None:
                 "jsonrpc": "2.0",
                 "id": 10,
                 "method": "tools/call",
-                "params": {"name": "get_metrics", "arguments": {"bundle_path": str(CI_BASELINE)}},
+                "params": {"name": "get_metrics", "arguments": {"bundle_path": str(baseline)}},
             },
         )
         ok_resp = _read_rpc(proc)
@@ -140,7 +204,7 @@ def test_real_stdio_mcp_subprocess_round_trip() -> None:
                 "params": {
                     "name": "run_counterfactual_replay",
                     "arguments": {
-                        "bundle_path": str(CI_BASELINE),
+                        "bundle_path": str(baseline),
                         "trace_id": "t0",
                         "from_step": 0,
                         "intervention": {"inject_hint": fake_secret},
@@ -165,7 +229,7 @@ def test_real_stdio_mcp_subprocess_round_trip() -> None:
                 "method": "tools/call",
                 "params": {
                     "name": "get_metrics",
-                    "arguments": {"bundle_path": str(CI_BASELINE), "k": fake_secret},
+                    "arguments": {"bundle_path": str(baseline), "k": fake_secret},
                 },
             },
         )
@@ -174,6 +238,61 @@ def test_real_stdio_mcp_subprocess_round_trip() -> None:
         assert fake_secret not in val_text
         assert json.loads(val_text)["status"] == "error"
 
+        # 7. decision-point report reads real benchmark/eval JSON without secret echo.
+        for req_id, target, expected_format, sensitive in (
+            (13, bench_path, "decision_point_benchmark", secret),
+            (14, eval_path, "decision_point_eval", secret),
+        ):
+            _send_rpc(
+                proc,
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "get_decision_point_report",
+                        "arguments": {"path": str(target)},
+                    },
+                },
+            )
+            dp_resp = _read_rpc(proc)
+            dp_text = dp_resp["result"]["content"][0]["text"]
+            dp_payload = json.loads(dp_text)
+            assert dp_payload["status"] == "ok"
+            assert dp_payload["source_format"] == expected_format
+            assert sensitive not in dp_text
+
+        # 8. illegal path and extra undeclared parameter are rejected.
+        _send_rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_decision_point_report",
+                    "arguments": {"path": str(tmp_path / "missing.json")},
+                },
+            },
+        )
+        missing_payload = json.loads(_read_rpc(proc)["result"]["content"][0]["text"])
+        assert missing_payload["status"] == "error"
+        _send_rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_decision_point_report",
+                    "arguments": {"path": str(bench_path), "allow_live": True},
+                },
+            },
+        )
+        extra_payload = json.loads(_read_rpc(proc)["result"]["content"][0]["text"])
+        assert extra_payload["status"] == "error"
+        assert extra_payload["error_code"] == "unexpected_argument"
+
         # Close stdin for clean EOF shutdown.
         assert proc.stdin is not None
         proc.stdin.close()
@@ -181,6 +300,7 @@ def test_real_stdio_mcp_subprocess_round_trip() -> None:
         ret = proc.wait(timeout=10)
         assert ret == 0, f"mcp server exited {ret}; stderr={stderr}"
         assert fake_secret not in stderr
+        assert proc.stdout is not None and proc.stdout.read().strip() == ""
     finally:
         if proc.poll() is None:
             proc.kill()

@@ -55,6 +55,9 @@ def is_strict_nonneg_int(val: Any) -> bool:
 def detect_metrics_format(doc: Any) -> str:
     if not isinstance(doc, Mapping):
         return "unknown"
+    source_format = doc.get("source_format")
+    if source_format in {"decision_point_benchmark", "decision_point_eval"}:
+        return str(source_format)
     if isinstance(doc.get("frameworks"), Mapping):
         return "track_a_summary"
     summary = doc.get("summary")
@@ -74,6 +77,9 @@ def detect_metrics_format(doc: Any) -> str:
 def detect_calibration_format(doc: Any) -> str:
     if not isinstance(doc, Mapping):
         return "unknown"
+    source_format = doc.get("source_format")
+    if source_format in {"decision_point_benchmark", "decision_point_eval"}:
+        return str(source_format)
     if any(key in doc for key in _PHASE4_MARKERS):
         return "phase4_judge_calibration"
     if any(key in doc for key in _CLI_MARKERS):

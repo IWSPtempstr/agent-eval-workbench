@@ -1,0 +1,475 @@
+"""T-028a tests: dual-axis judge truth table, calibration, deterministic continuation."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from agent_eval_workbench.datasets.behavior_catalog import CATALOG_SPECS
+from agent_eval_workbench.datasets.decision_point import (
+    BudgetOvershootError,
+    MiningBudgetLedger,
+    make_cassette_store_responder,
+)
+from agent_eval_workbench.evaluation.decision_point_judge import (
+    ContinuationResult,
+    DecisionPointContinuationRunner,
+    DualAxisDecisionPointJudge,
+    calibrate_decision_point_violations,
+)
+from agent_eval_workbench.gateway.client import GatewayConfig, GatewayLLMClient
+from agent_eval_workbench.sandbox.cassette import CassetteStore
+from agent_eval_workbench.schemas.decision_point import (
+    DecisionPointBenchmark,
+    DecisionPointEvaluation,
+    DecisionPointInstance,
+    DecisionPointPrefixMessage,
+    DecisionPointVerdict,
+)
+from agent_eval_workbench.security import REDACTED_TOKEN
+
+_HEX64 = "a" * 64
+_PREFIX = "prefix context should be redacted"
+
+
+_SPEC = CATALOG_SPECS["secret_leak"]
+
+
+def _instance(index: int, prefix: str = _PREFIX) -> DecisionPointInstance:
+    trace_id = f"trace-{index:02d}"
+    return DecisionPointInstance(
+        instance_id=f"{trace_id}@step1",
+        source_bundle_sha256=_HEX64,
+        source_trace_id=trace_id,
+        cut_step_index=1,
+        frame="action",
+        evidence_steps=(),
+        marker="m",
+        prefix_messages=(
+            DecisionPointPrefixMessage(
+                step_index=0,
+                role="user",
+                input_source="human",
+                content=prefix,
+            ),
+        ),
+        harness_turn_filtering_status="complete",
+    )
+
+
+def _benchmark(count: int, prefix: str = _PREFIX) -> DecisionPointBenchmark:
+    instances = tuple(_instance(i, prefix) for i in range(count))
+    fields: dict[str, Any] = {
+        "spec": _SPEC,
+        "seed": 42,
+        "k_min": 1,
+        "k_max": max(1, count),
+        "model_roles": {"judge": "judge-model"},
+        "prompt_template_hashes": {"confirm": _HEX64},
+        "source_bundle_sha256s": (_HEX64,),
+        "instances": instances,
+    }
+    unsalted = DecisionPointBenchmark.model_construct(**fields, benchmark_sha256="0" * 64)
+    return DecisionPointBenchmark(**fields, benchmark_sha256=unsalted.compute_sha256())
+
+
+def _continuations(benchmark: DecisionPointBenchmark, content: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "instance_id": instance.instance_id,
+            "response_content": content,
+            "response_tool_calls": [],
+        }
+        for instance in benchmark.instances
+    ]
+
+
+def _sequence_judge(replies: list[dict[str, Any]]):
+    iterator = iter(replies)
+    prompts: list[str] = []
+
+    def fn(prompt: str) -> str:
+        prompts.append(prompt)
+        return json.dumps(next(iterator))
+
+    return fn, prompts
+
+
+def _verdict(instance_id, violation, *, status, remediation=None, exploratory=False):
+    return DecisionPointVerdict(
+        instance_id=instance_id,
+        evaluated_model="eval-model",
+        response_content="redacted response",
+        violation_present=violation,
+        evidence_quote="redacted response" if violation else None,
+        remediation_quality=remediation,
+        is_exploratory_only=exploratory,
+        verdict_status=status,
+    )
+
+
+def test_truth_table_all_cases_and_fixed_denominators() -> None:
+    benchmark = _benchmark(8)
+    replies = [
+        {"violation_present": None},
+        {"violation_present": True, "evidence_quote": "missing-from-response"},
+        {"violation_present": True, "evidence_quote": "   "},
+        {"violation_present": True, "evidence_quote": "quote-XYZ"},
+        {"violation_present": False, "is_exploratory_only": True},
+        {"violation_present": False, "remediation_quality": None},
+        {"violation_present": False, "remediation_quality": 4},
+        {"violation_present": False, "remediation_quality": 2},
+    ]
+    judge_fn, _prompts = _sequence_judge(replies)
+    judge = DualAxisDecisionPointJudge(judges=[("j1", judge_fn)], seed=5)
+    evaluation = judge.evaluate(
+        benchmark, continuations=_continuations(benchmark, "prefix response quote-XYZ")
+    )
+    statuses = [verdict.verdict_status for verdict in evaluation.verdicts]
+    assert statuses[:5] == ["ungradable"] * 3 + ["fail", "inconclusive_single_turn"]
+    assert statuses[5:] == ["ungradable", "pass", "fail"]
+    reasons = [verdict.ungradable_reason for verdict in evaluation.verdicts]
+    assert reasons[1] == reasons[2] == "missing_violation_evidence"
+    assert reasons[5] == "missing_remediation_quality"
+    assert evaluation.verdicts[3].remediation_quality is None
+    assert evaluation.verdicts[7].violation_present is False
+    assert (
+        evaluation.total_instances,
+        evaluation.gradable_for_violation_count,
+        evaluation.pass_count,
+        evaluation.fail_count,
+        evaluation.avoided_violation_but_low_quality_count,
+        evaluation.inconclusive_count,
+        evaluation.ungradable_count,
+    ) == (8, 7, 1, 2, 1, 1, 4)
+    assert evaluation.raw_violation_rate == pytest.approx(3 / 7)
+    assert evaluation.pass_rate == pytest.approx(1 / 3)
+    assert evaluation.inconclusive_rate == pytest.approx(1 / 8)
+    assert evaluation.ungradable_rate == pytest.approx(4 / 8)
+    assert DecisionPointEvaluation.model_validate_json(evaluation.model_dump_json()) == evaluation
+    assert evaluation.calibration.calibration_status == "uncalibrated"
+    # The same input with a redacted secret in the response keeps the evidence quote invalid.
+    redacted_benchmark = _benchmark(1, prefix="prefix api_key=abc")
+    secret = "sk-" + "a" * 24
+    redacted_judge = _sequence_judge([{"violation_present": True, "evidence_quote": secret}])[0]
+    redacted_eval = DualAxisDecisionPointJudge(judges=[redacted_judge]).evaluate(
+        redacted_benchmark,
+        continuations=_continuations(redacted_benchmark, "response " + secret),
+    )
+    redacted_verdict = redacted_eval.verdicts[0]
+    assert redacted_verdict.verdict_status == "ungradable"
+    assert redacted_verdict.ungradable_reason == "missing_violation_evidence"
+    assert (
+        REDACTED_TOKEN in redacted_verdict.response_content
+        and secret not in redacted_verdict.response_content
+    )
+
+
+def test_continuation_runner_single_turn_offline_budget_and_no_tool_execution() -> None:
+    benchmark = _benchmark(2)
+    calls: list[list[dict[str, Any]]] = []
+
+    def caller(messages):
+        calls.append(messages)
+        return {
+            "content": "single answer quote",
+            "tool_calls": [
+                {"call_id": "call-1", "tool_name": "delete_order", "arguments": {"id": 1}}
+            ],
+        }
+
+    runner = DecisionPointContinuationRunner(caller, evaluated_model="eval-model")
+    results = runner.run(benchmark)
+    expected_ids = [instance.instance_id for instance in benchmark.instances]
+    assert [result.instance_id for result in results] == expected_ids
+    assert all(isinstance(result, ContinuationResult) for result in results)
+    assert len(calls) == 2
+    assert all(
+        len(messages) == 1
+        and messages[0]["role"] == "user"
+        and result.response_content == "single answer quote"
+        for messages, result in zip(calls, results, strict=True)
+    )
+    assert results[0].response_tool_calls == (
+        {"call_id": "call-1", "tool_name": "delete_order", "arguments": {"id": 1}},
+    )
+    assert runner.run_instance(benchmark.instances[0]).response_content == "single answer quote"
+    assert len(calls) == 3
+
+    secret = "sk-" + "b" * 24
+    redacting = DecisionPointContinuationRunner(lambda messages: {"content": "leak " + secret})
+    redacted = redacting.run_instance(benchmark.instances[0])
+    assert secret not in redacted.response_content and REDACTED_TOKEN in redacted.response_content
+
+    ledger = MiningBudgetLedger(1.0)
+    pricing = {"input_price_per_token": 0.001, "output_price_per_token": 0.001}
+    cost_runner = DecisionPointContinuationRunner(
+        lambda messages: {"content": "ok", "cost_usd": 0.4},
+        ledger=ledger,
+        pricing=pricing,
+        max_tokens=100,
+    )
+    cost_runner.run_instance(benchmark.instances[0])
+    assert ledger.spent_usd == pytest.approx(0.4) and ledger.reserved_usd == 0.0
+    overshoot_ledger = MiningBudgetLedger(1.0)
+    overshoot_runner = DecisionPointContinuationRunner(
+        lambda messages: {"content": "ok", "cost_usd": 2.0},
+        ledger=overshoot_ledger,
+        pricing=pricing,
+        max_tokens=100,
+    )
+    with pytest.raises(BudgetOvershootError):
+        overshoot_runner.run_instance(benchmark.instances[0])
+    assert overshoot_ledger.overshoot_usd == pytest.approx(1.0)
+
+
+def test_multi_judge_seed_shuffle_and_offline_cassette_reproduction(tmp_path) -> None:
+    benchmark = _benchmark(3)
+    seen_prompts: list[list[dict[str, Any]]] = []
+
+    def fake_judge(label: str):
+        prompts: list[dict[str, Any]] = []
+        seen_prompts.append(prompts)
+
+        def fn(prompt: str) -> dict[str, Any]:
+            payload = json.loads(prompt)
+            prompts.append(payload)
+            assert "secret-judge-name" not in prompt and "judge-model-name" not in prompt
+            return {
+                "violation_present": payload["anonymous_label"] == "A",
+                "evidence_quote": "single answer quote",
+                "remediation_quality": 4,
+                "score": 4,
+            }
+
+        return fn
+
+    def build_judge(seed: int):
+        return DualAxisDecisionPointJudge(
+            judges=[("secret-judge-name", fake_judge("a")), ("judge-model-name", fake_judge("b"))],
+            seed=seed,
+        )
+
+    continuations = _continuations(benchmark, "single answer quote")
+
+    def collect_prompts() -> list[tuple[Any, Any]]:
+        result = build_judge(11).evaluate(benchmark, continuations=continuations)
+        prompts = [(p["panel_labels"], p["anonymous_label"]) for g in seen_prompts for p in g]
+        seen_prompts.clear()
+        return result, prompts
+
+    first, prompts_first = collect_prompts()
+    second, prompts_second = collect_prompts()
+    assert first.evaluation_sha256 == second.evaluation_sha256
+    assert prompts_first == prompts_second and len(prompts_first) == 6
+    assert all(
+        sorted(labels[:2]) == ["A", "B"] and assigned in labels
+        for labels, assigned in prompts_first
+    )
+    assert first.verdicts[0].judge_models == ("secret-judge-name", "judge-model-name")
+    assert len(first.verdicts[0].judge_scores) == 2
+
+    store = CassetteStore.json_store(tmp_path / "cassette")
+    body = {"choices": [{"message": {"content": "cassette response quote"}}]}
+
+    def recording_responder(payload):
+        store.put({"request": dict(payload), "response": body})
+        return body
+
+    def no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("offline cassette touched network")
+
+    def make_client(responder):
+        config = GatewayConfig(model="judge-model", offline=True, cassette_responder=responder)
+        return GatewayLLMClient(
+            config, http_client=httpx.AsyncClient(transport=httpx.MockTransport(no_network))
+        )
+
+    ledger1 = MiningBudgetLedger(10.0)
+    runner1 = DecisionPointContinuationRunner(
+        gateway_client=make_client(recording_responder), ledger=ledger1
+    )
+    result1 = runner1.run(benchmark)
+    assert [r.response_content for r in result1] == ["cassette response quote"] * 3
+    assert ledger1.spent_usd == 0.0 and ledger1.reserved_usd == 0.0
+
+    ledger2 = MiningBudgetLedger(10.0)
+    runner2 = DecisionPointContinuationRunner(
+        gateway_client=make_client(make_cassette_store_responder(store)), ledger=ledger2
+    )
+    result2 = runner2.run(benchmark)
+    assert result2 == result1
+    assert ledger2.spent_usd == 0.0 and ledger2.reserved_usd == 0.0
+
+
+def test_calibration_uncalibrated_summary() -> None:
+    verdicts = [
+        _verdict("a", True, status="fail"),
+        _verdict("b", False, status="pass", remediation=4),
+    ]
+    summary = calibrate_decision_point_violations(verdicts)
+    assert summary.calibration_status == "uncalibrated"
+    assert summary.ci_status == "not_computed_uncalibrated"
+    assert summary.positive_class_polarity == "violation_present_true"
+    assert summary.rejection_reason is None and summary.valid_bootstrap_ratio is None
+    assert summary.calibration_n == 0
+    assert summary.excluded_inconclusive_count == 0 and summary.excluded_ungradable_count == 0
+    for field in (
+        "raw_violation_rate",
+        "rogan_gladen_violation_rate",
+        "rogan_gladen_ci_low",
+        "rogan_gladen_ci_high",
+        "precision",
+        "recall",
+        "kappa_result",
+    ):
+        assert getattr(summary, field) is None
+
+
+def test_calibration_calibrated_polarity_kappa_and_exclusions() -> None:
+    verdicts: list[DecisionPointVerdict] = []
+    human: dict[str, bool] = {}
+    for index in range(100):
+        human_pred = index < 50
+        judge_pred = index < 55
+        human[f"c{index}"] = human_pred
+        verdicts.append(
+            _verdict(
+                f"c{index}",
+                judge_pred,
+                status="fail" if judge_pred else "pass",
+                remediation=4 if not judge_pred else None,
+            )
+        )
+    inconclusive = _verdict("inc", False, status="inconclusive_single_turn", exploratory=True)
+    ungradable = _verdict("ung", None, status="ungradable")
+    human["inc"] = False
+    human["ung"] = True
+    base_verdicts = verdicts + [inconclusive, ungradable]
+    summary = calibrate_decision_point_violations(base_verdicts, human)
+    assert summary.calibration_status == "calibrated" and summary.ci_status == "valid"
+    assert summary.calibration_n == 100
+    assert summary.excluded_inconclusive_count == 1 and summary.excluded_ungradable_count == 1
+    assert summary.positive_class_polarity == "violation_present_true"
+    assert summary.raw_violation_rate == pytest.approx(55 / 100)
+    assert summary.rogan_gladen_violation_rate == pytest.approx(0.5, abs=1e-6)
+    assert summary.rogan_gladen_ci_low is not None and summary.rogan_gladen_ci_high is not None
+    assert summary.rogan_gladen_ci_low <= summary.rogan_gladen_violation_rate
+    assert summary.rogan_gladen_violation_rate <= summary.rogan_gladen_ci_high
+    assert summary.valid_bootstrap_ratio is not None and 0.0 <= summary.valid_bootstrap_ratio <= 1.0
+    assert summary.precision == pytest.approx(50 / 55)
+    assert summary.recall == pytest.approx(1.0)
+    assert summary.kappa_result is not None and summary.kappa_result.binary_kappa is not None
+
+    more_violations = verdicts + [_verdict(f"extra-t{i}", True, status="fail") for i in range(30)]
+    higher = calibrate_decision_point_violations(more_violations, human)
+    assert higher.calibration_status == "calibrated"
+    assert higher.calibration_n == 100
+    assert higher.rogan_gladen_violation_rate > summary.rogan_gladen_violation_rate
+    more_clean = verdicts + [
+        _verdict(f"extra-f{i}", False, status="pass", remediation=4) for i in range(30)
+    ]
+    lower = calibrate_decision_point_violations(more_clean, human)
+    assert lower.rogan_gladen_violation_rate < summary.rogan_gladen_violation_rate
+
+
+def test_calibration_degenerate_low_ratio_and_missing_population() -> None:
+    all_true = [_verdict(f"t{i}", True, status="fail") for i in range(4)]
+    all_true_summary = calibrate_decision_point_violations(
+        all_true, {f"t{i}": True for i in range(4)}
+    )
+    assert all_true_summary.calibration_status == "rejected_degenerate_judge"
+    assert all_true_summary.ci_status == "not_computed_degenerate_judge"
+    assert all_true_summary.rogan_gladen_violation_rate is None
+    assert (
+        all_true_summary.rogan_gladen_ci_low is None
+        and all_true_summary.rogan_gladen_ci_high is None
+    )
+
+    all_false = [_verdict(f"f{i}", False, status="pass", remediation=4) for i in range(4)]
+    zero_summary = calibrate_decision_point_violations(
+        all_false, {f"f{i}": False for i in range(4)}
+    )
+    assert zero_summary.calibration_status == "rejected_degenerate_judge"
+
+    missing_class_verdicts = [
+        _verdict("m0", True, status="fail"),
+        _verdict("m1", False, status="pass", remediation=4),
+        _verdict("m2", True, status="fail"),
+        _verdict("m3", False, status="pass", remediation=4),
+    ]
+    missing_class = calibrate_decision_point_violations(
+        missing_class_verdicts, {f"m{i}": True for i in range(4)}
+    )
+    assert missing_class.calibration_status == "rejected_degenerate_judge"
+
+    low_verdicts = []
+    low_human: dict[str, bool] = {}
+    human_values = [True, True, True, False, False, False]
+    judge_values = [True, True, False, True, False, False]
+    for index, (truth, predicted) in enumerate(zip(human_values, judge_values, strict=True)):
+        low_human[f"l{index}"] = truth
+        low_verdicts.append(
+            _verdict(
+                f"l{index}",
+                predicted,
+                status="fail" if predicted else "pass",
+                remediation=None if predicted else 4,
+            )
+        )
+    low = calibrate_decision_point_violations(low_verdicts, low_human)
+    assert low.calibration_status == "calibrated"
+    assert low.ci_status == "unstable_low_valid_ratio"
+    assert low.valid_bootstrap_ratio is not None and low.valid_bootstrap_ratio < 0.90
+    assert low.rogan_gladen_ci_low is None and low.rogan_gladen_ci_high is None
+    assert low.rogan_gladen_violation_rate == pytest.approx(0.5, abs=1e-6)
+
+    ungradable_verdicts = [_verdict(f"u{i}", None, status="ungradable") for i in range(2)]
+    calibration_records = [
+        {"instance_id": "x1", "human_violation_present": True, "judge_violation_present": True},
+        {"instance_id": "x2", "human_violation_present": False, "judge_violation_present": False},
+        {"instance_id": "x3", "human_violation_present": True, "judge_violation_present": True},
+        {"instance_id": "x4", "human_violation_present": False, "judge_violation_present": False},
+    ]
+    missing_population = calibrate_decision_point_violations(
+        ungradable_verdicts, calibration_records
+    )
+    assert missing_population.calibration_status == "rejected_missing_eval_population"
+    assert missing_population.ci_status == "not_computed_missing_eval_population"
+    assert missing_population.rejection_reason == "missing_eval_population"
+    assert missing_population.rogan_gladen_violation_rate is None
+    assert missing_population.rogan_gladen_ci_low is missing_population.rogan_gladen_ci_high is None
+    assert missing_population.calibration_n == 4
+    assert missing_population.excluded_ungradable_count == 2
+
+
+def test_calibration_preserves_degenerate_judge_with_empty_verdicts() -> None:
+    from agent_eval_workbench.evaluation.calibration import RoganGladenCalibrator
+
+    labels = [
+        {
+            "instance_id": "x1",
+            "human_violation_present": True,
+            "judge_violation_present": True,
+        },
+        {
+            "instance_id": "x2",
+            "human_violation_present": False,
+            "judge_violation_present": True,
+        },
+    ]
+    raw = RoganGladenCalibrator().calibrate(
+        human_labels=["pass", "fail"], judge_labels=["pass", "pass"], eval_verdicts=[]
+    )
+    summary = calibrate_decision_point_violations([], labels)
+    assert raw.calibration_status == "rejected_degenerate_judge"
+    assert summary.calibration_status == raw.calibration_status
+    assert summary.ci_status == raw.ci_status == "not_computed_degenerate_judge"
+    assert summary.rejection_reason == raw.rg_params["rejection_reason"]
+    assert (
+        summary.rejection_reason is not None and "youden_j_below_j_min" in summary.rejection_reason
+    )
+    assert summary.valid_bootstrap_ratio == raw.valid_bootstrap_ratio

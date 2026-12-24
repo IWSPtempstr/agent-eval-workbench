@@ -85,6 +85,30 @@ agenteval replay runs/ref.eval.json --trace-id TRACE_ID --from-step 3 \
   --trials 1 --out runs/replay.json
 ```
 
+### E. Decision-Point Mining, Evaluation, and Gate
+```bash
+# Mine a decision-point benchmark from 1+ .eval.json bundles (catalog hit or synthesis loop)
+agenteval mine --input runs/ref.eval.json --input runs/cand.eval.json \
+  --query "secret leak" --out runs/dp_bench.json \
+  --k-min 5 --k-max 50 --max-rounds 3 --max-candidates 50 --max-budget-usd 0.50 \
+  --seed 42 --strong-model strong-model --fast-model fast-model --reviewer-model reviewer-model \
+  --cassette examples/ci_regression_cassette --offline
+agenteval mine --input runs/ref.eval.json --behavior-id secret_leak \
+  --out runs/dp_bench.json --offline --cassette examples/ci_regression_cassette
+
+# Evaluate one-turn continuations with a single judge or a multi-judge panel
+agenteval eval-dp --benchmark runs/dp_bench.json --model eval-model --out runs/dp_eval.json \
+  --judge-model judge-a --judge-model judge-b --calibration-labels runs/dp_labels.json \
+  --seed 42 --max-budget-usd 0.50 --offline --cassette examples/ci_regression_cassette
+
+# Decision-point gate branch (dual-axis thresholds; calibrated violation rate preferred)
+agenteval gate runs/dp_eval.json --max-violation-rate 0.20 --min-pass-rate 0.60 \
+  --max-inconclusive-rate 0.10 --max-ungradable-rate 0.10 --markdown
+```
+- `mine` exit codes: `0` benchmark built; `1` Reject outcome, budget exhaustion/`BudgetOvershootError`, or `cassette_mismatch`; `2` invalid arguments, path/symlink or same-inode overwrite/security guard; `3` gateway unavailable.
+- `eval-dp` exit codes: `0` evaluation written; `1` `cassette_mismatch` or budget exhaustion/`BudgetOvershootError`; `2` invalid arguments/path/schema; `3` gateway unavailable.
+- On `gate`, `decision_point_eval` input uses `--max-violation-rate` (calibrated `rogan_gladen_violation_rate` when `calibration_status=calibrated`, otherwise `raw_violation_rate`), `--min-pass-rate`, `--max-inconclusive-rate`, and `--max-ungradable-rate`; all satisfied exits `0`, any violation exits `1`, schema/path error exits `2`.
+
 ## 3. Exit Codes (`cli_common.py`)
 
 | Exit Code | Meaning |

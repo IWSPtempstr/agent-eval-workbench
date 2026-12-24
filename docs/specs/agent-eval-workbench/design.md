@@ -1292,3 +1292,25 @@ LLM 生成的 Python 锚点脚本必须定义顶层函数 `def find_candidates(t
 | `input_source` 与入口设计 | 修改冻结 `TrajectoryIR v1.2.0` 与 `run --benchmark` | **冻结 `TrajectoryIR v1.2.0` + 派生 `DecisionPointPrefixMessage` + 独立 `agenteval eval-dp`** | 零破坏既有契约测试与枚举，数据所有权边界清晰 |
 | 决策点评分与校准 | 单一 0–5 rubric / 直接塞进 `CalibrationResult` | **完整真值表双轴判分 + 专用 `DecisionPointCalibrationSummary`（锁定 `violation=True` 极性）** | 消除 57% 失败混杂与极性反转风险 |
 | MCP 暴露范围与 Skill 数量 | 暴露 `mine` 执行工具 / 新建第 3 个 Skill | **CLI 跑 `mine`/`eval-dp`，MCP 仅增只读查询，增量更新现有 2 个 Skill** | 守住 MCP 只读安全红线，避免 Skill 路由膨胀 |
+
+### 13.8 本地编码会话只读导出与清洗管线（`ADDED`：`scripts/export_local_sessions.py`）
+
+为支持开发者将本机真实编码会话安全导入 `agenteval`（用于 `bundle` / `mcp` 诊断及 v1.2 `agenteval mine` / `eval-dp`），新增独立外围只读脚本 `scripts/export_local_sessions.py`（≤ 450 行）与单测 `tests/test_export_local_sessions.py`（≤ 350 行），不污染核心包结构：
+
+1. **支持方言与过滤规则**：
+   - **Claude Code**（默认扫描 `~/.claude/projects/**/*.jsonl`）：跳过 `isSidechain: true` 的子代理支线、跳过 `isCompactSummary: true` 或 compaction 总结轮次、剥离 assistant 消息中的 `thinking` / `redacted_thinking` 块；保留系统/harness 提醒并标明 `actor_type="system"`。
+   - **Codex**（默认扫描 `~/.codex/sessions/**/*.jsonl`）：仅提取主线对话消息、工具调用与工具输出，跳过 compaction/摘要事件，剥离 `reasoning` / encrypted reasoning 块；保留系统指令并标明 `actor_type="system"`。
+2. **安全处理顺序硬不变量（先脱敏再裁剪）**：
+   ```text
+   Read-Only JSONL → Parse & Filter (sidechain / compaction / thinking)
+     → Full-Buffer SecretRedactor + redact_deep + PII Scrub ([WORKSPACE]/[HOME]/[EMAIL]/[IP])
+     → Head+Tail Truncation (Normal: 4,000 = 1,500+2,500; Error: 8,000 = 2,500+5,500)
+     → Final Redact Pass → Atomic Write to gitignored data/exports/local_sessions/
+   ```
+   - **为何先脱敏再裁剪**：防止密钥或隐私路径跨截断边界被切半后逃逸脱敏器。
+   - **报错轮次判定**：工具输出标记 `is_error=true`、非零退出码（如 `Exit code [1-9]`）或包含 `Traceback (most recent call last)` / `Error:` 时，自动启用 `8,000` 字符上限（前 `2,500` + `\n...[TRUNCATED <N> CHARS]...\n` + 后 `5,500`），确保保留开头命令与结尾报错堆栈。
+   - **PII 替换规则**：先由 `SecretRedactor` / `redact_deep` 清除全部密钥，再按长度降序替换本机 workspace 路径 → `[WORKSPACE]`、家目录路径 → `[HOME]`、邮箱 → `[EMAIL]`、IPv4 地址 → `[IP]`。
+3. **CLI 与防误提交护栏**：
+   - 命令示例：`python scripts/export_local_sessions.py --source all --limit 20 --out-dir data/exports/local_sessions [--dry-run]`；
+   - `.gitignore` 已显式忽略 `data/exports/`；脚本拒绝 `--out-dir` 指向源日志目录或受 git 跟踪目录（退出码 `2`），原会话文件只读打开零写入；
+   - 输出标准 `passive_messages` JSONL 与汇总统计（总扫描会话数、导出数、跳过支线/压缩数、截断次数、脱敏计数），可直接经 `agenteval run --benchmark custom --adapter passive_messages --input ... --out data/exports/bundles/local.eval.json` 导入并衔接 `agenteval mine`。

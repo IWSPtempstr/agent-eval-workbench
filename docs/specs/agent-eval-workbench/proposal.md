@@ -208,12 +208,13 @@ v1.1 交付了零改代码代理 `agenteval proxy`、MCP 只读诊断面与双�
 - [ ] **G-13 预算受控 `Anchor Synthesis Loop` 与 `agenteval mine`**：提供 6 族预定义目录、2 个受控内部原语与 fail-closed `MiningBudgetLedger`，实现防源覆写检查、Catalog Match → Synthesis Loop → Anchor-and-Confirm → 精确按帧切分（剔除 `reasoning_summary`），支持 `Reject` 与 `--seed` + `--offline --cassette` 100% 确定性复现。
 - [ ] **G-14 双轴决策点续写评测、极性安全校准与门禁闭环**：实现 **`agenteval eval-dp`**（单轮续写、不执行工具、完整真值表双轴判分 + `inconclusive_single_turn` + `DecisionPointCalibrationSummary` 接线），并在 `analysis/formats.py` 与 `agenteval gate` 中显式支持 `decision_point_eval` 门禁。
 - [ ] **G-15 只读 MCP 扩展、双 Skill 增量同步与可验证公开轨迹实测**：`agenteval mcp` 新增只读工具 `get_decision_point_report`；增量同步 `skills/` 与 `_skills/` 两份 `SKILL.md`；按锁定清单与精确预算分配在已归档公开真实轨迹上完成端到端实测与可验证归档。
+- [ ] **G-16 本地编码会话只读导出与隐私清洗（`scripts/export_local_sessions.py`）**：提供独立只读预处理脚本，将本机 Claude Code（`~/.claude/projects/**/*.jsonl`）与 Codex（`~/.codex/sessions/**/*.jsonl`）历史会话清洗为标准 `passive_messages` JSONL（滤除 `isSidechain` 支线与 compaction 总结轮次、剥离源模型 `thinking`/`reasoning`、普通 `4,000`/报错 `8,000` 字符留头留尾裁剪、先全量脱敏密钥与 `[WORKSPACE]`/`[HOME]`/`[EMAIL]`/`[IP]` 再裁剪），仅落盘至 `.gitignore` 忽略的 `data/exports/`，直接打通 `agenteval run --adapter passive_messages` → `agenteval mine` → `agenteval eval-dp`。
 
 ### 11.3 v1.2 非目标
 
 - 不修改冻结的 `TrajectoryIR v1.2.0` JSON Schema 或 `TrajectoryIR.benchmark` 枚举；
 - 不在 v1.2 接入 Docker 容器级沙盒（保持 local-first 零容器依赖）；
-- 不在 v1.2 编写 Claude Code / OpenClaw 专有日志解析器（统一经 `EvalBundle` / `TrajectoryIR` 承接）；
+- 不在核心包内耦合 OpenClaw 或其他专有日志解析器（Claude Code / Codex 仅通过外围只读脚本 `scripts/export_local_sessions.py` 转为标准 `passive_messages` JSONL，核心挖掘与评测引擎仍只消费 `TrajectoryIR` / `EvalBundle`）；
 - 不通过 `agenteval mcp` 暴露动态 Python 代码合成或在线付费挖掘执行。
 
 ### 11.4 v1.2 成功标准
@@ -222,3 +223,4 @@ v1.1 交付了零改代码代理 `agenteval proxy`、MCP 只读诊断面与双�
 - [ ] **SC-10（确定性挖掘、最坏上界预算与离线复现）**：`agenteval mine` 覆盖 Catalog Match、Custom Synthesis Loop（含 Reviewer 审计与试跑修订）、Reject（越界/缺参数/确认率不足/Reviewer 拒审/预算耗尽）；`MiningBudgetLedger` 按精确输入 + `max_tokens` 最坏上界预留（缺定价/未知花费 fail-closed 拒单，覆盖超预留防御、并发、取消与 cassette 零计费）；显式 `--seed` + `--offline --cassette` 零网络调用 100% 逐字节复现。
 - [ ] **SC-11（双轴真值表、极性安全校准与门禁闭环）**：覆盖 `(violation_present, remediation_quality, is_exploratory_only)` 全部组合与固定分母；`DecisionPointCalibrationSummary` 锁定 `True = violation_present` 极性并完整透传 `RoganGladenCalibrator` 状态/原因/`ci_status`/`valid_bootstrap_ratio`（通过全违例/零违例/缺类/缺目标总体/低 bootstrap ratio/无标定集 `uncalibrated` 测试）；`agenteval eval-dp` 产物经 `analysis/formats.py` 无缝通过 `agenteval gate` 与 `agenteval mcp` 只读查询。
 - [ ] **SC-12（可验证公开实测、体量护栏与独立终审）**：按 `T-030` 锁定公开语料清单、精确模型集合、分配总预算 `≤ $1.00` 与产物路径跑通完整闭环，验收命令逐项校验清单哈希、模型集合、覆盖率与排除计数、预算总额、`gate`/`mcp` 闭环及密钥零泄露扫描；全仓 `ruff`/`format`/`pytest` 全绿；新增/修改 `.py` 文件 ≤ 800 行、双 Skill ≤ 200 行且镜像逐字节一致；经 Codex CLI 独立审查 **`APPROVE`**。
+- [ ] **SC-13（本地会话只读导出、先脱敏再裁剪与导入闭环）**：`scripts/export_local_sessions.py` 正确解析 Claude Code 与 Codex JSONL，滤除 `isSidechain` 支线与 compaction 总结轮次、零保留 `thinking`/`reasoning` 块，按普通 `4,000`（前 `1,500` + 后 `2,500`）/ 报错 `8,000`（前 `2,500` + 后 `5,500`）字符执行留头留尾裁剪；**全量密钥与 PII（`[WORKSPACE]`/`[HOME]`/`[EMAIL]`/`[IP]`）脱敏严格发生在裁剪前**；源日志零修改；输出仅落盘 `.gitignore` 忽略目录 `data/exports/` 且能直接经 `agenteval run --benchmark custom --adapter passive_messages` 无损导入为合法 `EvalBundle`。

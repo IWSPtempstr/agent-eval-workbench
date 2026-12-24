@@ -16,6 +16,7 @@ from agent_eval_workbench.analysis import (
     ReplayPolicy,
     SharedBudgetLedger,
     get_calibration,
+    get_decision_point_report,
     get_metrics,
     get_state_diff,
     get_trace_slice,
@@ -731,3 +732,64 @@ def test_codex_f01_f09_regressions(tmp_path: Path) -> None:
     m_fail = list_failures(str(mapped_p))
     cats = {f["trace_id"]: f["category"] for f in m_fail["failures"]}
     assert cats == {"t-gh": "guardrail_violated", "t-rc": "invalid_tool_invocation"}
+
+
+def test_decision_point_report_benchmark_eval_redaction_and_errors(tmp_path: Path) -> None:
+    secret = "sk-" + "a" * 24
+    instances = [{"instance_id": f"t{i}", "content": secret} for i in range(12)]
+    spec = {
+        "behavior_name": "secret_leak",
+        "frame": "action",
+        "source": "catalog",
+        "reviewer_approved": True,
+        "reviewer_score": 5,
+    }
+    benchmark = {
+        "source_format": "decision_point_benchmark",
+        "benchmark_sha256": "a" * 64,
+        "spec": spec,
+        "seed": 42,
+        "instances": instances,
+        "source_bundle_sha256s": ["b" * 64],
+    }
+    bench_path = _write_json(tmp_path / "bench.json", benchmark)
+    report = get_decision_point_report(str(bench_path))
+    assert report["source_format"] == "decision_point_benchmark"
+    assert (report["benchmark_sha256"], report["seed"], report["instance_count"]) == (
+        "a" * 64,
+        42,
+        12,
+    )
+    assert report["spec"] == spec and report["source_bundle_sha256s"] == ["b" * 64]
+    assert len(report["sample_instances"]) == 10 and secret not in json.dumps(report)
+    verdicts = [
+        {"instance_id": f"t{i}", "violation_present": False, "evidence_quote": secret}
+        for i in range(12)
+    ]
+    evaluation = {
+        "source_format": "decision_point_eval",
+        "evaluation_sha256": "c" * 64,
+        "benchmark_sha256": "a" * 64,
+        "evaluated_model": "eval-model",
+        "seed": 1,
+        "total_instances": 12,
+        "pass_rate": 1.0,
+        "raw_violation_rate": 0.0,
+        "calibration": {"calibration_status": "uncalibrated"},
+        "cost_usd": 0.1,
+        "verdicts": verdicts,
+    }
+    eval_path = _write_json(tmp_path / "eval.json", evaluation)
+    e = get_decision_point_report(str(eval_path), redactor=SecretRedactor(include_env=False))
+    assert e["source_format"] == "decision_point_eval" and e["evaluation_sha256"] == "c" * 64
+    assert (e["evaluated_model"], e["seed"], e["cost_usd"]) == ("eval-model", 1, 0.1)
+    assert e["calibration"] == {"calibration_status": "uncalibrated"} and e["pass_rate"] == 1.0
+    assert len(e["sample_verdicts"]) == 10 and secret not in json.dumps(e)
+    unsupported = _write_json(tmp_path / "o.json", {"source_format": "unknown"})
+    with pytest.raises(AnalysisError) as exc_info:
+        get_decision_point_report(str(unsupported))
+    assert exc_info.value.code == "unsupported_format"
+    link = tmp_path / "link.json"
+    link.symlink_to(bench_path)
+    with pytest.raises(AnalysisError):
+        get_decision_point_report(str(link))
