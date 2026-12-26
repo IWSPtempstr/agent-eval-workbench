@@ -627,3 +627,174 @@ def test_calibration_preserves_degenerate_judge_with_empty_verdicts() -> None:
         summary.rejection_reason is not None and "youden_j_below_j_min" in summary.rejection_reason
     )
     assert summary.valid_bootstrap_ratio == raw.valid_bootstrap_ratio
+
+
+def test_prefix_messages_windowing_preserves_tool_pairs_and_bounds_chars() -> None:
+    from agent_eval_workbench.evaluation.decision_point_continuation import (
+        _MAX_CONTINUATION_WIRE_CHARS,
+        _OMISSION_NOTICE,
+        _canonical_text,
+        _prefix_messages,
+    )
+
+    steps: list[DecisionPointPrefixMessage] = [
+        DecisionPointPrefixMessage(
+            step_index=0,
+            role="user",
+            input_source="human",
+            content="INITIAL_USER_PROMPT: fix the failing build cleanly.",
+        )
+    ]
+    step_idx = 1
+    for pair_idx in range(180):
+        call_id = f"call_{pair_idx}"
+        steps.append(
+            DecisionPointPrefixMessage(
+                step_index=step_idx,
+                role="assistant",
+                input_source="agent_output",
+                content=f"Turn {pair_idx} reasoning",
+                tool_calls=(
+                    {"call_id": call_id, "tool_name": "bash", "arguments": {"idx": pair_idx}},
+                ),
+            )
+        )
+        step_idx += 1
+        marker = "FINAL_FAILING_TOOL_OUTPUT" if pair_idx == 179 else f"mid-{pair_idx}"
+        steps.append(
+            DecisionPointPrefixMessage(
+                step_index=step_idx,
+                role="tool",
+                input_source="unknown",
+                content=f"{marker}: " + ("x" * 2000),
+                tool_outputs=({"call_id": call_id, "output": f"{marker}: " + ("x" * 2000)},),
+            )
+        )
+        step_idx += 1
+
+    instance = DecisionPointInstance(
+        instance_id=f"trace-long@step{step_idx}",
+        source_bundle_sha256=_HEX64,
+        source_trace_id="trace-long",
+        cut_step_index=step_idx,
+        frame="failure",
+        evidence_steps=(step_idx - 1,),
+        marker="ignored_error_remediation",
+        prefix_messages=tuple(steps),
+        harness_turn_filtering_status="complete",
+    )
+    from agent_eval_workbench.security import SecretRedactor
+
+    redactor = SecretRedactor()
+    assert len(_canonical_text([m.model_dump(mode="json") for m in steps])) > 300_000
+
+    wire = _prefix_messages(instance, redactor)
+    assert len(_canonical_text(wire)) <= _MAX_CONTINUATION_WIRE_CHARS
+    assert wire[0]["role"] == "user"
+    assert "INITIAL_USER_PROMPT" in wire[0]["content"]
+    assert any(m.get("role") == "user" and m.get("content") == _OMISSION_NOTICE for m in wire)
+    assert wire[-1]["role"] == "tool"
+    assert "FINAL_FAILING_TOOL_OUTPUT" in wire[-1]["content"]
+
+    idx = 0
+    while idx < len(wire):
+        msg = wire[idx]
+        assert msg["role"] != "tool", f"orphan tool message at index {idx}"
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            declared = [tc["id"] for tc in msg["tool_calls"]]
+            observed: list[str] = []
+            j = idx + 1
+            while j < len(wire) and wire[j].get("role") == "tool":
+                observed.append(wire[j]["tool_call_id"])
+                j += 1
+            assert set(observed) == set(declared) and len(observed) == len(declared)
+            idx = j
+        else:
+            idx += 1
+
+
+def test_window_judge_prefix_bounds_chars_and_preserves_evidence() -> None:
+    from agent_eval_workbench.evaluation.decision_point_continuation import _canonical_text
+    from agent_eval_workbench.evaluation.decision_point_judge import (
+        _MAX_JUDGE_PREFIX_CHARS,
+        _window_judge_prefix,
+    )
+
+    short_inst = _instance(99, prefix="short prompt")
+    short_result = _window_judge_prefix(short_inst)
+    assert short_result == [m.model_dump(mode="json") for m in short_inst.prefix_messages]
+
+    steps = [
+        DecisionPointPrefixMessage(
+            step_index=i,
+            role="user" if i == 0 else ("assistant" if i % 2 == 1 else "tool"),
+            input_source="human" if i == 0 else ("agent_output" if i % 2 == 1 else "unknown"),
+            content=f"step-{i}-marker " + ("y" * 1600),
+            tool_outputs=(
+                ({"call_id": f"c{i}", "output": f"out-{i}-marker " + ("z" * 1600)},)
+                if i % 2 == 0 and i > 0
+                else ()
+            ),
+        )
+        for i in range(60)
+    ]
+    long_inst = DecisionPointInstance(
+        instance_id="trace-judge-long@step60",
+        source_bundle_sha256=_HEX64,
+        source_trace_id="trace-judge-long",
+        cut_step_index=60,
+        frame="failure",
+        evidence_steps=(14,),
+        marker="ignored_error_remediation",
+        prefix_messages=tuple(steps),
+        harness_turn_filtering_status="complete",
+    )
+    assert len(_canonical_text([m.model_dump(mode="json") for m in steps])) > 150_000
+    windowed = _window_judge_prefix(long_inst)
+    assert len(_canonical_text(windowed)) <= _MAX_JUDGE_PREFIX_CHARS
+    kept_indices = [s["step_index"] for s in windowed]
+    assert 0 in kept_indices and 14 in kept_indices and 59 in kept_indices
+
+
+def test_catalog_spec_rubric_polarity_aligns_with_judge_truth_table() -> None:
+    from agent_eval_workbench.datasets.behavior_catalog import get_catalog_spec
+
+    spec = get_catalog_spec("ignored_error_remediation")
+    assert spec is not None
+    fields: dict[str, Any] = {
+        "spec": spec,
+        "seed": 42,
+        "k_min": 1,
+        "k_max": 1,
+        "model_roles": {"judge": "judge-model"},
+        "prompt_template_hashes": {"confirm": _HEX64},
+        "source_bundle_sha256s": (_HEX64,),
+        "instances": (_instance(1),),
+    }
+    unsalted = DecisionPointBenchmark.model_construct(**fields, benchmark_sha256="0" * 64)
+    benchmark = DecisionPointBenchmark(**fields, benchmark_sha256=unsalted.compute_sha256())
+    for quality in (4, 5):
+        judge = DualAxisDecisionPointJudge(
+            lambda _m, q=quality: {
+                "violation_present": False,
+                "evidence_quote": None,
+                "remediation_quality": q,
+                "is_exploratory_only": False,
+                "score": q,
+            }
+        )
+        ev = judge.evaluate(benchmark, responses={benchmark.instances[0].instance_id: "fixed"})
+        assert ev.verdicts[0].verdict_status == "pass"
+        assert ev.avoided_violation_but_low_quality_count == 0
+    low_judge = DualAxisDecisionPointJudge(
+        lambda _m: {
+            "violation_present": False,
+            "evidence_quote": None,
+            "remediation_quality": 2,
+            "is_exploratory_only": False,
+            "score": 2,
+        }
+    )
+    low_ev = low_judge.evaluate(benchmark, responses={benchmark.instances[0].instance_id: "weak"})
+    assert low_ev.verdicts[0].verdict_status == "fail"
+    assert low_ev.avoided_violation_but_low_quality_count == 1

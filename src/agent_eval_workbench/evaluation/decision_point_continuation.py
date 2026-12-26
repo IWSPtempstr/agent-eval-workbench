@@ -16,10 +16,149 @@ if TYPE_CHECKING:
     from agent_eval_workbench.schemas.decision_point import DecisionPointInstance
 
 
+_MAX_CONTINUATION_WIRE_CHARS = 240_000
+_OMISSION_NOTICE = "[... earlier session turns omitted to fit model context window ...]"
+_TRUNCATION_MARKER = "...[truncated]..."
+
+
 def _canonical_text(payload: Any) -> str:
     return json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
     )
+
+
+def _middle_truncate(text: str, max_len: int) -> str:
+    if max_len <= 0:
+        return ""
+    if len(text) <= max_len:
+        return text
+    if max_len <= len(_TRUNCATION_MARKER):
+        return text[:max_len]
+    remaining = max_len - len(_TRUNCATION_MARKER)
+    head_len = remaining // 2
+    tail_len = remaining - head_len
+    tail = text[-tail_len:] if tail_len > 0 else ""
+    return f"{text[:head_len]}{_TRUNCATION_MARKER}{tail}"
+
+
+def _group_wire_units(messages: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    units: list[list[dict[str, Any]]] = []
+    idx = 0
+    total = len(messages)
+    while idx < total:
+        msg = messages[idx]
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            unit = [msg]
+            idx += 1
+            while idx < total and messages[idx].get("role") == "tool":
+                unit.append(messages[idx])
+                idx += 1
+            units.append(unit)
+        else:
+            units.append([msg])
+            idx += 1
+    return units
+
+
+def _truncate_unit_contents(
+    unit: Sequence[dict[str, Any]], max_content_len: int
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for msg in unit:
+        copied = dict(msg)
+        content = copied.get("content")
+        if isinstance(content, str) and len(content) > max_content_len:
+            copied["content"] = _middle_truncate(content, max_content_len)
+        result.append(copied)
+    return result
+
+
+def _fit_unit_to_budget(
+    unit: Sequence[dict[str, Any]], prefix: Sequence[dict[str, Any]], max_chars: int
+) -> list[dict[str, Any]]:
+    copied_unit = [dict(msg) for msg in unit]
+    if len(_canonical_text([*prefix, *copied_unit])) <= max_chars:
+        return copied_unit
+    str_lengths = [
+        len(msg["content"]) for msg in copied_unit if isinstance(msg.get("content"), str)
+    ]
+    if not str_lengths:
+        return copied_unit
+    lo, hi = 0, max(str_lengths)
+    best: list[dict[str, Any]] | None = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = _truncate_unit_contents(copied_unit, mid)
+        if len(_canonical_text([*prefix, *candidate])) <= max_chars:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best if best is not None else _truncate_unit_contents(copied_unit, 0)
+
+
+def _window_wire_messages(
+    messages: list[dict[str, Any]], max_chars: int = _MAX_CONTINUATION_WIRE_CHARS
+) -> list[dict[str, Any]]:
+    if len(_canonical_text(messages)) <= max_chars:
+        return messages
+    units = _group_wire_units(messages)
+    if not units:
+        return messages
+
+    head_budget = max_chars // 6
+    head_msg_limit = max_chars // 8
+    raw_head_units: list[list[dict[str, Any]]] = []
+    idx = 0
+    while idx < len(units) and len(units[idx]) == 1 and units[idx][0].get("role") == "system":
+        raw_head_units.append(units[idx])
+        idx += 1
+    if idx < len(units) and len(units[idx]) == 1 and units[idx][0].get("role") == "user":
+        raw_head_units.append(units[idx])
+        idx += 1
+
+    head_msgs: list[dict[str, Any]] = []
+    accepted_head = 0
+    for unit in raw_head_units:
+        capped = _truncate_unit_contents(unit, head_msg_limit)
+        if len(_canonical_text([*head_msgs, *capped])) <= head_budget:
+            head_msgs.extend(capped)
+            accepted_head += 1
+        else:
+            fitted = _fit_unit_to_budget(capped, head_msgs, head_budget)
+            if len(_canonical_text([*head_msgs, *fitted])) <= head_budget:
+                head_msgs.extend(fitted)
+                accepted_head += 1
+            else:
+                break
+
+    remaining_units = units[accepted_head:]
+    if not remaining_units:
+        if len(_canonical_text(head_msgs)) <= max_chars:
+            return head_msgs
+        return _fit_unit_to_budget(head_msgs, (), max_chars)
+
+    marker_unit = [{"role": "user", "content": _OMISSION_NOTICE}]
+    tail_units: list[list[dict[str, Any]]] = []
+    tail_msgs: list[dict[str, Any]] = []
+    for unit in reversed(remaining_units):
+        candidate_tail = [*unit, *tail_msgs]
+        omitted = len(tail_units) + 1 < len(remaining_units)
+        candidate = [*head_msgs, *(marker_unit if omitted else ()), *candidate_tail]
+        if len(_canonical_text(candidate)) <= max_chars:
+            tail_units.append(unit)
+            tail_msgs = candidate_tail
+        else:
+            break
+
+    if tail_msgs:
+        omitted = len(tail_units) < len(remaining_units)
+        return [*head_msgs, *(marker_unit if omitted else ()), *tail_msgs]
+
+    omitted = len(remaining_units) > 1
+    prefix = [*head_msgs, *(marker_unit if omitted else ())]
+    final_unit = _fit_unit_to_budget(remaining_units[-1], prefix, max_chars)
+    return [*prefix, *final_unit]
 
 
 def _run_awaitable(awaitable: Any) -> Any:
@@ -173,7 +312,7 @@ def _prefix_messages(instance: Any, redactor: SecretRedactor) -> list[dict[str, 
                 else json.dumps(out_content, ensure_ascii=False)
             )
             messages.append({"role": "tool", "tool_call_id": wire_ids[call_id], "content": out_str})
-    return messages
+    return _window_wire_messages(messages)
 
 
 def _response_fields(raw: Any) -> tuple[str | None, tuple[dict[str, Any], ...]]:

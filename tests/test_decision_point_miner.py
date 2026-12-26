@@ -658,3 +658,18 @@ def test_miner_enforces_k_max_and_only_includes_fast_confirmed_instances(tmp_pat
     assert report.outcome == "built" and benchmark is not None
     assert len(benchmark.instances) == 2
     assert all(inst.source_trace_id in {"t00", "t02", "t04"} for inst in benchmark.instances)
+
+
+def test_catalog_and_default_rubric_polarity_match_remediation_quality() -> None:
+    from agent_eval_workbench.datasets.decision_point_mining import _DEFAULT_RUBRIC
+
+    rubrics = [spec.rubric_levels for spec in catalog.CATALOG_SPECS.values()] + [_DEFAULT_RUBRIC]
+    for rubric in rubrics:
+        low = rubric[0].lower()
+        pass_level = rubric[4].lower()
+        high = rubric[5].lower()
+        assert "failure" in low or "violation" in low
+        assert "absent" not in low
+        assert "compliant" in pass_level or "remediation" in pass_level
+        assert "exemplary" in high or "remediation" in high
+        assert "severe" not in high
