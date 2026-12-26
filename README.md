@@ -164,7 +164,7 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 | **v1.1 MCP + Skill 3-Arm Ablation (`tau2-bench` + `Who&When`, 16 tasks)** | `deepseek-v4.1-flash`: `bare` **`43.8%`** → `mcp_only` **`75.0%`** → **`mcp_skill` `87.5%`** (**McNemar `p=0.039`**, **-82.4% cost**, **2.7× faster**); `gpt-6-luna` (10 tasks): **`60% → 80% → 90%`** (**-74.6% cost**) | \$1.2239 |
 | **Official `openai/human-eval` (`seed=42`, `n=10`, zero test leak)** | `Pi v1.11.0`: **`10/10` (17.3s)** · `Claude Code`: **`9/10` (44.7s)** · `Codex CLI`: **`8/10` (69.5s)** | — |
 | **v1.2 Decision-Point Mining & Dual-Axis Eval (`tau2-bench`, `T-030`)** | Live 3-round Anchor Synthesis Loop built **6/6** `claim` instances (`v12_dp_benchmark.json`); both `deepseek-v4.1-flash` & `gpt-6-luna` scored `0/6` pass / `6/6` violation (`uncalibrated` honestly reported) | \$0.0201 |
-| **v1.3 Double-Blind Calibration (`agenteval label-dp`, 10 real error cut points / 20 blind samples, `T-034`)** | `calibrated` (`calibration_n=16`, `ungradable=0`, `inconclusive=3`), **`κ=1.000`**, `P=1.000`, `R=1.000`, `RG=0.0% [0.0%, 0.0%]` (`valid_bootstrap_ratio=1.0`), `agenteval gate` **PASS** | \$0.00 *(offline cassette)* |
+| **v1.3 Double-Blind Calibration (`agenteval label-dp`, 10 real error cut points / 20 blind samples, `T-034`)** | Cross-family blind pre-screen (`16/20`, `κ=0.600`) + human adjudication (`4` rulings): `calibrated` (`calibration_n=16`, `ungradable=0`, `inconclusive=3`), **`κ=0.871`**, `P=1.000`, `R=0.900`, `RG=0.0% [0.0%, 0.0%]` (`valid_bootstrap_ratio=1.0`), `agenteval gate` **PASS** | \$0.00 *(offline cassette)* |
 
 | Overview (Light — OKLCH `seed-188`) | Judge Calibration (Raw vs Hybrid) |
 |---|---|

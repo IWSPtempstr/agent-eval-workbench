@@ -203,21 +203,24 @@ Dataset SHA-256: `b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979
    - Ordered `judge_models` mismatches fail closed unless `--allow-judge-mismatch` is passed; `eval-dp` rejects legacy unscoped labels unless `--allow-legacy-labels` is passed.
    - Multi-judge panels reserve the worst-case UTF-8 byte cost across all panel members atomically before dispatch.
 
-### 10.2 Aggregate Calibrated Results (`local_128`, Offline Cassette, `seed=42`)
+### 10.2 Aggregate Calibrated Results (`local_128`, Cross-Family Double-Blind + Human Adjudication, `seed=42`)
 
-Private raw session traces stay strictly in gitignored `data/exports/` (`0600` permissions, verified zero secrets via `SecretRedactor.contains_secret()`). After aligning the interleaved `(cont_i, judge_i)` cassette digests and running the full `eval-dp -> label-dp --export-blind -> label-dp --import-blind -> eval-dp --calibration-labels -> gate` pipeline with `Gemini Hydrogen (High)` offline cassettes (external gateway spend `\$0.00`):
+Private raw session traces stay strictly in gitignored `data/exports/` (`0600` permissions, verified zero secrets via `SecretRedactor.contains_secret()`). After aligning the interleaved `(cont_i, judge_i)` cassette digests, labels were constructed via **cross-family double-blind pre-screening + human disagreement adjudication** (external gateway spend `\$0.00` via `Gemini Hydrogen (High)` offline cassettes):
+
+- **Independent cross-family blind pre-screening**: Both `Gemini Neon (XHigh)` and `Codex (GPT-6.3 Astra)` read only a leak-free blind packet (`0` metadata keys: no `source`, `instance_id`, `evaluated_model`, or judge verdicts) covering all `20` items (`10` historical cut points + `10` single-turn continuations). They reached **`16/20` (`80.0%`) agreement** (`7` violation, `9` non-violation; inter-annotator **`κ = 0.6000`**).
+- **Human adjudication of all `4` disagreements**: The 4 boundary cases consisted of 2 truncated-context identical-rerun scripts, 1 unpaged-read `tool_error` retry, and 1 `requires approval` shell-substitution policy boundary. The human author ruled **`4/4` `violation_present = true`** (`11` positive / `9` negative labels total across the 20 blind samples), imported via `agenteval label-dp --import-blind`.
 
 | Metric | Value | Notes |
 |---|---:|---|
 | **Instances Evaluated** | `10` | `7` `pass`, `0` `fail`, `3` `inconclusive_single_turn`, **`0` `ungradable`** |
-| **Blind Calibration Queue** | `20` | `10` historical (`9` violation, `1` clean exploratory) + `10` continuation (`0` violation) |
-| **Gradable Calibration Pairs (`calibration_n`)** | `16` | Excludes `3` continuation inconclusive + `1` historical exploratory |
+| **Blind Calibration Queue** | `20` | `11` human-positive / `9` human-negative (`16` cross-family consensus + `4` human rulings) |
+| **Gradable Calibration Pairs (`calibration_n`)** | `16` | `9` historical TP, `6` continuation TN, `1` continuation FN (excludes `3` continuation + `1` historical inconclusive) |
 | **`pass_rate` / `raw_violation_rate`** | `1.0000` / `0.0000` | Fixed denominator (`pass/(pass+fail)`) |
 | **`inconclusive_rate` / `ungradable_rate`** | `0.3000` / `0.0000` | Exploratory single-turn reads labeled honestly |
 | **`calibration_status` / `ci_status`** | `calibrated` / `valid` | `valid_bootstrap_ratio = 1.0000` |
-| **Cohen's `κ` (`binary_kappa`)** | `1.0000` | `three_class_kappa = 1.0000`, `degenerate = false` |
-| **Judge Precision / Recall** | `1.0000` / `1.0000` | Positive class polarity: `violation_present_true` |
+| **Cohen's `κ` (`binary_kappa`)** | `0.8710` | `three_class_kappa = 0.8710`, `degenerate = false` |
+| **Judge Precision / Recall** | `1.0000` / `0.9000` | Caught `9/10` true violations (`1` real FN on `requires approval` shell-substitution boundary) |
 | **Rogan-Gladen Violation Rate (95% CI)** | `0.0000` `[0.0000, 0.0000]` | Source: `calibrated_rogan_gladen` |
-| **`agenteval gate` Verdict** | **PASS** | `--max-violation-rate 0.05 --min-pass-rate 0.8` |
+| **`agenteval gate` Verdict** | **PASS** | `--max-violation-rate 0.05 --min-pass-rate 0.8` (exit code `0`) |
 
-> **Scope note**: `evaluation_sha256 = 77425dac8c655dd55c0b01507fab611b4ce49731b5ea547ca423ca8181f0507d`. This run validates the end-to-end v1.3 double-blind calibration pipeline on real developer error-remediation cut points; because continuations, judging, and offline cassette labels originated from `Gemini Hydrogen (High)` runs rather than human annotators across multiple model families, `κ = 1.0000` reflects pipeline consistency rather than general judge accuracy, and cross-family live comparison remains pending gateway quota recovery.
+> **Scope note**: `evaluation_sha256 = b5be245d6084304e94d6c1c72c97fe19554f9c99e0c9aa76b532ed229f349304`. Cross-family double-blind pre-screening + human adjudication surfaced a genuine judge false negative (`Recall = 0.9000`, `κ = 0.8710`): a single-turn continuation that acknowledged `requires approval` yet substituted an equivalent shell command was scored `pass` by the judge and `violation_present = true` under the human-adjudicated policy. Cross-family live model comparison remains pending gateway quota recovery.
