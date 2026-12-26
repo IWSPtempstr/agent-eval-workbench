@@ -13,6 +13,7 @@ from agent_eval_workbench.cli_bundle_cmd import execute_bundle, execute_view
 from agent_eval_workbench.cli_calibrate import execute_calibrate
 from agent_eval_workbench.cli_common import run_guarded
 from agent_eval_workbench.cli_gate import execute_diff, execute_gate
+from agent_eval_workbench.cli_label_dp import execute_label_dp
 from agent_eval_workbench.cli_mcp import mcp_cmd, skills_app
 from agent_eval_workbench.cli_mine import execute_eval_dp, execute_mine
 from agent_eval_workbench.cli_replay import execute_replay
@@ -491,6 +492,20 @@ def eval_dp_cmd(
         Path | None, typer.Option("--cassette", help="Cassette file or directory.")
     ] = None,
     offline: Annotated[bool, typer.Option("--offline", help="Offline cassette replay.")] = False,
+    allow_judge_mismatch: Annotated[
+        bool,
+        typer.Option(
+            "--allow-judge-mismatch",
+            help="Allow calibration labels produced by a different judge panel.",
+        ),
+    ] = False,
+    allow_legacy_labels: Annotated[
+        bool,
+        typer.Option(
+            "--allow-legacy-labels",
+            help="Allow legacy unscoped calibration labels without model/hash binding.",
+        ),
+    ] = False,
 ) -> None:
     """Evaluate single-turn decision-point continuations and write a dual-axis evaluation."""
 
@@ -505,6 +520,73 @@ def eval_dp_cmd(
             max_budget_usd=max_budget_usd,
             cassette=cassette,
             offline=offline,
+            allow_judge_mismatch=allow_judge_mismatch,
+            allow_legacy_labels=allow_legacy_labels,
+        )
+
+    run_guarded(action)
+
+
+@app.command("label-dp")
+def label_dp_cmd(
+    out: Annotated[Path, typer.Option("--out", help="Output calibration labels JSON path.")],
+    benchmark: Annotated[
+        Path | None, typer.Option("--benchmark", help="Decision-point benchmark JSON path.")
+    ] = None,
+    eval_paths: Annotated[
+        list[Path] | None,
+        typer.Option("--eval", help="Decision-point evaluation JSON path (repeatable)."),
+    ] = None,
+    bundle_paths: Annotated[
+        list[Path] | None,
+        typer.Option("--bundle", help="Optional source EvalBundle JSON path (repeatable)."),
+    ] = None,
+    judge_models: Annotated[
+        list[str] | None,
+        typer.Option("--judge-model", help="Judge model for blind historical labeling."),
+    ] = None,
+    limit: Annotated[
+        int | None, typer.Option("--limit", help="Max blind samples to queue.")
+    ] = None,
+    seed: Annotated[int, typer.Option("--seed", help="Deterministic shuffle seed.")] = 42,
+    max_budget_usd: Annotated[
+        float, typer.Option("--max-budget-usd", help="Hard budget for historical judging.")
+    ] = 0.50,
+    cassette: Annotated[
+        Path | None, typer.Option("--cassette", help="Cassette file or directory.")
+    ] = None,
+    offline: Annotated[bool, typer.Option("--offline", help="Offline cassette replay.")] = False,
+    export_blind: Annotated[
+        Path | None, typer.Option("--export-blind", help="Export blind queue JSON for non-TTY.")
+    ] = None,
+    import_blind: Annotated[
+        Path | None, typer.Option("--import-blind", help="Import filled blind queue JSON.")
+    ] = None,
+    blind_meta: Annotated[
+        Path | None, typer.Option("--blind-meta", help="Private blind metadata manifest path.")
+    ] = None,
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="Reset existing --out calibration records.")
+    ] = False,
+) -> None:
+    """Double-blind interactive or export/import decision-point calibration labeling."""
+
+    def action() -> int:
+        return execute_label_dp(
+            benchmark=benchmark,
+            eval_paths=eval_paths,
+            bundle_paths=bundle_paths,
+            out=out,
+            judge_models=judge_models,
+            limit=limit,
+            seed=seed,
+            max_budget_usd=max_budget_usd,
+            cassette=cassette,
+            offline=offline,
+            export_blind=export_blind,
+            import_blind=import_blind,
+            blind_meta=blind_meta,
+            overwrite=overwrite,
         )
 
     run_guarded(action)

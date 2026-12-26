@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from agent_eval_workbench.evaluation.calibration import RoganGladenCalibrator
 from agent_eval_workbench.evaluation.kappa import compute_cohens_kappa
 from agent_eval_workbench.schemas.decision_point import DecisionPointCalibrationSummary
+from agent_eval_workbench.schemas.primitives import canonical_json
+from agent_eval_workbench.security import SecretRedactor
 
 _EXCLUDED_STATUSES = ("inconclusive_single_turn", "ungradable")
 _PASS_LABEL, _FAIL_LABEL = "pass", "fail"
@@ -19,24 +22,120 @@ def _verdict_get(verdict: Any, name: str, default: Any = None) -> Any:
     return getattr(verdict, name, default)
 
 
+def redact_response_projection(
+    content: Any,
+    tool_calls: Sequence[Any] | None = (),
+    redactor: SecretRedactor | None = None,
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Canonical recursive redaction for response_content and response_tool_calls."""
+
+    active = redactor or SecretRedactor()
+    if content is not None and not isinstance(content, str):
+        raise ValueError("response_content must be a string or None")
+    redacted_content = active.redact_text(content) if isinstance(content, str) else None
+    redacted_calls: list[dict[str, Any]] = []
+    for call in tool_calls or ():
+        if not isinstance(call, Mapping):
+            raise ValueError("response_tool_calls entries must be mappings")
+        redacted_calls.append(dict(active.redact_obj(dict(call))))
+    return redacted_content, redacted_calls
+
+
+def compute_response_sha256(
+    content: Any,
+    tool_calls: Sequence[Any] | None = (),
+    redactor: SecretRedactor | None = None,
+) -> str:
+    """Compute canonical 64-char SHA-256 over redacted response_content and response_tool_calls."""
+
+    redacted_content, redacted_calls = redact_response_projection(content, tool_calls, redactor)
+    payload = {
+        "response_content": redacted_content,
+        "response_tool_calls": redacted_calls,
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def _is_v13_record(record: Mapping[str, Any]) -> bool:
+    return (
+        record.get("schema_version") == "1.3.0"
+        or "evaluated_model" in record
+        or "response_sha256" in record
+        or "judge_models" in record
+    )
+
+
 def _normalize_human_records(human_labels: Any) -> list[dict[str, Any]]:
     if isinstance(human_labels, Mapping):
-        return [
-            dict(value, instance_id=key)
-            if isinstance(value, Mapping)
-            else {"instance_id": key, "human_violation_present": value}
-            for key, value in human_labels.items()
-        ]
+        if "records" in human_labels or "schema_version" in human_labels:
+            if human_labels.get("schema_version") != "1.3.0" or not isinstance(
+                human_labels.get("records"), (list, tuple)
+            ):
+                raise ValueError(
+                    "invalid calibration labels envelope; expected schema_version 1.3.0"
+                )
+            entries = list(human_labels["records"])
+            return _normalize_list_records(entries)
+        records: list[dict[str, Any]] = []
+        for key, value in human_labels.items():
+            if isinstance(value, Mapping):
+                records.append(dict(value, instance_id=key))
+            elif isinstance(value, bool) or value is None:
+                records.append({"instance_id": key, "human_violation_present": value})
+            else:
+                raise ValueError(f"invalid calibration label value for {key!r}")
+        return records
     if isinstance(human_labels, (list, tuple)):
-        return [
-            dict(entry) if isinstance(entry, Mapping) else {"human_violation_present": entry}
-            for entry in human_labels
-        ]
-    return []
+        return _normalize_list_records(list(human_labels))
+    raise ValueError("calibration labels must be a JSON object or list")
+
+
+def _normalize_list_records(entries: list[Any]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise ValueError("calibration label list entries must be JSON objects with instance_id")
+        item = dict(entry)
+        if not isinstance(item.get("instance_id"), str) or not item["instance_id"].strip():
+            raise ValueError("calibration label entry requires non-empty instance_id")
+        records.append(item)
+    return records
+
+
+def _record_matches_verdict(
+    record: Mapping[str, Any], verdict: Any, redactor: SecretRedactor
+) -> bool:
+    rec_model = record.get("evaluated_model")
+    verdict_model = _verdict_get(verdict, "evaluated_model")
+    if isinstance(rec_model, str) and rec_model and rec_model != verdict_model:
+        return False
+    rec_sha = record.get("response_sha256")
+    if not isinstance(rec_sha, str) or not rec_sha:
+        return False
+    verdict_sha = compute_response_sha256(
+        _verdict_get(verdict, "response_content"),
+        _verdict_get(verdict, "response_tool_calls") or (),
+        redactor,
+    )
+    return rec_sha == verdict_sha
+
+
+def _fallback_judge_value(record: Mapping[str, Any]) -> bool | None:
+    if record.get("schema_version") == "1.3.0" or "judge_verdict_status" in record:
+        if record.get("judge_verdict_status") not in ("pass", "fail"):
+            return None
+    judge_value = record.get("judge_violation_present", record.get("violation_present"))
+    return judge_value if isinstance(judge_value, bool) else None
 
 
 def calibrate_decision_point_violations(
-    verdicts: Sequence[Any], human_labels: Any = None
+    verdicts: Sequence[Any],
+    human_labels: Any = None,
+    *,
+    judge_models: Sequence[str] | None = None,
+    allow_judge_mismatch: bool = False,
+    expected_evaluated_model: str | None = None,
+    allow_legacy_unscoped: bool = False,
 ) -> DecisionPointCalibrationSummary:
     """Polarity-locked Rogan-Gladen + Cohen kappa calibration over violation verdicts."""
 
@@ -54,6 +153,14 @@ def calibrate_decision_point_violations(
             raw_violation_rate=None,
         )
     records = _normalize_human_records(human_labels)
+    if expected_evaluated_model is not None and not allow_legacy_unscoped:
+        if any(not _is_v13_record(rec) for rec in records):
+            raise ValueError(
+                "legacy unscoped calibration labels cannot be used across models without "
+                "--allow-legacy-labels"
+            )
+    expected_judges = tuple(str(m) for m in judge_models) if judge_models else None
+    redactor = SecretRedactor()
     verdict_by_id: dict[str, Any] = {}
     for verdict in verdict_list:
         instance_id = _verdict_get(verdict, "instance_id")
@@ -68,17 +175,36 @@ def calibrate_decision_point_violations(
     human_seq: list[str] = []
     judge_seq: list[str] = []
     for record in records:
+        is_v13 = _is_v13_record(record)
+        if is_v13 and expected_judges is not None and not allow_judge_mismatch:
+            rec_judges = tuple(str(m) for m in (record.get("judge_models") or ()))
+            if rec_judges != expected_judges:
+                raise ValueError(
+                    f"calibration judge_models mismatch: record={rec_judges!r} != "
+                    f"current={expected_judges!r}"
+                )
         instance_id = record.get("instance_id")
         human_value = record.get("human_violation_present")
         verdict = verdict_by_id.get(instance_id) if isinstance(instance_id, str) else None
-        if verdict is not None:
+        judge_value: bool | None = None
+        if is_v13:
+            if (
+                verdict is not None
+                and _verdict_get(verdict, "verdict_status") not in _EXCLUDED_STATUSES
+                and _record_matches_verdict(record, verdict, redactor)
+            ):
+                raw_v = _verdict_get(verdict, "violation_present")
+                judge_value = raw_v if isinstance(raw_v, bool) else None
+            else:
+                judge_value = _fallback_judge_value(record)
+        elif verdict is not None:
             if _verdict_get(verdict, "verdict_status") in _EXCLUDED_STATUSES:
                 continue
-            judge_value = _verdict_get(verdict, "violation_present")
+            raw_v = _verdict_get(verdict, "violation_present")
+            judge_value = raw_v if isinstance(raw_v, bool) else None
         else:
-            judge_value = record.get("judge_violation_present", record.get("violation_present"))
-            if not isinstance(judge_value, bool) and not isinstance(human_value, bool):
-                continue
+            raw_j = record.get("judge_violation_present", record.get("violation_present"))
+            judge_value = raw_j if isinstance(raw_j, bool) else None
         if isinstance(human_value, bool) and isinstance(judge_value, bool):
             human_seq.append(_PASS_LABEL if human_value else _FAIL_LABEL)
             judge_seq.append(_PASS_LABEL if judge_value else _FAIL_LABEL)
@@ -132,4 +258,8 @@ def calibrate_decision_point_violations(
     )
 
 
-__all__ = ["calibrate_decision_point_violations"]
+__all__ = [
+    "calibrate_decision_point_violations",
+    "compute_response_sha256",
+    "redact_response_projection",
+]

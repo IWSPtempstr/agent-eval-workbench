@@ -1320,3 +1320,85 @@ LLM 生成的 Python 锚点脚本必须定义顶层函数 `def find_candidates(t
    - 命令示例：`python scripts/export_local_sessions.py --source all --limit 20 --out-dir data/exports/local_sessions [--dry-run]`；
    - `.gitignore` 已显式忽略 `data/exports/`；脚本拒绝 `--out-dir` 指向源日志目录或受 git 跟踪目录（退出码 `2`），原会话文件只读打开零写入；
    - 输出标准 `passive_messages` JSONL 与汇总统计（总扫描会话数、导出数、跳过支线/压缩数、截断次数、脱敏计数），可直接经 `agenteval run --benchmark custom --adapter passive_messages --input ... --out data/exports/bundles/local.eval.json` 导入并衔接 `agenteval mine`。
+
+---
+
+## 14. v1.3 增量设计（`ADDED`）：`agenteval label-dp` 与跨模型防串台校准
+
+### 14.1 模块边界与体量控制（闭环 `R-03`/`R-13`）
+
+- **新增模块**：`src/agent_eval_workbench/cli_label_dp.py`（目标 `<= 600` 行，≤ `AGENTS.md` `800` 行上限），封装工件绑定校验、双盲样本构建、历史切点步预算受控盲评、独立 3 轮上下文投影、终端交互、`--export-blind` / `--import-blind`、断点续标及 `0600` 原子写盘；
+- **CLI 接线**：`src/agent_eval_workbench/cli.py`（`600` 行）新增 `@app.command("label-dp")` 薄转发（`~55` 行），`eval-dp` 新增 `--allow-judge-mismatch` 与 `--allow-legacy-labels` 可选开关；
+- **Judge 工具调用证据支持（闭环 `R-03`/`R2-04`）**：`src/agent_eval_workbench/evaluation/decision_point_judge.py`（`587` 行）更新 `_JUDGE_SYSTEM` 提示词并扩展 `_apply_truth_table()` 与 `_aggregate_panel()`，使 `evidence_quote` 匹配域覆盖 `response_text` 与 `canonical_json(list(response_tool_calls))`（按先 `response_text` 后 `canonical_tool_calls` 顺序匹配），保证仅含工具调用的历史动作可被正常判分；
+- **校准防串台改造**：`src/agent_eval_workbench/evaluation/decision_point_calibration.py`（`135` 行）扩展 `compute_response_sha256()` 与 `calibrate_decision_point_violations()`（保持 `<= 280` 行），并保持 `DecisionPointCalibrationSummary` 字段集合 100% 不变（闭环 `R-12`）；
+- **技能同步**：`skills/agenteval-run/SKILL.md` 与 `src/agent_eval_workbench/_skills/agenteval-run/SKILL.md` 增量补充 `agenteval label-dp` 示例（各保持 `<= 200` 行，逐字节一致）；
+- **测试文件**：`tests/test_label_dp_calibration.py`（目标 `<= 600` 行）。
+
+### 14.2 工件绑定、历史切点解析、盲评预算与独立展示投影（闭环 `R-01`/`R-02`/`R-04`/`R-05`/`R-09`/`R-10`）
+
+1. **严格加载与哈希绑定校验（`R-10`/`R2-03`）**：
+   - `--benchmark` 经 `DecisionPointBenchmark.model_validate()` 加载；
+   - 每个 `--eval` 经 `DecisionPointEvaluation.model_validate()` 加载，强制校验 `eval.benchmark_sha256 == bench.benchmark_sha256`（不等则以退出码 `2` 拒绝）；
+   - 每个 `--bundle` 经 `EvalBundle.model_validate()` 加载，明确区分 **`EvalBundle.bundle_id`**（内容地址 SHA-256，用于匹配 `bench.source_bundle_sha256s` 与 `inst.source_bundle_sha256`）与 **文件字节 SHA-256**（`bundle_file_sha256`，用于可选文件完整性审计），索引为 `bundles_by_id[bundle.bundle_id]`（重复冲突报错退出码 `2`）。
+2. **唯一脱敏响应投影与哈希规范（`R-04`/`R3-04`）**：
+   - 定义唯一 `redact_response_projection(content: str | None, tool_calls: Sequence[Mapping[str, Any]], redactor: SecretRedactor) -> tuple[str | None, list[dict[str, Any]]]`：先对 `content` 执行 `redactor.redact_text`（非字符串 `content` 拒绝），再对 `tool_calls` 逐项递归解析并执行 `redactor.redact_obj`（含嵌套 `arguments` JSON 字符串内的密钥）。
+   - **强制单一消费源**：`compute_response_sha256`、`DualAxisDecisionPointJudge` 载荷、盲审队列 `candidate_response` 与最终标定输出全部复用同一 `redact_response_projection(...)` 返回对象；写入盲审队列前对完整 `canonical_json(queue_doc)` 执行 `SecretRedactor.contains_secret` 断言，命中则中止提交。
+   - 若脱敏投影后 `content`（空或 `None`）与 `tool_calls`（空）**同时为空**，记入 `skipped_empty_count` 并跳过，绝不送入盲评或哈希计算。
+3. **历史切点解析与 Judge 投影（`R-02`/`R-03`/`R2-03`/`R2-04`）**：
+   - 保持 `DecisionPointInstance` 既有 `1 <= cut_step_index < len(trace.steps)` 约束不变（不修改 Schema）；对 `bench.instances` 每条实例，按 `inst.source_bundle_sha256` 查找 `bundles_by_id`（不存在则报错退出码 `2`）；
+   - 在目标 Bundle 中按 `source_trace_id` 定位轨迹（重复 `trace_id` 报错退出码 `2`），按 **0-based** 数组位置读取 `step = trace.steps[inst.cut_step_index]`，强制校验 `1 <= inst.cut_step_index < len(trace.steps)` 且 `step.step_index == inst.cut_step_index`（越界或索引字段不匹配记入 `skipped_invalid_step_count`）；
+   - `StepRecord` 投影至裁判字段：`response_content = step.content`、`response_tool_calls = tuple(tc.model_dump(mode="json") for tc in step.tool_calls)`；若仅含 `tool_outputs` 而无 `content` 与 `tool_calls`，则按空回复跳过并记入 `skipped_empty_count`；
+   - `_JUDGE_SYSTEM` 与 `_apply_truth_table()` 统一定义：当 `violation_present=True` 时，`evidence_quote` 须为 `response_text` 或 `canonical_json(list(response_tool_calls))`（`sort_keys=True, separators=(",", ":"), ensure_ascii=False`）的精确子串（优先匹配 `response_text`，为空或不命中时再匹配 `canonical_tool_calls`）。
+4. **Judge 整批预留屏障与历史步盲评（`R-08`/`R-09`/`R2-07`/`R3-03`）**：
+   - 新增 `_BudgetedJudgeCaller` 与 panel 级预留屏障：在向 `DualAxisDecisionPointJudge` 派发**任一**成员请求前，先对全部 panel 成员生成最终裁剪后的 `canonical_json(list(messages))`，以 UTF-8 字节数作为 `input_tokens = max(1, len(...encode("utf-8")))` 上界，汇总整组 `total_upper_bound = sum(ledger.estimate_upper_bound_usd(input_tokens_i, 512, ip_i, op_i))` 后执行**单次原子 `ledger.reserve(total_upper_bound)`**；余额不足直接整条拒发（零在线请求）。随后每完成一名成员即按其 `usage` 结算对应分片（缺 `usage`/单价时对剩余分片执行 fail-closed `ledger.settle(rem, None)` 并抛 `BudgetExceededError`）；`--offline --cassette` 固定计 `$0.0`；
+   - 仅当 `judge_verdict.verdict_status in ("pass", "fail")` 且 `isinstance(judge_verdict.violation_present, bool)` 时，写入 `judge_violation_present = judge_verdict.violation_present`；若为 `ungradable` 或 `inconclusive_single_turn`，置 `judge_violation_present = None` 并在跨模型回退时自动排除。
+5. **去重、冲突检测与不可枚举盲审 ID（`R-01`/`R-10`/`R2-01`）**：
+   - 相同 `(instance_id, evaluated_model_or_hist, response_sha256)` 仅保留 1 条样本；若合并既有 `--out` 时发现同键冲突的 `human_violation_present`，立即报错（退出码 `2`）；
+   - 生成不可离线枚举的 `sample_id`：每次导出生成 32 字节随机密钥 `export_hmac_key`（仅保存于私有 `--blind-meta` 清单中，交互式直接写 `--out` 时使用内存中随机密钥），按 `sample_id = "dp_" + hmac_sha256(export_hmac_key, canonical_identity)[:16]` 生成 64-bit 带密钥不透明 ID（公开队列不含任何可离线验证的低熵摘要）；
+   - 内部先按 `(instance_id, source, evaluated_model, response_sha256)` 规范排序，再按 `random.Random(seed).shuffle` 确定性混洗并按 `--limit` 截断。
+6. **独立 3 轮展示投影（`R-05`）**：
+   - 新增 `_project_blind_context(inst, redactor, max_turns=3, max_field_chars=2000)`：先对 `inst.prefix_messages` 尾部最多 3 条执行 `redact_deep`，再对每条中的 `content`、`tool_calls`、`tool_outputs`、`error` 超 `2,000` 字符字段做留头留尾裁剪（`950 + ... + 950`），最后再执行一次 `SecretRedactor.contains_secret` 校验。
+
+### 14.3 标定文件契约、跨模型防串台与向后兼容（`R-06`/`R-07`/`R-08`/`R-12`）
+
+每条写入 `--out <labels.json>` 的记录为 JSON 列表中的对象（保持与 `parse_json_document` 列表路径一致，`--import-blind` 与 `_normalize_human_records` 同时兼容识别 `{"schema_version": "1.3.0", "records": [...]}` Envelope 并拒绝其他未知 Mapping 结构）：
+
+- `schema_version: Literal["1.3.0"] = "1.3.0"`
+- `sample_id: str`、`instance_id: str`、`source: Literal["continuation", "historical"]`
+- `evaluated_model: str`（历史步为 `"__historical_trace__"`）、`response_sha256: str`
+- `judge_models: list[str]`（按顺序保留全部 Judge 模型名，兼容单 Judge 列表 `["j1"]` 与 panel `["j1", "j2"]`）、`judge_verdict_status: Literal["pass", "fail", "inconclusive_single_turn", "ungradable"] | None`、`judge_violation_present: bool | None`
+- `human_violation_present: bool | None`
+
+**`calibrate_decision_point_violations(verdicts, human_labels, *, judge_models=None, allow_judge_mismatch=False, expected_evaluated_model=None, allow_legacy_unscoped=False)`**：
+
+1. **旧格式兼容与跨模型安全门（`R-12`/`R2-08`/`R4-02`）**：保持前 2 个位置参数签名不变，保持 `DecisionPointCalibrationSummary` 字段集合与 `human_labels=None` 默认返回 100% 相同；旧格式仅兼容 `{instance_id: bool|dict}` 映射与**每项均含 `instance_id` 的旧记录列表**（无 `instance_id` 标量列表显式拒绝）。当 `expected_evaluated_model` 非空（`agenteval eval-dp` 始终传入）且出现缺少 `evaluated_model`/`response_sha256` 的旧格式记录时，默认以 `ValueError`（CLI 退出码 `2`）拒绝执行跨模型校准，仅在显式声明 `--allow-legacy-labels`（即 `allow_legacy_unscoped=True`）或未传 `expected_evaluated_model` 的同模型直接单测路径中沿用 `verdict_by_id.get(instance_id)` 逻辑；
+2. **新格式严格身份核验与跨模型回退（`R-08`/`R-12`/`R2-06`）**：当记录含 `schema_version == "1.3.0"`、`evaluated_model` 或 `response_sha256` 时：
+   - 仅当当前 `verdict` 的 `instance_id`、`evaluated_model` 与 `compute_response_sha256(verdict)` 全部匹配且 `verdict_status not in ("inconclusive_single_turn", "ungradable")` 时，使用当前 `verdict.violation_present`；
+   - 否则绝不将旧模型人工标签错配到新模型文本上，而是**强制要求** `judge_verdict_status in ("pass", "fail")` 且 `isinstance(judge_violation_present, bool)` 才使用 `(human_violation_present, judge_violation_present)`（`1.3.0` 记录中 `judge_verdict_status` 为显式 `null` 或缺失一律安全跳过，仅无 `schema_version` 且无 `judge_verdict_status` 字段的旧记录走兼容回退并单独计数）；
+3. **Judge 一致性 Fail-Closed（`R-07`/`R2-05`/`R3-05`）**：上述 `judge_models` 有序精确校验**仅作用于 `1.3.0` 新格式记录**（含 `schema_version == "1.3.0"` 或显式携带 `judge_models`）；旧格式（`{instance_id: bool}` 字典及不含 `schema_version`/`judge_models` 的旧记录列表）跳过该检查以保持与历史行为及摘要哈希 100% 兼容。对 `1.3.0` 记录，当 `judge_models` 非空时逐条校验 `tuple(record.get("judge_models") or ()) == tuple(judge_models)`（顺序与重复项精确相等），不等且 `allow_judge_mismatch=False` 时抛 `ValueError`（`eval-dp` 映射为退出码 `2`）。
+
+### 14.4 `--export-blind` / `--import-blind` 私有元数据绑定、断点续标与退出码（`R-01`/`R-11`）
+
+```bash
+# 1. 终端交互双盲标定（支持 y/n/s/q 断点续标）
+agenteval label-dp \
+  --benchmark data/exports/benchmarks/local_128_error_remediation.json \
+  --eval data/exports/evals/local_128_eval_gemini_hydrogen_high.json \
+  --bundle data/exports/bundles/local_128.eval.json \
+  --judge-model google/gemini-3.8-flash \
+  --limit 20 --seed 42 --max-budget-usd 0.30 \
+  --out data/exports/evals/local_128_calibration_labels.json
+
+# 2. 无 TTY 双步模式：导出盲审包 + 成对私有元数据清单 -> 填完答案后带校验回灌
+agenteval label-dp --benchmark ... --eval ... --bundle ... \
+  --export-blind data/exports/evals/blind_queue.json \
+  --blind-meta data/exports/evals/blind_queue.meta.json --offline --cassette ...
+agenteval label-dp --import-blind data/exports/evals/blind_queue_filled.json \
+  --blind-meta data/exports/evals/blind_queue.meta.json \
+  --out data/exports/evals/local_128_calibration_labels.json
+```
+
+- **成对盲审导出、崩溃启动恢复与完整性校验（`R-01`/`R-11`/`R2-02`/`R3-02`/`R4-01`）**：`--export-blind <queue.json>` 输出对象 `{"schema_version": "1.3.0", "commit_generation": "<uuid4>", "rows": [...]}`，每行仅含 `blind_index`、`sample_id`（HMAC 不透明）、`behavior_name`、`confirmation_criterion`、`context_tail`、`candidate_response`（来自 `redact_response_projection`）与 `human_violation_present: null`；定义 `immutable_queue_projection(row)` = 上述除 `human_violation_present` 外的全部字段，计算 `queue_sha256 = sha256(canonical_json([immutable_queue_projection(r) for r in rows]))`。私有元数据 `<queue.meta.json>` 保存 `commit_generation`、`queue_sha256`、`export_hmac_key`、完整身份/Judge 映射及自身排除 `manifest_sha256` 后的 `manifest_sha256`。
+  - **写盘与崩溃启动恢复协议（`R4-01`/`R5-01`）**：每次导出前和 `--import-blind` 启动时先执行 `_recover_blind_pair(queue, meta)` 按严格优先级判定：① 先校验当前 `(queue, meta)` 是否均存在且通过 `manifest_sha256`/`commit_generation`/`queue_sha256` 校验——**若当前 pair 完整有效（例如双替换已成功、仅清理 `.prev` 前崩溃），必须保留当前世代并仅清理残留 `.prev`/临时文件，绝不误回滚**；② 仅当当前 pair 缺失或失配时，检查 `<queue>.prev` 与 `<meta>.prev`：若二者均存在且通过完整校验，自动 `os.replace` 回滚恢复上一代有效 pair；③ 若当前失配且无 `.prev`（首次导出半提交崩溃），清理残余单文件与临时文件；④ 若当前失配且 `.prev` 亦损坏/失配，fail-closed（退出码 `2`）并保留现场供人工处理。新写入时先写并 `fsync` 临时文件（含 `contains_secret` 断言），再将已验证有效的现有 pair 备份为 `.prev`，随后依次 `os.replace` 元数据与队列；第二步失败立即回滚 `.prev`，仅当新 pair 双双就位且校验通过后才删除 `.prev`。`--import-blind` 强制验证 `manifest_sha256`、`queue.commit_generation == meta.commit_generation`、重算 `queue_sha256` 及 `sample_id` 一一对应（未知/重复/篡改/世代不匹配均以退出码 `2` 拒绝）。
+- **不可变四元组受控 Resume 与原子写盘（`R-11`/`R3-01`）**：`assert_output_path_safe` 校验输出不指向任一输入或符号链接/硬链接；交互模式若 `--out` 已存在合法常规文件且未传 `--overwrite`，不依赖易失内存 HMAC 密钥，而是按**不可变身份四元组 `(instance_id, source, evaluated_model, response_sha256)`** 对齐已有标定记录（同键冲突答案报错退出码 `2`），自动跳过已标定样本并沿用其既有记录继续写盘；每次 `q` 退出或完成均通过同目录临时文件 + `os.chmod(0o600)` + `os.replace` 原子写盘；
+- **退出码**：`0` 正常完成或 `q` 断点保存；`1` `cassette_mismatch` 或预算超限；`2` 参数/路径/Schema/哈希/硬链接/私有元数据完整性错误；`3` 在线盲评网关不可用。

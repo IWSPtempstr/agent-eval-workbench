@@ -407,3 +407,44 @@
   3. 编写 `tests/test_export_local_sessions.py` 覆盖两类方言解析、支线/压缩/思考链过滤、跨截断边界密钥与 PII 脱敏、报错放宽 `8,000` 裁剪、源只读零修改，以及与 `agenteval run --benchmark custom --adapter passive_messages` 端到端导入验证。
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_export_local_sessions.py tests/test_security.py -q`
 - 预期证据：全部单测通过、零密钥/PII 泄露、产出 JSONL 可直接导入为合法 `EvalBundle` 并被 `agenteval mine` 消费。
+
+---
+
+## Phase 7（v1.3）— 双盲决策点交互标定（`agenteval label-dp`）与跨模型防串台校准
+
+### T-032 — 跨模型防串台校准契约与纯工具调用证据匹配升级（`decision_point_calibration.py`, `decision_point_judge.py`）
+
+- 状态：`done`
+- 前置依赖：`T-031` + Codex 批准 v1.3 增量规范
+- 涉及文件：`src/agent_eval_workbench/evaluation/decision_point_calibration.py`, `src/agent_eval_workbench/evaluation/decision_point_judge.py`, `src/agent_eval_workbench/cli_mine.py`, `src/agent_eval_workbench/cli.py`, `tests/test_label_dp_calibration.py`
+- 实现动作：
+  1. 实现先 `SecretRedactor` 递归脱敏再 `canonical_json` 计算的 `compute_response_sha256(content, tool_calls, redactor)`；
+  2. 更新 `decision_point_judge.py` `_JUDGE_SYSTEM` 并扩展 `_apply_truth_table()` / `_aggregate_panel()`，使 `evidence_quote` 匹配域覆盖 `response_text` 与 `canonical_json(list(response_tool_calls))`（按先 `response_text` 后 `canonical_tool_calls` 匹配），保证仅含工具调用的历史动作可正常判分；
+  3. 升级 `calibrate_decision_point_violations(verdicts, human_labels, *, judge_models=None, allow_judge_mismatch=False, expected_evaluated_model=None, allow_legacy_unscoped=False)`：直接 2 参调用与 `--allow-legacy-labels` 同模型路径下保持旧 `{instance_id: bool}` 字典、含 `instance_id` 旧列表与无标签摘要哈希 100% 稳定（显式拒绝无 `instance_id` 标量列表，旧格式跳过 `1.3.0` `judge_models` 校验）；当 `eval-dp` 传入 `expected_evaluated_model` 且遇到旧格式无模型身份标签时默认退出码 `2` 拒绝；`1.3.0` 新格式校验 `(evaluated_model, response_sha256)` 并在跨模型回退时强制要求 `judge_verdict_status in {"pass", "fail"}`（显式 `null` 一律跳过）；按有序 `judge_models` 精确相等校验并在不一致时 fail-closed（除非 `allow_judge_mismatch=True` / `eval-dp --allow-judge-mismatch`）；
+  4. 编写覆盖同模型命中、跨模型回退、旧格式在 `eval-dp` 下默认拒绝与 `--allow-legacy-labels` 放行、排除 `ungradable`/`null` 状态回退、panel 有序一致与单 Judge 阻断、纯工具调用违例判分及旧格式/标量列表哈希稳定性单测。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_label_dp_calibration.py tests/test_decision_point_eval.py -q`
+- 预期证据：跨模型防串台（含旧格式默认拦截）、纯工具调用判分与同模型旧格式哈希稳定性全绿。
+
+### T-033 — 双盲采样、历史切点盲评、预算适配器与 `agenteval label-dp` CLI
+
+- 状态：`done`
+- 前置依赖：`T-032`
+- 涉及文件：`src/agent_eval_workbench/cli_label_dp.py`, `src/agent_eval_workbench/cli_label_dp_io.py`, `src/agent_eval_workbench/cli.py`, `tests/test_label_dp_calibration.py`
+- 实现动作：
+  1. 实现 `cli_label_dp.py`（≤ 600 行）：强制校验 `--eval`/`--benchmark`/`--bundle`（`EvalBundle.bundle_id` + 文件字节校验），按 `0-based` 索引（`1 <= cut_step_index < len(trace.steps)` 且 `step.step_index == cut_step_index`）抽取历史步并复用唯一 `redact_response_projection`（跳过空步/越界/索引不一致并计数），用 panel 级整批预留屏障 + `_BudgetedJudgeCaller` 盲评历史步（全成员 `canonical_json(messages)` UTF-8 字节上界之和单次原子 `reserve`，任一超限整条零派发，`--offline --cassette` 计 `$0.0`）；
+  2. 生成带导出私有 HMAC 密钥的不可枚举 `sample_id`（`dp_<hmac[:16]>`）、独立 3 轮脱敏上下文投影 `_project_blind_context`、去重与冲突检查；实现终端交互（`y/n/s/q` + 按不可变身份四元组 `(instance_id, source, evaluated_model, response_sha256)` 受控断点续标）、`--export-blind` + `--blind-meta`（含 `_recover_blind_pair` 启动/导出前恢复、`.prev` 回滚保护、`queue_sha256`、`manifest_sha256`、`commit_generation` 与 `contains_secret` 断言）成对导出、`--import-blind` 恢复校验合并、`0600` 原子写盘；
+  3. 在 `cli.py` 注册 `agenteval label-dp`（退出码 `0/1/2/3`），并在 `tests/test_label_dp_calibration.py` 覆盖全路径与异常反例（panel 第二成员超预算零派发、工具调用嵌套 JSON 密钥脱敏、新 pair 已就位仅留 `.prev` 时保留当前世代、半提交 `.prev` 崩溃回滚与首次半提交清理恢复、跨世代盲审包拒绝、硬链接/覆写拦截及 `label-dp -> eval-dp --calibration-labels -> gate` 离线 `calibrated` 闭环）。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_label_dp_calibration.py tests/test_security.py -q`
+- 预期证据：全部安全/预算/交互/离线单测通过，`label-dp -> eval-dp --calibration-labels -> gate` 成功产出 `calibration_status="calibrated"`。
+
+### T-034 — 双 Skill 增量同步、全量验证与本地 `local_128` 真实标定校准实测
+
+- 状态：`done`
+- 前置依赖：`T-033`
+- 涉及文件：`skills/agenteval-run/SKILL.md`, `src/agent_eval_workbench/_skills/agenteval-run/SKILL.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
+- 实现动作：
+  1. 增量更新 `skills/agenteval-run/SKILL.md` 并逐字节镜像至 `src/agent_eval_workbench/_skills/agenteval-run/SKILL.md`（保持 ≤ 200 行）；
+  2. 在本地 `data/exports/benchmarks/local_128_error_remediation.json` + `data/exports/evals/local_128_eval_gemini_hydrogen_high.json` + `data/exports/bundles/local_128.eval.json` 上试跑 `agenteval label-dp`（盲评历史步并生成双类标定集，落盘 `data/exports/evals/`），执行 `agenteval eval-dp --calibration-labels` 与 `agenteval gate`，验证从 `uncalibrated` 正式升级为 `calibrated`（或如实记录统计边界）；
+  3. 运行全仓 `ruff check .`、`ruff format --check .`、Markdown 格式检查、`pytest -q` 与行数守卫，更新 `tasks.md` 与 `acceptance.md` 并提交推送。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 预期证据：全仓测试与 Skill 契约测试全绿，本地 `data/exports/evals/` 产出完整已校准报告且零密钥泄露。

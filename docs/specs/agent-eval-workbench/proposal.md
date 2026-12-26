@@ -224,3 +224,37 @@ v1.1 交付了零改代码代理 `agenteval proxy`、MCP 只读诊断面与双�
 - [ ] **SC-11（双轴真值表、极性安全校准与门禁闭环）**：覆盖 `(violation_present, remediation_quality, is_exploratory_only)` 全部组合与固定分母；`DecisionPointCalibrationSummary` 锁定 `True = violation_present` 极性并完整透传 `RoganGladenCalibrator` 状态/原因/`ci_status`/`valid_bootstrap_ratio`（通过全违例/零违例/缺类/缺目标总体/低 bootstrap ratio/无标定集 `uncalibrated` 测试）；`agenteval eval-dp` 产物经 `analysis/formats.py` 无缝通过 `agenteval gate` 与 `agenteval mcp` 只读查询。
 - [ ] **SC-12（可验证公开实测、体量护栏与独立终审）**：按 `T-030` 锁定公开语料清单、精确模型集合、分配总预算 `≤ $1.00` 与产物路径跑通完整闭环，验收命令逐项校验清单哈希、模型集合、覆盖率与排除计数、预算总额、`gate`/`mcp` 闭环及密钥零泄露扫描；全仓 `ruff`/`format`/`pytest` 全绿；新增/修改 `.py` 文件 ≤ 800 行、双 Skill ≤ 200 行且镜像逐字节一致；经 Codex CLI 独立审查 **`APPROVE`**。
 - [ ] **SC-13（本地会话只读导出、先脱敏再裁剪与导入闭环）**：`scripts/export_local_sessions.py` 正确解析 Claude Code 与 Codex JSONL，滤除 `isSidechain` 支线与 compaction 总结轮次、零保留 `thinking`/`reasoning` 块，按普通 `4,000`（前 `1,500` + 后 `2,500`）/ 报错 `8,000`（前 `2,500` + 后 `5,500`）字符执行留头留尾裁剪；**全量密钥与 PII（`[WORKSPACE]`/`[HOME]`/`[EMAIL]`/`[IP]`）脱敏严格发生在裁剪前**；源日志零修改；输出仅落盘 `.gitignore` 忽略目录 `data/exports/` 且能直接经 `agenteval run --benchmark custom --adapter passive_messages` 无损导入为合法 `EvalBundle`。
+
+---
+
+## 12. v1.3 增量提案（`ADDED`）：双盲决策点交互标定（`agenteval label-dp`）与跨模型防串台 Rogan-Gladen 校准
+
+> 按 `sdd-workflow` 增量变更规范记录；v1.0～v1.2（含 `v1.2.2`）冻结契约保持零破坏。当前状态：`v1.3_spec_approved_codex`（已闭环 `R-01`～`R-12`、`R2-01`～`R2-08`、`R3-01`～`R3-05`、`R4-01`～`R4-02`、`R5-01`，获 Codex CLI `GPT-6.3 Astra` 第六轮 **`APPROVE`**）。
+
+### 12.1 背景与用户决策
+
+v1.2/v1.2.2 交付了 `agenteval mine`、`agenteval eval-dp`、`agenteval gate` 与 `RoganGladenCalibrator` 极性安全接线，但真实生产/本机评测落地时仍有最后一公里阻塞：
+1. **单模型极偏或全对时缺少双类标定样本**：例如在 `local_128_error_remediation.json` 上单模型 `10/10` 均未违例（`raw_violation_rate = 0.0`），直接标注其续写结果只有负类（`n_pos = 0`），`RoganGladenCalibrator` 会因 `missing_class` 拒绝校准，只能停留在 `uncalibrated`。
+2. **跨模型复用标定集存在张冠李戴风险**：既有 `calibrate_decision_point_violations()` 仅按 `instance_id` 关联当前 `verdict`，若将 Model A 的人工标签喂给 Model B 的 `eval-dp --calibration-labels`，会把 Model A 的人工标签错误配对到 Model B 的新生成文本上。
+
+经 `/grill-me` 决策确认，v1.3 补齐以下闭环：
+- 新增终端双盲标注命令 **`agenteval label-dp`**：同时支持 1 个或多个 `--eval`（`DecisionPointEvaluation`）与可选 `--bundle`（原始 `.eval.json`）；提供 `--bundle` 时自动抽取切点 `cut_step_index = c` 的历史原始步，并用同一 `--judge-model`（支持 `--offline --cassette`）盲评得出 `judge_violation_present`，确保哪怕单模型全对也能稳定凑齐正反双类样本；
+- 提供 **终端交互打标（`y`/`n`/`s`/`q` 断点续标）+ `--export-blind` / `--import-blind`**（兼容无 TTY 环境、离线自动化测试与审阅）；
+- 升级 `calibrate_decision_point_violations()` 实施 **`(evaluated_model, response_sha256)` 跨模型防串台契约**：当待评估 `verdict` 的模型或响应哈希与标定记录不匹配时，绝不把 A 的人工标签错配到 B 的回复上，而是直接采用标定记录自带的 `(human_violation_present, judge_violation_present)` 统计同一 Judge 的 TPR/FPR 与 Youden's $J$。
+
+### 12.2 v1.3 新增目标
+
+- [ ] **G-17 `agenteval label-dp` 双盲抽样、历史切点盲评与交互/无 TTY 标注**：支持 `--benchmark` + `--eval`（可多次）+ 可选 `--bundle`（可多次），混洗隐藏 `source`（`historical` vs `continuation`）、`evaluated_model` 与 `judge_violation_present`；支持终端交互 `y/n/s/q` 断点续标与 `--export-blind` / `--import-blind` 双模式；全链路强制脱敏与安全写盘（权限 `0600`，防覆写源输入）。
+- [ ] **G-18 跨模型防串台 `RoganGladenCalibrator` 校准闭环与技能同步**：扩展 `calibrate_decision_point_violations()` 校验 `(evaluated_model, response_sha256)` 并在不匹配时安全回退至标定记录自带的 `judge_violation_present`；同步更新 `skills/agenteval-run/SKILL.md` 及 `_skills/` 镜像（仍 ≤ 200 行）。
+
+### 12.3 v1.3 非目标
+
+- 不修改冻结的 `TrajectoryIR v1.2.0`、`DecisionPointBenchmark`、`DecisionPointEvaluation` 或 `DecisionPointCalibrationSummary` 既有字段集合（保持既有 `compute_sha256()` 100% 哈希稳定）；
+- 不在 v1.3 改动 `ui/` Vue 前端（`agenteval view` 浏览器端决策点标注面板留待后续版本）；
+- 不改变 `RoganGladenCalibrator` 数学拒审规则（`n_pos == 0`、`n_neg == 0` 或 `youden_j < j_min` 仍诚实拒绝为 `rejected_degenerate_judge`）。
+
+### 12.4 v1.3 成功标准
+
+- [ ] **SC-14（双盲采样、历史步盲评与纯工具调用支持）**：`agenteval label-dp` 强制校验每个 `--eval` 与 `--benchmark` 及 `--bundle`（`EvalBundle.bundle_id` + 文件字节校验）的绑定，按 `0-based` 索引（`1 <= cut_step_index < len(trace.steps)` 且 `step.step_index == cut_step_index`）抽取历史步；扩展 `DualAxisDecisionPointJudge` 系统提示与 `evidence_quote` 匹配域支持 `response_content` 或 `canonical_json(response_tool_calls)`；混洗隐藏来源，展示独立裁剪的最近 3 轮脱敏上下文且零密钥泄露；拒绝 `--out` 覆写任何输入文件。
+- [ ] **SC-15（不可枚举盲审 ID、成对私有元数据与断点续标）**：`--export-blind` 生成随机/HMAC 不可枚举 `sample_id` 清单及配套 `--blind-meta` 私有清单（`queue_sha256` 覆盖不可变投影、`manifest_sha256` 覆盖私有清单、双文件绑定同一 `commit_generation` 世代号）；`--import-blind` 校验双文件世代号、哈希完整性、未知/重复/冲突 ID 后输出完整标定 JSON；交互模式支持 `y/n/s/q` 断点续标与 `0600` 原子写盘，在线盲评受 `MiningBudgetLedger`（UTF-8 字节上界预留）约束。
+- [ ] **SC-16（跨模型防串台校准、向后兼容与全仓回归通过）**：`calibrate_decision_point_violations()` 保留双位置参数直接调用兼容（仅兼容旧 `{instance_id: bool}` 字典与含 `instance_id` 的旧记录列表，显式拒绝无 `instance_id` 标量列表，旧格式与无标签摘要在同模型场景哈希 100% 不变）；`agenteval eval-dp` 传入当前模型身份时，默认拒绝无 `evaluated_model`/`response_sha256` 的旧格式标定集（除非显式 `--allow-legacy-labels` 声明同模型来源），彻底杜绝旧格式跨模型串台；`1.3.0` 新格式校验 `(evaluated_model, response_sha256)` 并在跨模型复用时仅使用 `judge_verdict_status in {"pass", "fail"}` 的自带 Judge 标签，按有序 `judge_models` 精确相等校验（除非显式 `--allow-judge-mismatch`）；全仓 `ruff check .`、`ruff format --check .`、`pytest -q` 全绿，新增/修改 `.py` 文件 ≤ 800 行。

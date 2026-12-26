@@ -101,6 +101,11 @@ agenteval eval-dp --benchmark runs/dp_bench.json --model eval-model --out runs/d
   --judge-model judge-a --judge-model judge-b --calibration-labels runs/dp_labels.json \
   --seed 42 --max-budget-usd 0.50 --offline --cassette examples/ci_regression_cassette
 
+# Double-blind calibration labeling (interactive y/n/s/q or --export-blind/--import-blind)
+agenteval label-dp --benchmark runs/dp_bench.json --eval runs/dp_eval.json \
+  --bundle runs/ref.eval.json --judge-model judge-a --limit 20 --seed 42 \
+  --offline --cassette examples/ci_regression_cassette --out runs/dp_labels.json
+
 # Decision-point gate branch (dual-axis thresholds; calibrated violation rate preferred)
 agenteval gate runs/dp_eval.json --max-violation-rate 0.20 --min-pass-rate 0.60 \
   --max-inconclusive-rate 0.10 --max-ungradable-rate 0.10 --markdown

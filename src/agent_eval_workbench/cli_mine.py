@@ -281,6 +281,8 @@ def execute_eval_dp(
     max_budget_usd: float = 0.50,
     cassette: str | Path | None = None,
     offline: bool = False,
+    allow_judge_mismatch: bool = False,
+    allow_legacy_labels: bool = False,
 ) -> int:
     """Evaluate decision-point continuations and write an immutable evaluation artifact."""
 
@@ -336,10 +338,15 @@ def execute_eval_dp(
                 runner=runner,
                 seed=seed,
                 human_labels=labels,
+                allow_judge_mismatch=allow_judge_mismatch,
+                expected_evaluated_model=continuation_model,
+                allow_legacy_unscoped=allow_legacy_labels,
             )
         except (BudgetExceededError, BudgetOvershootError) as exc:
             typer.echo(f"error: {SecretRedactor().redact_text(str(exc))}", err=True)
             return EXIT_FAIL
+        except ValueError as exc:
+            raise CLIConfigError(str(exc)) from None
         payload = evaluation.model_dump(mode="json")
         write_json_file(out_path, payload, redactor=SecretRedactor())
         typer.echo(

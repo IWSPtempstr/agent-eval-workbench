@@ -102,3 +102,12 @@
 - [x] `T-029`：MCP 新增第 9 个只读工具 `get_decision_point_report`（零动态代码执行参数）通过真实 `stdio` round-trip；双内置 Skill 增量更新、各 ≤ 200 行且 `skills/` 与 `_skills/` 逐字节一致
 - [x] `T-030`：落盘受审计 `v12_public_corpus_manifest.json` 及固定哈希文件 `v12_public_corpus_manifest.sha256`（同步记录于 §6 审计表，零未定义环境变量依赖），产出 `v12_dp_benchmark.json` / `v12_dp_eval_{deepseek,gpt6luna}.json` / `v12_dp_eval_summary.json`，由 `scripts/verify_v12_public_eval.py` 现场核验 `.sha256` 文件、manifest 及源 SHA-256、从源轨迹独立重算 `eligible_trace_ids` / `coverage_rate == 1.0` / `excluded_trace_count` 并对拍 benchmark 与 summary、验证 `overshoot_usd == 0.0` 且 `total_spend_usd <= 1.00`，通过 `tests/test_v12_public_eval_verifier.py` 6 类失败反例、实际运行 `agenteval gate` 与 `agenteval mcp` `stdio` 查询、密钥零泄露扫描及全仓 `ruff`/`format`/`pytest`（新增/修改 `.py` 文件 ≤ 800 行），并经 Codex CLI 终审 **`APPROVE`**
 - [x] `T-031`：`.gitignore` 忽略 `data/exports/`；`scripts/export_local_sessions.py` 通过 `tests/test_export_local_sessions.py`（Claude Code + Codex 解析、支线/压缩/思考链剥离、先全量密钥+PII 脱敏再普通 `4,000`/报错 `8,000` 留头留尾裁剪、原文件只读零修改、端到端导入 `passive_messages` 合法 `EvalBundle`）
+
+---
+
+## 9. v1.3（Phase 7：`T-032`～`T-034`）增量验收清单
+
+- [x] v1.3 规范增量（`proposal.md` §12、`design.md` §14、`tasks.md` Phase 7、`acceptance.md` §9）经 Codex CLI（`work:1.1`）第六轮独立复审 **`APPROVE`**
+- [x] `T-032`：`calibrate_decision_point_violations()` 完成 `(evaluated_model, response_sha256)` 跨模型防串台校验、有序 `judge_models` 精确一致 fail-closed、`eval-dp` 默认拒绝无模型身份旧标签（`--allow-legacy-labels` 显式放行）、回退仅采信 `pass/fail`、纯工具调用 `canonical_json` 证据匹配及同模型旧字典/含 ID 列表/拒绝标量列表/无标签哈希稳定性测试
+- [x] `T-033`：`agenteval label-dp` 通过 `bundle_id` 绑定、`1 <= cut_step_index < len(steps)` 历史切点抽取与唯一 `redact_response_projection`（含嵌套 JSON 密钥脱敏）、panel 整批原子预留屏障、HMAC 不可枚举 `sample_id` + 私有 `--blind-meta`（`_recover_blind_pair` 优先保留已完整提交的新 pair、失配时 `.prev` 回滚、`queue_sha256`/`manifest_sha256`/`commit_generation`）成对导出与防篡改回灌、按不可变四元组受控断点续标及 `label-dp -> eval-dp --calibration-labels -> gate` 端到端离线 `calibrated` 闭环测试
+- [x] `T-034`：`agenteval-run/SKILL.md` 双端镜像 ≤ 200 行（131 行）且契约测试通过；全仓 `ruff`/`format`/`pytest` 全绿；本地 `local_128` 试跑产出 `calibrated`（`calibration_n=12`, `binary_kappa=0.636`, `rogan_gladen_violation_rate=0.0`, `agenteval gate` PASS）且零密钥泄露
