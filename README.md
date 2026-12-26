@@ -1,6 +1,6 @@
 # `agent-eval-workbench` (`agenteval`) ⚖️🔬
 
-[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v1.2-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-601_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
+[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v1.3-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-613_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
 
 🌱 *Framework-agnostic, local-first evaluation, judge calibration, FinOps, failure-attribution, and **trace-to-benchmark** workbench for tool-calling AI agents.*
 
@@ -11,7 +11,7 @@
 > 2. **Why did it fail?** (Guard-checked Stage 1 invariants, `First Faulty Step` locator, `Who&When` dual-subset benchmark, and counterfactual replay)
 > 3. **Can we trust the judge?** (Layer 1 deterministic state gate + Layer 2 evidence-anchored judge + Layer 3 Rogan-Gladen debiasing)
 > 4. **How much does a truly solved task cost?** (Versioned mutually-exclusive token billing, `Cost-per-Solved`, wasted spend %, and prefix-cache hit rate)
-> 5. **How do we turn passive deployment/coding logs (with no DB ground truth) into calibrated CI benchmarks?** (Closed-AST sandboxed `agenteval mine` + dual-axis `agenteval eval-dp` + Rogan-Gladen calibration + `agenteval gate`)
+> 5. **How do we turn passive deployment/coding logs (with no DB ground truth) into calibrated CI benchmarks?** (Closed-AST sandboxed `agenteval mine` + dual-axis `agenteval eval-dp` + double-blind `agenteval label-dp` + cross-model Rogan-Gladen calibration + `agenteval gate`)
 
 ---
 
@@ -33,7 +33,7 @@
 
 > Every workflow runs standalone. Already have a live agent? Start with **Proxy Mode**. Have passive logs or local coding sessions? Jump to **Trace-to-Benchmark Mode**. Want deterministic CI gating? Use **CI Gate Mode**. Want Claude Code / Codex to diagnose bundles for you? Connect **MCP + Skills**.
 
-**🔥 Trace-to-Benchmark Mode (v1.2)** — turn passive traces (or local Claude Code / Codex logs) with *no DB ground truth* into calibrated regression benchmarks:
+**🔥 Trace-to-Benchmark Mode (v1.2–v1.3)** — turn passive traces (or local Claude Code / Codex logs) with *no DB ground truth* into double-blind calibrated regression benchmarks:
 
 ```bash
 agenteval mine --input examples/ci_baseline.eval.json \
@@ -44,7 +44,19 @@ agenteval eval-dp --benchmark runs/dp_benchmark.json \
   --model deepseek/deepseek-v4.1-flash --judge-model google/gemini-3.8-flash \
   --out runs/dp_eval.json --seed 42 --max-budget-usd 0.25
 
-agenteval gate runs/dp_eval.json --max-violation-rate 0.20 --min-pass-rate 0.70 --markdown
+# Double-blind calibration queue (interactive TTY or --export-blind / --import-blind)
+agenteval label-dp --benchmark runs/dp_benchmark.json \
+  --eval runs/dp_eval.json --bundle examples/ci_baseline.eval.json \
+  --judge-model google/gemini-3.8-flash --seed 42 \
+  --export-blind runs/blind_queue.json --blind-meta runs/blind_queue.meta.json \
+  --out runs/calibration_labels.json
+
+agenteval eval-dp --benchmark runs/dp_benchmark.json \
+  --model deepseek/deepseek-v4.1-flash --judge-model google/gemini-3.8-flash \
+  --calibration-labels runs/calibration_labels.json \
+  --out runs/dp_eval_calibrated.json --seed 42 --max-budget-usd 0.25
+
+agenteval gate runs/dp_eval_calibrated.json --max-violation-rate 0.20 --min-pass-rate 0.70 --markdown
 ```
 
 Three design guardrails baked in:
@@ -84,6 +96,7 @@ agenteval mcp --root-dir runs/
 
 ## 2. ✨ What's New
 
+- **v1.3** — Added double-blind decision-point calibration (`agenteval label-dp`) mixing historical cut points and model continuations, HMAC opaque `sample_id` queues with `.prev` atomic crash recovery, cross-model `(evaluated_model, response_sha256)` and ordered `judge_models` fail-closed calibration guards (`--allow-judge-mismatch` / `--allow-legacy-labels`), panel-level atomic budget reservation, and tool-call-only canonical JSON `evidence_quote` matching. Test suite: **613 passed**.
 - **v1.2** — Added passive-trace decision-point mining (`agenteval mine` with 6-family catalog + custom Anchor Synthesis Loop), closed AST + no-network process-group anchor sandbox, dual-axis continuation eval (`agenteval eval-dp`) with polarity-safe Rogan-Gladen calibration, `agenteval gate` dual-axis branch, read-only MCP tool `get_decision_point_report`, and read-only local Claude Code / Codex session exporter (`scripts/export_local_sessions.py`). Test suite: **601 passed**.
 - **v1.1** — Added zero-code-change recording proxy (`agenteval proxy`), read-only `stdio` MCP server (`agenteval mcp`), dual built-in Skills (`agenteval-run`, `agenteval-analyst`), and `agenteval skills path|install`.
 - **v1.0** — Core dual-core workbench (`AgentHarness` + black-box adapters + OTel/Messages ingestion), `TrajectoryIR v1.2.0`, 3-layer judge calibration, `Who&When` attribution, counterfactual replay, FinOps CPS, and zero-Node single-file HTML report.
@@ -98,7 +111,7 @@ agenteval mcp --root-dir runs/
 # 1. Install editable with dev dependencies (Python 3.12+)
 pip install --no-build-isolation -e ".[dev]"
 
-# 2. Verify CLI and run full offline test suite (601 tests, zero API keys required)
+# 2. Verify CLI and run full offline test suite (613 tests, zero API keys required)
 agenteval --version
 pytest -q
 
@@ -125,7 +138,7 @@ agenteval run --benchmark custom --adapter passive_messages \
 <details>
 <summary><b>🧪 CLI Subcommands, Exit Codes &amp; <code>pytest</code> Native Plugin</b></summary>
 
-- **Subcommands**: `run` · `diff` · `replay` · `calibrate` · `bundle` · `view` · `gate` · `proxy` · `mine` · `eval-dp` · `mcp` · `skills`
+- **Subcommands**: `run` · `diff` · `replay` · `calibrate` · `bundle` · `view` · `gate` · `proxy` · `mine` · `eval-dp` · `label-dp` · `mcp` · `skills`
 - **Exit codes**: `0` pass/ok · `1` regression / reject / threshold fail / `cassette_mismatch` / budget error · `2` CLI/config/schema/safety error · `3` unreachable gateway with no cache.
 - **`pytest` plugin**:
   - `pytest` skips `@pytest.mark.agent_eval` and `@pytest.mark.agent_eval_live` by default.
@@ -138,7 +151,7 @@ agenteval run --benchmark custom --adapter passive_messages \
 
 <a id="live-results"></a>
 
-## 4. 📊 Live Benchmark & Ablation Results (v1.0–v1.2)
+## 4. 📊 Live Benchmark & Ablation Results (v1.0–v1.3)
 
 Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Interactive zero-Node HTML: **[`docs/report.html`](docs/report.html)** · Engineering deep dive: **[`docs/INTERVIEW_DEEP_DIVE.md`](docs/INTERVIEW_DEEP_DIVE.md)**
 
@@ -151,6 +164,7 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 | **v1.1 MCP + Skill 3-Arm Ablation (`tau2-bench` + `Who&When`, 16 tasks)** | `deepseek-v4.1-flash`: `bare` **`43.8%`** → `mcp_only` **`75.0%`** → **`mcp_skill` `87.5%`** (**McNemar `p=0.039`**, **-82.4% cost**, **2.7× faster**); `gpt-6-luna` (10 tasks): **`60% → 80% → 90%`** (**-74.6% cost**) | \$1.2239 |
 | **Official `openai/human-eval` (`seed=42`, `n=10`, zero test leak)** | `Pi v1.11.0`: **`10/10` (17.3s)** · `Claude Code`: **`9/10` (44.7s)** · `Codex CLI`: **`8/10` (69.5s)** | — |
 | **v1.2 Decision-Point Mining & Dual-Axis Eval (`tau2-bench`, `T-030`)** | Live 3-round Anchor Synthesis Loop built **6/6** `claim` instances (`v12_dp_benchmark.json`); both `deepseek-v4.1-flash` & `gpt-6-luna` scored `0/6` pass / `6/6` violation (`uncalibrated` honestly reported) | \$0.0201 |
+| **v1.3 Double-Blind Calibration (`agenteval label-dp`, 10 real error cut points / 20 blind samples, `T-034`)** | `calibrated` (`calibration_n=16`, `ungradable=0`, `inconclusive=3`), **`κ=1.000`**, `P=1.000`, `R=1.000`, `RG=0.0% [0.0%, 0.0%]` (`valid_bootstrap_ratio=1.0`), `agenteval gate` **PASS** | \$0.00 *(offline cassette)* |
 
 | Overview (Light — OKLCH `seed-188`) | Judge Calibration (Raw vs Hybrid) |
 |---|---|

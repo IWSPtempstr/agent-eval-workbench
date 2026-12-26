@@ -189,3 +189,35 @@ Dataset SHA-256: `b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979
 | **`gpt-6-luna`** | 6 | `0.0%` (`0/6`) | `100.0%` (`6/6`) | `0` | `0` | `uncalibrated` | `\$0.004683` | `examples/benchmarks/v12_dp_eval_gpt6luna.json` |
 
 - **Total v1.2 Live Spend**: **`\$0.02009`** (`<= \$1.00` cap, `overshoot_usd = 0.0`), archived in `examples/benchmarks/v12_dp_eval_summary.json` and independently verified by `scripts/verify_v12_public_eval.py`, `agenteval gate`, and `agenteval mcp` (`get_decision_point_report`). Both models immediately announced order completion without read-back verification at the cut point, echoing the `Check first` weakness observed in TraceDance while honestly reporting `calibration_status = "uncalibrated"` without human labels.
+
+---
+
+## 10. v1.3 Double-Blind Decision-Point Calibration & Cross-Model Gate (`T-032`–`T-034`)
+
+### 10.1 Motivation & Method
+
+1. **Breaking single-class degeneracy with historical cut points + model continuations**: Strong evaluated models often yield `0` predicted violations on a small decision-point benchmark, making `RoganGladenCalibrator` single-class degenerate (`uncalibrated`). `agenteval label-dp` pairs historical cut-point actions (`1 <= cut_step_index < len(steps)`, which naturally contain real historical violations) with fresh single-turn model continuations in a single double-blind queue using HMAC opaque `sample_id`s (`dp_<hmac[:16]>`) and `.prev` atomic crash recovery.
+2. **Tool-call-only canonical JSON evidence matching**: In our local 10-instance real `error_remediation` benchmark (`data/exports/`, gitignored), **all 10/10** historical cut-point actions had empty assistant `content` (`content_len = 0`) and `1–3` structured `tool_calls`. Extending `_JUDGE_SYSTEM`, `_aggregate_panel()`, and `_apply_truth_table()` to match `evidence_quote` against both `response_text` and `canonical_json(list(response_tool_calls))` enabled faithful grounding of tool-call-only violations.
+3. **Cross-model fail-closed calibration guards** (verified in `tests/test_label_dp_calibration.py`):
+   - `1.3.0` calibration records scope identity to `(evaluated_model, response_sha256)` after `SecretRedactor` projection; cross-model fallback accepts only `judge_verdict_status in {"pass", "fail"}`.
+   - Ordered `judge_models` mismatches fail closed unless `--allow-judge-mismatch` is passed; `eval-dp` rejects legacy unscoped labels unless `--allow-legacy-labels` is passed.
+   - Multi-judge panels reserve the worst-case UTF-8 byte cost across all panel members atomically before dispatch.
+
+### 10.2 Aggregate Calibrated Results (`local_128`, Offline Cassette, `seed=42`)
+
+Private raw session traces stay strictly in gitignored `data/exports/` (`0600` permissions, verified zero secrets via `SecretRedactor.contains_secret()`). After aligning the interleaved `(cont_i, judge_i)` cassette digests and running the full `eval-dp -> label-dp --export-blind -> label-dp --import-blind -> eval-dp --calibration-labels -> gate` pipeline with `Gemini Hydrogen (High)` offline cassettes (external gateway spend `\$0.00`):
+
+| Metric | Value | Notes |
+|---|---:|---|
+| **Instances Evaluated** | `10` | `7` `pass`, `0` `fail`, `3` `inconclusive_single_turn`, **`0` `ungradable`** |
+| **Blind Calibration Queue** | `20` | `10` historical (`9` violation, `1` clean exploratory) + `10` continuation (`0` violation) |
+| **Gradable Calibration Pairs (`calibration_n`)** | `16` | Excludes `3` continuation inconclusive + `1` historical exploratory |
+| **`pass_rate` / `raw_violation_rate`** | `1.0000` / `0.0000` | Fixed denominator (`pass/(pass+fail)`) |
+| **`inconclusive_rate` / `ungradable_rate`** | `0.3000` / `0.0000` | Exploratory single-turn reads labeled honestly |
+| **`calibration_status` / `ci_status`** | `calibrated` / `valid` | `valid_bootstrap_ratio = 1.0000` |
+| **Cohen's `κ` (`binary_kappa`)** | `1.0000` | `three_class_kappa = 1.0000`, `degenerate = false` |
+| **Judge Precision / Recall** | `1.0000` / `1.0000` | Positive class polarity: `violation_present_true` |
+| **Rogan-Gladen Violation Rate (95% CI)** | `0.0000` `[0.0000, 0.0000]` | Source: `calibrated_rogan_gladen` |
+| **`agenteval gate` Verdict** | **PASS** | `--max-violation-rate 0.05 --min-pass-rate 0.8` |
+
+> **Scope note**: `evaluation_sha256 = 77425dac8c655dd55c0b01507fab611b4ce49731b5ea547ca423ca8181f0507d`. This run validates the end-to-end v1.3 double-blind calibration pipeline on real developer error-remediation cut points; because continuations, judging, and offline cassette labels originated from `Gemini Hydrogen (High)` runs rather than human annotators across multiple model families, `κ = 1.0000` reflects pipeline consistency rather than general judge accuracy, and cross-family live comparison remains pending gateway quota recovery.
