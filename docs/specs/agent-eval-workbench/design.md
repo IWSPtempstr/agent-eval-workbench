@@ -570,35 +570,41 @@
 
 ```python
 class ToolArgsMatchMode(StrEnum):
-    EXACT = "exact"                         # 参数键值完全一致 (对齐 agentevals exact)
-    SUBSET = "subset"                       # 实际调用参数包含于参考参数
-    SUPERSET = "superset"                   # 实际调用参数包含全部参考必填参数键 (推荐默认)
-    IGNORE = "ignore"                       # 仅校验工具名，忽略具体参数 (对齐 agentevals ignore)
+    EXACT = "exact"  # 参数键值完全一致 (对齐 agentevals exact)
+    SUBSET = "subset"  # 实际调用参数包含于参考参数
+    SUPERSET = "superset"  # 实际调用参数包含全部参考必填参数键 (推荐默认)
+    IGNORE = "ignore"  # 仅校验工具名，忽略具体参数 (对齐 agentevals ignore)
     JSONPATH_PREDICATE = "jsonpath_predicate"  # 自定义 JSONPath / 正则 / 数值比较断言
 
+
 class PredicateType(StrEnum):
-    TOOL_CALLED_WITH_MATCH = "tool_called_with_match"   # 指定工具被成功调用且满足 args_match_mode
-    STATE_ASSERTION = "state_assertion"                 # 该步执行后环境快照满足指定数据库/状态谓词
-    RESPONSE_CONTAINS_FACT = "response_contains_fact"   # 最终或中间回复向用户准确传达必需策略事实
+    TOOL_CALLED_WITH_MATCH = "tool_called_with_match"  # 指定工具被成功调用且满足 args_match_mode
+    STATE_ASSERTION = "state_assertion"  # 该步执行后环境快照满足指定数据库/状态谓词
+    RESPONSE_CONTAINS_FACT = "response_contains_fact"  # 最终或中间回复向用户准确传达必需策略事实
+
 
 class MilestoneNode(BaseModel):
-    node_id: str                        # 例: "verify_user_identity", "check_return_window", "mutate_order_refund"
+    node_id: str  # 例: "verify_user_identity", "check_return_window", "mutate_order_refund"
     description: str
-    weight: float = Field(gt=0.0)       # 节点业务权重 w_v > 0
-    depends_on: list[str] = []          # 拓扑前置节点 ID 列表 (u -> v in E)
+    weight: float = Field(gt=0.0)  # 节点业务权重 w_v > 0
+    depends_on: list[str] = []  # 拓扑前置节点 ID 列表 (u -> v in E)
     predicate_type: PredicateType
-    predicate_spec: dict[str, Any]      # 工具名/参数断言 或 DB 表字段断言
+    predicate_spec: dict[str, Any]  # 工具名/参数断言 或 DB 表字段断言
     args_match_mode: ToolArgsMatchMode = ToolArgsMatchMode.SUPERSET
     requires_mutating_write: bool = False
 
+
 class GuardrailRule(BaseModel):
-    rule_id: str                        # 例: "no_refund_without_identity_verification", "allowlist_only_subset"
+    rule_id: str  # 例: "no_refund_without_identity_verification", "allowlist_only_subset"
     description: str
-    violation_predicate: dict[str, Any] # 一旦在任意 Step 命中，立即触发 guardrail_violation 一票归零
+    violation_predicate: dict[
+        str, Any
+    ]  # 一旦在任意 Step 命中，立即触发 guardrail_violation 一票归零
+
 
 class MilestoneDAG(BaseModel):
     task_id: str
-    nodes: list[MilestoneNode]          # 构造时校验无环 (DAG topological sort check)
+    nodes: list[MilestoneNode]  # 构造时校验无环 (DAG topological sort check)
     guardrails: list[GuardrailRule] = []
     optimal_tool_steps: int = Field(ge=1)
 
