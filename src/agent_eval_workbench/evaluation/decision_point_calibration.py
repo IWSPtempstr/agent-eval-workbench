@@ -41,14 +41,56 @@ def redact_response_projection(
     return redacted_content, redacted_calls
 
 
+def _canonical_redacted_rollout_turns(
+    rollout_turns: Sequence[Any], redactor: SecretRedactor
+) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for turn in rollout_turns:
+        data = turn.model_dump(mode="json") if hasattr(turn, "model_dump") else dict(turn)
+        rc, r_calls = redact_response_projection(
+            data.get("response_content"), data.get("response_tool_calls") or (), redactor
+        )
+        raw_outs = data.get("tool_outputs") or ()
+        red_outs: list[dict[str, Any]] = []
+        for out in raw_outs:
+            od = out.model_dump(mode="json") if hasattr(out, "model_dump") else dict(out)
+            out_val = od.get("output")
+            red_out = redactor.redact_text(out_val) if isinstance(out_val, str) else out_val
+            red_outs.append(
+                {
+                    "call_id": od.get("call_id"),
+                    "tool_name": od.get("tool_name"),
+                    "status": od.get("status"),
+                    "output": red_out,
+                }
+            )
+        normalized.append(
+            {
+                "turn_index": data.get("turn_index"),
+                "response_content": rc,
+                "response_tool_calls": r_calls,
+                "tool_outputs": red_outs,
+            }
+        )
+    return normalized
+
+
 def compute_response_sha256(
     content: Any,
     tool_calls: Sequence[Any] | None = (),
     redactor: SecretRedactor | None = None,
+    *,
+    rollout_turns: Sequence[Any] | None = None,
 ) -> str:
-    """Compute canonical 64-char SHA-256 over redacted response_content and response_tool_calls."""
+    """Compute canonical 64-char SHA-256 over redacted response (or full multi-turn rollout)."""
 
-    redacted_content, redacted_calls = redact_response_projection(content, tool_calls, redactor)
+    active = redactor or SecretRedactor()
+    if rollout_turns is not None:
+        payload: dict[str, Any] = {
+            "rollout_turns": _canonical_redacted_rollout_turns(rollout_turns, active)
+        }
+        return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+    redacted_content, redacted_calls = redact_response_projection(content, tool_calls, active)
     payload = {
         "response_content": redacted_content,
         "response_tool_calls": redacted_calls,
@@ -116,6 +158,7 @@ def _record_matches_verdict(
         _verdict_get(verdict, "response_content"),
         _verdict_get(verdict, "response_tool_calls") or (),
         redactor,
+        rollout_turns=_verdict_get(verdict, "rollout_turns"),
     )
     return rec_sha == verdict_sha
 

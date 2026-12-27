@@ -564,6 +564,43 @@ def get_decision_point_report(
             "cost_usd": doc.get("cost_usd"),
             "sample_verdicts": verdicts[:10],
         }
+        if doc.get("max_turns") is not None:
+            hist_hits = 0
+            sim_calls = 0
+            multi_turn_count = 0
+            stop_counts: dict[str, int] = {}
+            for verdict in verdicts:
+                if not isinstance(verdict, Mapping):
+                    continue
+                turns = verdict.get("rollout_turns")
+                if not isinstance(turns, list) or not turns:
+                    continue
+                if len(turns) > 1:
+                    multi_turn_count += 1
+                for turn in turns:
+                    if not isinstance(turn, Mapping):
+                        continue
+                    for out in turn.get("tool_outputs") or ():
+                        if not isinstance(out, Mapping):
+                            continue
+                        src = out.get("output_source")
+                        if src == "historical_pre_mutation":
+                            hist_hits += 1
+                        elif src == "trace_grounded_simulator":
+                            sim_calls += 1
+                last_reason = (
+                    turns[-1].get("stop_reason") if isinstance(turns[-1], Mapping) else None
+                )
+                if isinstance(last_reason, str) and last_reason:
+                    stop_counts[last_reason] = stop_counts.get(last_reason, 0) + 1
+            result["max_turns"] = doc.get("max_turns")
+            result["simulator_model"] = doc.get("simulator_model")
+            result["rollout_summary"] = {
+                "multi_turn_instance_count": multi_turn_count,
+                "historical_output_hits": hist_hits,
+                "simulated_output_calls": sim_calls,
+                "stop_reason_counts": stop_counts,
+            }
         return redact_deep(result, active)
     raise AnalysisError(
         "unsupported_format",

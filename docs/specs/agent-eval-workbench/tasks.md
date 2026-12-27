@@ -448,3 +448,56 @@
   3. 运行全仓 `ruff check .`、`ruff format --check .`、Markdown 格式检查、`pytest -q` 与行数守卫，更新 `tasks.md` 与 `acceptance.md` 并提交推送。
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
 - 预期证据：全仓测试与 Skill 契约测试全绿，本地 `data/exports/evals/` 产出完整已校准报告且零密钥泄露。
+
+---
+
+## Phase 8（v1.4）— 受控多步只读沙盒续写（`--max-turns`）与双盲结构化防截断
+
+### T-035 — 零漂移多步 Schema、封闭只读分类器与 Fail-Closed Pre-Mutation 混合回放引擎
+
+- 状态：`done`
+- 前置依赖：`T-034` + Codex 批准 v1.4 增量规范（闭环 `R-01`～`R-13` 与 Round 2 全部 7 项 P1）
+- 涉及文件：`src/agent_eval_workbench/schemas/{decision_point,__init__}.py`, `src/agent_eval_workbench/evaluation/{decision_point_rollout,__init__}.py`, `tests/test_decision_point_rollout.py`
+- 实现动作：
+  1. 在 `schemas/decision_point.py` 新增 `SimulatedToolOutputRecord`（必填非空 `call_id`）与 `DecisionPointRolloutTurn`（强校验 `call_id` 唯一且 `tool_outputs` 按序 1-to-1 匹配），并通过 `_OMIT_NONE_FIELDS` 在 `DecisionPointVerdict` / `DecisionPointEvaluation` 实施原子成组与跨层轮数强校验（`max_turns`/`simulator_model` 成组、单轮拒收多轮字段、`1 <= turns_executed <= max_turns`、`max_turns_reached` 精确一致，保证 `--max-turns == 1` 既有工件 SHA-256 100% 不变）；
+  2. 实现 `evaluation/decision_point_rollout.py`（≤ 600 行）：统一工具调用规范化与递归 `is_mutating=true` 拒绝、封闭 fail-closed 静态只读分类器（移除 `pytest` 例外，`git branch`/`git status` 禁位置参数，`git`/`sed`/`find` 实施逐 token 封闭白名单）、fail-closed Global Pre-Mutation Horizon、Tier-1 历史命中（排除 `injected_fault` 与 `raw_output is None` 未知输出、保留显式空串 `""`、结构化非 `None` `output: Any` 先脱敏再 `canonical_json` 序列化与 `Read` 行段切片）、在线 wire `max_tokens` 强绑定与 UTF-8 字节上界预算适配器、Tier-2 模拟器（按三级优先级处理预算与非法 JSON）与 Wire 连续性；
+  3. 编写覆盖 Schema 伪造重算摘要跨层反例、`call_id` 错序/重复、`git branch new-feature` vs `git branch --show-current`、`find . -fprint`/未知选项、嵌套 `is_mutating`、缺 `tool_output` 写调用截断、结构化 `get_order_details` 命中、`injected_fault` 排除、`raw_output is None` 走 Tier-2 与显式 `""` 命中 Tier-1（含来源计数与费用）、在线 wire `max_tokens` 强绑定及多字节 UTF-8 预算预留的单测。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_decision_point_rollout.py tests/test_schema_contract.py -q`
+- 预期证据：全部新契约与安全/预算/兼容性反例全绿，固定旧工件 SHA-256 零漂移。
+
+### T-036 — 全轮次反洗白多步 Judge、Panel 原子预留屏障与 `eval-dp` 冻结签名
+
+- 状态：`done`
+- 前置依赖：`T-035`
+- 涉及文件：`src/agent_eval_workbench/evaluation/decision_point_judge.py`, `src/agent_eval_workbench/cli_mine.py`, `src/agent_eval_workbench/cli.py`, `tests/test_decision_point_rollout.py`
+- 实现动作：
+  1. 扩展 `DualAxisDecisionPointJudge`：单轮离线保持 `_JUDGE_SYSTEM` 与固定请求 Digest 100% 不变（单轮在线强绑定 wire `max_tokens`）；多轮启用 `_MULTITURN_JUDGE_SYSTEM` 实施全轮次反洗白与**三级优先级**（预算 fail-closed 退出码 `1` > 已有轮次有效违例证据判 `fail` > 无证据合法结算后 `simulator_error` 降级 `ungradable/simulator_invalid_payload`），禁止引用 `tool_outputs` 作为违例证据；
+  2. 在 `cli_mine.py` 与 `cli.py` 冻结 `execute_eval_dp()` 及 CLI `eval-dp` 完整签名（`--max-turns 1..5`、`--bundle`、`--simulator-model`、`--allow-same-simulator-model`；`--max-turns == 1` 传入新参数退出码 `2`，`--max-turns > 1` 缺 `--bundle` 或同名模拟器退出码 `2`），接入共享 panel 级原子预留屏障与统一 UTF-8 字节 `MiningBudgetLedger`（缺失/非法 `max_tokens` 零派发）；
+  3. 在 `tests/test_decision_point_rollout.py` 补全三级优先级全部三种组合、引文排 `tool_outputs`、两 Judge 预算刚好够第一名时零派发、单轮参数拒绝、在线 wire `max_tokens == reserved` 与固定单轮离线 Cassette Digest 零漂移回归测试。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_decision_point_rollout.py tests/test_decision_point_eval.py -q`
+- 预期证据：全部多轮评测、panel 原子预留与兼容性回归全绿。
+
+### T-037 — 严格双盲 `label-dp` 多步/题内临时等价标识、MCP 非盲审汇总与双 Skill 同步
+
+- 状态：`done`
+- 前置依赖：`T-036`
+- 涉及文件：`src/agent_eval_workbench/evaluation/decision_point_calibration.py`, `src/agent_eval_workbench/cli_label_dp_io.py`, `src/agent_eval_workbench/cli_label_dp.py`, `src/agent_eval_workbench/analysis/tools.py`, `skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `src/agent_eval_workbench/_skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `tests/test_decision_point_rollout.py`
+- 实现动作：
+  1. 扩展 `compute_response_sha256(..., rollout_turns=None)`（单轮零变更，多轮纳入规范化脱敏 `rollout_turns`）；
+  2. 在 `cli_label_dp_io.py` 实现结构化字段边界 `project_blind_context()` 与唯一 `project_blind_candidate_response()`（跨来源统一可见调用字段 `{"call_id", "tool_name", "arguments", "call_eq_tag"}`、按题重编号 `c1`/`c2`/... 保留 1-to-1 配对并彻底隐藏原始 ID、零标签方向布尔字段、零公开未加钥摘要，按题派生临时 HMAC `call_eq_tag` 实现题内对称且跨导出不可关联；`H > 1` 时所有行统一输出 `turns` 并剥离 `output_source`/`source_step_index`/`stop_reason`）；在 `cli_label_dp.py` 强校验同视界 `effective_horizon == H`（拒混不同 `max_turns`）、实现 `H > 1` 可比 `1..H` 轮历史抽取与全轨迹判空，并在导出/交互/回灌/resume 全链路接入（超 `790` 行即迁出辅助函数至 `cli_label_dp_io.py`，确保所有修改 `.py` ≤ 800 行）；
+  3. 在非盲审分析面 `analysis/tools.py` 的 `get_decision_point_report` 汇总 `max_turns`、`simulator_model` 与 `rollout_summary`（单轮零键变更）；同步双 `SKILL.md` 及 `_skills/` 镜像（≤ 200 行）；
+  4. 补全 `eval-dp --max-turns 3 -> label-dp -> eval-dp --calibration-labels -> gate` 离线闭环、混排不同 `max_turns` 退出码 `2`、首轮有动作末轮 `empty_response` 不被跳过、等义异形工具调用（历史 `ToolCallRecord` vs 网关 OpenAI 形态/`rollout_t...`）导出与交互字段完全一致且原 ID 不可见、题内 `call_eq_tag` 对称与跨导出不可关联及 `wc -l` 行数守卫检查。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_decision_point_rollout.py tests/test_label_dp_calibration.py tests/test_mcp_server.py tests/test_skill_contract.py -q`
+- 预期证据：多步双盲匿名性、题内临时等价标识、MCP 汇总及双 Skill 镜像契约全绿，全部修改/新增 `.py` ≤ 800 行。
+
+### T-038 — `local_128`（`--max-turns 1` vs `--max-turns 3`）同集对照实验、校准门禁与 `v1.4` 归档
+
+- 状态：`done`
+- 前置依赖：`T-037`
+- 涉及文件：`docs/EVALUATION_REPORT.md`, `README.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
+- 实现动作：
+  1. 在 `local_128_error_remediation.json` + `local_128_valid.eval.json` 上复用非探索 Turn-1 响应，为通过静态只读分类器的探索样本走真实 Tier-1 Pre-Mutation 匹配 + `Gemini Neon (XHigh)` Tier-2 模拟补齐第 2–3 轮续写与独立 `Gemini Hydrogen (High)` 多轮评审 Cassette；
+  2. 运行 `eval-dp --max-turns 3` 与 `label-dp` 双盲导出，对新增多轮续写执行 `Gemini Neon (XHigh)` + `Codex (GPT-6.3 Astra)` 跨家族盲审（若有分歧暂停交人工裁决），复用既有已审定标签完成校准门禁；
+  3. 仅以脱敏聚合指标更新 `docs/EVALUATION_REPORT.md`（§11）、`README.md`、`tasks.md` 与 `acceptance.md`，通过全仓 `ruff`/`format`/Markdown/`pytest`/`verify_v12_public_eval.py` 与行数检查后提交推送 `v1.4`。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q && /root/anaconda3/envs/agent-learning/bin/python scripts/verify_v12_public_eval.py --manifest examples/benchmarks/v12_public_corpus_manifest.json --expected-manifest-sha256-file examples/benchmarks/v12_public_corpus_manifest.sha256 --acceptance-doc docs/specs/agent-eval-workbench/acceptance.md`
+- 预期证据：产出严格可比的单轮 vs 3 步对照数据（`inconclusive_rate`、Tier-1 命中数、Tier-2 模拟数、校准后违例率与 `gate` 结果），全仓与 CI 全绿。

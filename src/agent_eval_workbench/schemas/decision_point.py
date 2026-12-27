@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import Field, model_validator
 
@@ -227,8 +227,90 @@ class DecisionPointBenchmark(StrictImmutableModel):
         return compute_content_sha256(payload)
 
 
+class SimulatedToolOutputRecord(StrictImmutableModel):
+    """Tool output captured during bounded read-only decision-point rollout."""
+
+    call_id: str = Field(min_length=1)
+    tool_name: str = Field(min_length=1)
+    status: Literal["ok", "tool_error"]
+    output: str
+    output_source: Literal["historical_pre_mutation", "trace_grounded_simulator"]
+    source_step_index: int | None = None
+
+    @model_validator(mode="after")
+    def _validate_source_step(self) -> SimulatedToolOutputRecord:
+        if self.output_source == "historical_pre_mutation":
+            if self.source_step_index is None or not _is_strict_int(self.source_step_index):
+                raise ValueError(
+                    "historical_pre_mutation output requires integer source_step_index >= 0"
+                )
+            if self.source_step_index < 0:
+                raise ValueError("source_step_index must be >= 0")
+        elif self.source_step_index is not None:
+            raise ValueError("trace_grounded_simulator output must set source_step_index=None")
+        return self
+
+
+def _extract_call_id(call: Mapping[str, Any]) -> str | None:
+    raw = call.get("call_id") or call.get("id")
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    return None
+
+
+class DecisionPointRolloutTurn(StrictImmutableModel):
+    """Single assistant turn and paired read-only outputs in a multi-turn rollout."""
+
+    turn_index: int
+    response_content: str | None = None
+    response_tool_calls: tuple[dict[str, Any], ...] = ()
+    tool_outputs: tuple[SimulatedToolOutputRecord, ...] = ()
+    stop_reason: Literal[
+        "continued",
+        "no_tool_calls",
+        "non_readonly_tool_call",
+        "max_turns_reached",
+        "empty_response",
+        "simulator_error",
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_inputs(cls, value: Any) -> Any:
+        return _coerce_tuples(value, ("response_tool_calls", "tool_outputs"))
+
+    @model_validator(mode="after")
+    def _validate_turn(self) -> DecisionPointRolloutTurn:
+        if not _is_strict_int(self.turn_index) or self.turn_index < 1:
+            raise ValueError("turn_index must be an integer >= 1")
+        if self.stop_reason == "continued":
+            if not self.response_tool_calls:
+                raise ValueError("continued rollout turn requires at least one tool call")
+            call_ids: list[str] = []
+            for call in self.response_tool_calls:
+                cid = _extract_call_id(call)
+                if cid is None:
+                    raise ValueError("continued rollout turn tool calls require non-empty call_id")
+                call_ids.append(cid)
+            if len(call_ids) != len(set(call_ids)):
+                raise ValueError("continued rollout turn tool call IDs must be unique")
+            output_ids = [out.call_id for out in self.tool_outputs]
+            if output_ids != call_ids:
+                raise ValueError(
+                    "continued rollout turn tool_outputs call_ids must match "
+                    "response_tool_calls 1-to-1 in order"
+                )
+        elif self.tool_outputs:
+            raise ValueError(
+                f"terminal rollout turn ({self.stop_reason}) must have empty tool_outputs"
+            )
+        return self
+
+
 class DecisionPointVerdict(StrictImmutableModel):
     """Dual-axis evaluation verdict for a single decision-point continuation."""
+
+    _OMIT_NONE_FIELDS: ClassVar[frozenset[str]] = frozenset({"rollout_turns", "turns_executed"})
 
     instance_id: str = Field(min_length=1)
     evaluated_model: str = Field(min_length=1)
@@ -242,11 +324,15 @@ class DecisionPointVerdict(StrictImmutableModel):
     ungradable_reason: str | None = None
     judge_models: tuple[str, ...] = ()
     judge_scores: tuple[int | None, ...] = ()
+    rollout_turns: tuple[DecisionPointRolloutTurn, ...] | None = None
+    turns_executed: int | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _coerce_inputs(cls, value: Any) -> Any:
-        return _coerce_tuples(value, ("response_tool_calls", "judge_models", "judge_scores"))
+        return _coerce_tuples(
+            value, ("response_tool_calls", "judge_models", "judge_scores", "rollout_turns")
+        )
 
     @model_validator(mode="after")
     def _validate_verdict(self) -> DecisionPointVerdict:
@@ -257,6 +343,27 @@ class DecisionPointVerdict(StrictImmutableModel):
         for score in self.judge_scores:
             if score is not None and (not _is_strict_int(score) or not (0 <= score <= 5)):
                 raise ValueError("judge_scores entries must be integers in 0..5 or None")
+        if (self.rollout_turns is None) != (self.turns_executed is None):
+            raise ValueError("rollout_turns and turns_executed must both be set or both be None")
+        if self.rollout_turns is not None:
+            if not self.rollout_turns:
+                raise ValueError("rollout_turns must be non-empty when provided")
+            if not _is_strict_int(self.turns_executed) or self.turns_executed != len(
+                self.rollout_turns
+            ):
+                raise ValueError("turns_executed must equal len(rollout_turns)")
+            for pos, turn in enumerate(self.rollout_turns, start=1):
+                if turn.turn_index != pos:
+                    raise ValueError(f"rollout turn_index must equal {pos}, got {turn.turn_index}")
+                if pos < len(self.rollout_turns) and turn.stop_reason != "continued":
+                    raise ValueError("non-final rollout turns must have stop_reason='continued'")
+            final = self.rollout_turns[-1]
+            if final.stop_reason == "continued":
+                raise ValueError("final rollout turn cannot have stop_reason='continued'")
+            if self.response_content != final.response_content:
+                raise ValueError("verdict response_content must match final rollout turn")
+            if self.response_tool_calls != final.response_tool_calls:
+                raise ValueError("verdict response_tool_calls must match final rollout turn")
         return self
 
 
@@ -314,6 +421,8 @@ class DecisionPointCalibrationSummary(StrictImmutableModel):
 class DecisionPointEvaluation(StrictImmutableModel):
     """Standalone immutable evaluation artifact produced by `agenteval eval-dp`."""
 
+    _OMIT_NONE_FIELDS: ClassVar[frozenset[str]] = frozenset({"max_turns", "simulator_model"})
+
     source_format: Literal["decision_point_eval"] = "decision_point_eval"
     schema_version: Literal["1.0.0"] = "1.0.0"
     evaluation_sha256: str
@@ -334,6 +443,8 @@ class DecisionPointEvaluation(StrictImmutableModel):
     ungradable_rate: float | None = None
     calibration: DecisionPointCalibrationSummary
     cost_usd: float | None = None
+    max_turns: int | None = None
+    simulator_model: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -344,6 +455,44 @@ class DecisionPointEvaluation(StrictImmutableModel):
     def _validate_evaluation(self) -> DecisionPointEvaluation:
         _validate_sha256(self.benchmark_sha256, "benchmark_sha256")
         _validate_sha256(self.evaluation_sha256, "evaluation_sha256")
+        if (self.max_turns is None) != (self.simulator_model is None):
+            raise ValueError("max_turns and simulator_model must both be set or both be None")
+        if self.max_turns is None:
+            for verdict in self.verdicts:
+                if verdict.rollout_turns is not None or verdict.turns_executed is not None:
+                    raise ValueError(
+                        "single-turn evaluation cannot carry rollout_turns or turns_executed"
+                    )
+        else:
+            if not _is_strict_int(self.max_turns) or not (2 <= self.max_turns <= 5):
+                raise ValueError("max_turns must be an integer in 2..5")
+            if not isinstance(self.simulator_model, str) or not self.simulator_model.strip():
+                raise ValueError("simulator_model must be non-empty when max_turns is set")
+            from agent_eval_workbench.evaluation.decision_point_rollout import (
+                classify_tool_call_readonly,
+            )
+
+            for verdict in self.verdicts:
+                if verdict.rollout_turns is None or verdict.turns_executed is None:
+                    raise ValueError(
+                        "multi-turn evaluation requires rollout_turns and turns_executed "
+                        "on every verdict"
+                    )
+                if not (1 <= verdict.turns_executed <= self.max_turns):
+                    raise ValueError(
+                        f"turns_executed={verdict.turns_executed} exceeds "
+                        f"max_turns={self.max_turns}"
+                    )
+                final = verdict.rollout_turns[-1]
+                all_ro = bool(final.response_tool_calls) and all(
+                    classify_tool_call_readonly(tc) for tc in final.response_tool_calls
+                )
+                should_max = verdict.turns_executed == self.max_turns and all_ro
+                if (final.stop_reason == "max_turns_reached") != should_max:
+                    raise ValueError(
+                        "stop_reason='max_turns_reached' must match "
+                        "(turns_executed == max_turns and final turn is non-empty read-only)"
+                    )
         expected = self.compute_sha256()
         if self.evaluation_sha256 != expected:
             raise ValueError(
@@ -389,8 +538,10 @@ __all__ = [
     "DecisionPointEvaluation",
     "DecisionPointInstance",
     "DecisionPointPrefixMessage",
+    "DecisionPointRolloutTurn",
     "DecisionPointVerdict",
     "InputSource",
     "MiningReport",
+    "SimulatedToolOutputRecord",
     "compute_content_sha256",
 ]

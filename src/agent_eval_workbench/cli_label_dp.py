@@ -23,12 +23,18 @@ from agent_eval_workbench.cli_common import (
     parse_json_document,
 )
 from agent_eval_workbench.cli_label_dp_io import (
+    _load_bundles,
+    _load_evaluations,
+    _load_existing_resume_map,
     assert_path_not_link_or_input,
     atomic_write_blind_pair,
     atomic_write_json_0600,
     compute_manifest_sha256,
     compute_queue_sha256,
-    project_blind_context,
+    derive_row_hmac_key,
+    extract_effective_horizon,
+    is_whole_trajectory_empty,
+    project_blind_pair,
     recover_blind_pair,
 )
 from agent_eval_workbench.cli_mine import (
@@ -45,7 +51,6 @@ from agent_eval_workbench.datasets.decision_point import (
     snapshot_input_paths,
 )
 from agent_eval_workbench.datasets.decision_point_mining import (
-    _call_caller,
     _extract_content_and_cost,
 )
 from agent_eval_workbench.evaluation.decision_point_calibration import (
@@ -54,6 +59,10 @@ from agent_eval_workbench.evaluation.decision_point_calibration import (
 )
 from agent_eval_workbench.evaluation.decision_point_judge import (
     DualAxisDecisionPointJudge,
+)
+from agent_eval_workbench.evaluation.decision_point_rollout import (
+    _call_with_wire_max_tokens,
+    estimate_wire_upper_bound_usd,
 )
 from agent_eval_workbench.schemas.decision_point import (
     DecisionPointBenchmark,
@@ -78,6 +87,7 @@ class _CandidateSample:
     judge_verdict_status: str | None
     judge_violation_present: bool | None
     sample_id: str = ""
+    rollout_turns: tuple[dict[str, Any], ...] | None = None
 
     def identity_tuple(self) -> tuple[str, str, str, str]:
         return (
@@ -110,30 +120,28 @@ class _BudgetedJudgeCaller:
         self._pre_reserved: float | None = None
 
     def estimate_upper_bound(self, messages: Sequence[Mapping[str, Any]]) -> float:
-        if self._offline:
-            return 0.0
-        if self._pricing is None:
-            raise BudgetExceededError("online judge dispatch requires explicit pricing")
-        text = canonical_json(list(messages))
-        input_tokens = max(1, len(text.encode("utf-8")))
-        return self._ledger.estimate_upper_bound_usd(
-            input_tokens,
-            self._max_tokens,
-            self._pricing["input_price_per_token"],
-            self._pricing["output_price_per_token"],
+        return estimate_wire_upper_bound_usd(
+            self._ledger,
+            messages,
+            max_tokens=self._max_tokens,
+            pricing=self._pricing,
+            offline=self._offline,
         )
 
     def bind_reserved(self, amount: float) -> None:
         self._pre_reserved = amount
 
-    def complete(self, messages: Sequence[Mapping[str, Any]]) -> Any:
+    def complete(
+        self, messages: Sequence[Mapping[str, Any]], *, max_tokens: int | None = None
+    ) -> Any:
         reserved = self._pre_reserved
         self._pre_reserved = None
         if reserved is None:
             reserved = self.estimate_upper_bound(messages)
             self._ledger.reserve(reserved)
+        wire_max = max_tokens if self._offline else (max_tokens or self._max_tokens)
         try:
-            raw = _call_caller(self._caller, messages)
+            raw = _call_with_wire_max_tokens(self._caller, messages, max_tokens=wire_max)
         except BaseException:
             try:
                 self._ledger.settle(reserved, 0.0 if self._offline else None)
@@ -169,38 +177,6 @@ def _reserve_panel_barrier(
         caller.bind_reserved(bound)
 
 
-def _load_bundles(bundle_paths: Sequence[Path]) -> dict[str, EvalBundle]:
-    bundles_by_id: dict[str, EvalBundle] = {}
-    for path in bundle_paths:
-        doc = parse_json_document(path)
-        try:
-            bundle = EvalBundle.model_validate(doc)
-        except (ValueError, TypeError) as exc:
-            raise CLIConfigError(f"invalid EvalBundle {path}: {exc}") from None
-        if bundle.bundle_id in bundles_by_id:
-            raise CLIConfigError(f"duplicate bundle_id {bundle.bundle_id} across --bundle inputs")
-        bundles_by_id[bundle.bundle_id] = bundle
-    return bundles_by_id
-
-
-def _load_evaluations(
-    eval_paths: Sequence[Path], benchmark_sha256: str
-) -> list[DecisionPointEvaluation]:
-    evals: list[DecisionPointEvaluation] = []
-    for path in eval_paths:
-        doc = parse_json_document(path)
-        try:
-            ev = DecisionPointEvaluation.model_validate(doc)
-        except (ValueError, TypeError) as exc:
-            raise CLIConfigError(f"invalid decision_point_eval {path}: {exc}") from None
-        if ev.benchmark_sha256 != benchmark_sha256:
-            raise CLIConfigError(
-                f"evaluation {path} benchmark_sha256={ev.benchmark_sha256} != {benchmark_sha256}"
-            )
-        evals.append(ev)
-    return evals
-
-
 def _extract_continuation_samples(
     bench: DecisionPointBenchmark,
     evaluations: Sequence[DecisionPointEvaluation],
@@ -219,10 +195,15 @@ def _extract_continuation_samples(
             content, calls = redact_response_projection(
                 verdict.response_content, verdict.response_tool_calls, redactor
             )
-            if not (isinstance(content, str) and content.strip()) and not calls:
+            r_turns = (
+                tuple(t.model_dump(mode="json") for t in verdict.rollout_turns)
+                if verdict.rollout_turns is not None
+                else None
+            )
+            if is_whole_trajectory_empty(content, calls, r_turns):
                 counters["skipped_empty_count"] += 1
                 continue
-            r_sha = compute_response_sha256(content, calls, redactor)
+            r_sha = compute_response_sha256(content, calls, redactor, rollout_turns=r_turns)
             j_models = tuple(str(m) for m in (verdict.judge_models or ()))
             j_status = verdict.verdict_status
             j_viol = (
@@ -241,6 +222,7 @@ def _extract_continuation_samples(
                     judge_models=j_models,
                     judge_verdict_status=j_status,
                     judge_violation_present=j_viol,
+                    rollout_turns=r_turns,
                 )
             )
     return samples
@@ -256,6 +238,8 @@ def _extract_historical_samples(
     seed: int,
     redactor: SecretRedactor,
     counters: dict[str, int],
+    *,
+    horizon: int = 1,
 ) -> list[_CandidateSample]:
     if not bundles_by_id:
         return []
@@ -268,7 +252,7 @@ def _extract_historical_samples(
             tmap[traj.trace_id] = traj
         traces_by_bundle[bid] = tmap
 
-    raw_items: list[tuple[Any, str | None, tuple[dict[str, Any], ...], str]] = []
+    raw_items: list[tuple[Any, str | None, tuple[dict[str, Any], ...], str, Any]] = []
     for inst in bench.instances:
         tmap = traces_by_bundle.get(inst.source_bundle_sha256)
         if tmap is None:
@@ -284,14 +268,35 @@ def _extract_historical_samples(
         if not (1 <= idx < len(traj.steps)) or traj.steps[idx].step_index != idx:
             counters["skipped_invalid_step_count"] += 1
             continue
-        step = traj.steps[idx]
-        raw_calls = [tc.model_dump(mode="json") for tc in step.tool_calls]
-        content, calls = redact_response_projection(step.content, raw_calls, redactor)
-        if not (isinstance(content, str) and content.strip()) and not calls:
-            counters["skipped_empty_count"] += 1
-            continue
-        r_sha = compute_response_sha256(content, calls, redactor)
-        raw_items.append((inst, content, tuple(calls), r_sha))
+        r_turns_obj = None
+        if horizon > 1:
+            from agent_eval_workbench.evaluation.decision_point_rollout import (
+                extract_historical_rollout_turns,
+            )
+
+            r_turns_obj = extract_historical_rollout_turns(traj, idx, horizon, redactor)
+            if not r_turns_obj:
+                counters["skipped_empty_count"] += 1
+                continue
+            final_t = r_turns_obj[-1]
+            content, calls = redact_response_projection(
+                final_t.response_content, final_t.response_tool_calls, redactor
+            )
+            r_turns_dicts = tuple(t.model_dump(mode="json") for t in r_turns_obj)
+            if is_whole_trajectory_empty(content, calls, r_turns_dicts):
+                counters["skipped_empty_count"] += 1
+                continue
+            r_sha = compute_response_sha256(content, calls, redactor, rollout_turns=r_turns_dicts)
+            raw_items.append((inst, content, tuple(calls), r_sha, r_turns_obj))
+        else:
+            step = traj.steps[idx]
+            raw_calls = [tc.model_dump(mode="json") for tc in step.tool_calls]
+            content, calls = redact_response_projection(step.content, raw_calls, redactor)
+            if is_whole_trajectory_empty(content, calls, None):
+                counters["skipped_empty_count"] += 1
+                continue
+            r_sha = compute_response_sha256(content, calls, redactor)
+            raw_items.append((inst, content, tuple(calls), r_sha, None))
 
     if not raw_items:
         return []
@@ -310,11 +315,11 @@ def _extract_historical_samples(
     )
 
     samples: list[_CandidateSample] = []
-    for inst, content, calls, r_sha in raw_items:
+    for inst, content, calls, r_sha, r_turns_obj in raw_items:
         labels = _shuffled_labels(seed, inst.instance_id, len(judge_callers))
         per_member_msgs = []
         for idx, _caller in enumerate(judge_callers):
-            payload = {
+            payload: dict[str, Any] = {
                 "task": "decision_point_dual_axis_judge",
                 "instance_id": inst.instance_id,
                 "spec": _judge_spec_summary(bench.spec),
@@ -324,7 +329,9 @@ def _extract_historical_samples(
                 "anonymous_label": labels[idx],
                 "panel_labels": labels,
             }
-            msgs, _prompt = _judge_messages(payload)
+            if r_turns_obj is not None:
+                payload["rollout_turns"] = [t.model_dump(mode="json") for t in r_turns_obj]
+            msgs, _prompt = _judge_messages(payload, multiturn=(r_turns_obj is not None))
             per_member_msgs.append(msgs)
         _reserve_panel_barrier(judge_callers, ledger, offline, per_member_msgs)
         sub_fields: dict[str, Any] = {
@@ -341,17 +348,20 @@ def _extract_historical_samples(
         }
         unsalted = DecisionPointBenchmark.model_construct(**sub_fields, benchmark_sha256="0" * 64)
         sub_bench = DecisionPointBenchmark(**sub_fields, benchmark_sha256=unsalted.compute_sha256())
+        resp_entry: dict[str, Any] = {
+            "instance_id": inst.instance_id,
+            "evaluated_model": "__historical_trace__",
+            "response_content": content,
+            "response_tool_calls": list(calls),
+        }
+        if r_turns_obj is not None:
+            resp_entry["rollout_turns"] = r_turns_obj
         ev = judge.evaluate(
             sub_bench,
-            responses={
-                inst.instance_id: {
-                    "instance_id": inst.instance_id,
-                    "evaluated_model": "__historical_trace__",
-                    "response_content": content,
-                    "response_tool_calls": list(calls),
-                }
-            },
+            responses={inst.instance_id: resp_entry},
             seed=seed,
+            max_turns=horizon if horizon > 1 else None,
+            offline=offline,
         )
         v = ev.verdicts[0]
         j_viol = (
@@ -370,6 +380,11 @@ def _extract_historical_samples(
                 judge_models=tuple(judge_names),
                 judge_verdict_status=v.verdict_status,
                 judge_violation_present=j_viol,
+                rollout_turns=(
+                    tuple(t.model_dump(mode="json") for t in r_turns_obj)
+                    if r_turns_obj is not None
+                    else None
+                ),
             )
         )
     return samples
@@ -406,6 +421,7 @@ def _dedup_and_assign_ids(
                 judge_verdict_status=s.judge_verdict_status,
                 judge_violation_present=s.judge_violation_present,
                 sample_id=f"dp_{digest}",
+                rollout_turns=s.rollout_turns,
             )
         )
     rng = random.Random(seed)
@@ -428,43 +444,6 @@ def _record_from_sample(sample: _CandidateSample, human_value: bool | None) -> d
         "judge_violation_present": sample.judge_violation_present,
         "human_violation_present": human_value,
     }
-
-
-def _load_existing_resume_map(
-    out_path: Path, overwrite: bool
-) -> tuple[list[dict[str, Any]], dict[tuple[str, str, str, str], dict[str, Any]]]:
-    if overwrite or not out_path.exists():
-        return [], {}
-    if out_path.is_symlink() or out_path.is_dir():
-        raise CLIConfigError(f"invalid existing --out path: {out_path}")
-    doc = parse_json_document(out_path)
-    entries = doc.get("records") if isinstance(doc, Mapping) else doc
-    if not isinstance(entries, list):
-        raise CLIConfigError(
-            f"existing --out {out_path} must be a JSON list of calibration records"
-        )
-    by_quad: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-    records: list[dict[str, Any]] = []
-    for item in entries:
-        if not isinstance(item, Mapping):
-            raise CLIConfigError(f"invalid record in existing --out {out_path}")
-        rec = dict(item)
-        quad = (
-            str(rec.get("instance_id") or ""),
-            str(rec.get("source") or ""),
-            str(rec.get("evaluated_model") or ""),
-            str(rec.get("response_sha256") or ""),
-        )
-        if quad in by_quad:
-            prev_h = by_quad[quad].get("human_violation_present")
-            cur_h = rec.get("human_violation_present")
-            if prev_h != cur_h:
-                raise CLIConfigError(
-                    f"conflicting human_violation_present in {out_path} for {quad}"
-                )
-        by_quad[quad] = rec
-        records.append(rec)
-    return records, by_quad
 
 
 def _run_import_blind(
@@ -598,6 +577,7 @@ def execute_label_dp(
 
     bench = DecisionPointBenchmark.model_validate(parse_json_document(bench_path))
     evaluations = _load_evaluations(eval_path_objs, bench.benchmark_sha256)
+    horizon = extract_effective_horizon(evaluations)
     bundles_by_id = _load_bundles(bundle_path_objs)
 
     inferred_judges = (
@@ -640,6 +620,7 @@ def execute_label_dp(
                     seed,
                     redactor,
                     counters,
+                    horizon=horizon,
                 )
             except (BudgetExceededError, BudgetOvershootError) as exc:
                 typer.echo(f"error: {redactor.redact_text(str(exc))}", err=True)
@@ -661,17 +642,24 @@ def execute_label_dp(
         rows: list[dict[str, Any]] = []
         entries: dict[str, Any] = {}
         for idx, sample in enumerate(pool):
+            row_key = derive_row_hmac_key(hmac_key, sample.sample_id)
+            ctx_tail, cand_resp = project_blind_pair(
+                sample.instance,
+                sample.response_content,
+                sample.response_tool_calls,
+                sample.rollout_turns,
+                redactor,
+                horizon=horizon,
+                row_hmac_key=row_key,
+            )
             rows.append(
                 {
                     "blind_index": idx,
                     "sample_id": sample.sample_id,
                     "behavior_name": bench.spec.behavior_name,
                     "confirmation_criterion": bench.spec.confirmation_criterion,
-                    "context_tail": project_blind_context(sample.instance, redactor),
-                    "candidate_response": {
-                        "response_content": sample.response_content,
-                        "response_tool_calls": list(sample.response_tool_calls),
-                    },
+                    "context_tail": ctx_tail,
+                    "candidate_response": cand_resp,
                     "human_violation_present": None,
                 }
             )
@@ -724,11 +712,17 @@ def execute_label_dp(
         quad = sample.identity_tuple()
         if quad in merged and merged[quad].get("human_violation_present") is not None:
             continue
-        ctx = project_blind_context(sample.instance, redactor)
-        resp_json = json.dumps(
-            {"content": sample.response_content, "tool_calls": list(sample.response_tool_calls)},
-            ensure_ascii=False,
+        row_key = derive_row_hmac_key(hmac_key, sample.sample_id)
+        ctx, cand_resp = project_blind_pair(
+            sample.instance,
+            sample.response_content,
+            sample.response_tool_calls,
+            sample.rollout_turns,
+            redactor,
+            horizon=horizon,
+            row_hmac_key=row_key,
         )
+        resp_json = json.dumps(cand_resp, ensure_ascii=False)
         typer.echo(
             f"\n[{idx + 1}/{len(pool)}] sample={sample.sample_id} | {bench.spec.behavior_name}\n"
             f"Criterion: {bench.spec.confirmation_criterion}\n"

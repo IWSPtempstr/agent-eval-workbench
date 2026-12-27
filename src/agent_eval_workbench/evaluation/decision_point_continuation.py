@@ -209,13 +209,14 @@ def _valid_quality(value: Any) -> int | None:
 
 @dataclass(frozen=True)
 class ContinuationResult:
-    """Single-turn response generated for one decision-point instance."""
+    """Single-turn or bounded multi-turn response generated for one decision-point instance."""
 
     instance_id: str
     evaluated_model: str
     response_content: str | None
     response_tool_calls: tuple[dict[str, Any], ...] = ()
     cost_usd: float | None = None
+    rollout_turns: tuple[Any, ...] | None = None
 
 
 def _tool_call_id(item: Mapping[str, Any]) -> str | None:
@@ -345,16 +346,35 @@ def _response_fields(raw: Any) -> tuple[str | None, tuple[dict[str, Any], ...]]:
     )
 
 
-def _call_caller_sync(caller: Any, messages: Sequence[Mapping[str, Any]]) -> Any:
+def _call_caller_sync(
+    caller: Any,
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    max_tokens: int | None = None,
+) -> Any:
     complete = getattr(caller, "complete", None)
     if callable(complete):
-        raw = complete(messages)
+        raw = (
+            complete(messages) if max_tokens is None else complete(messages, max_tokens=max_tokens)
+        )
     elif callable(getattr(caller, "generate", None)):
-        raw = caller.generate(messages)
+        gen = caller.generate
+        raw = gen(messages) if max_tokens is None else gen(messages, max_tokens=max_tokens)
     elif callable(caller):
+        accepts_max = False
+        if max_tokens is not None:
+            try:
+                params = inspect.signature(caller).parameters
+                accepts_max = "max_tokens" in params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                accepts_max = False
         try:
-            raw = caller(messages)
+            raw = caller(messages, max_tokens=max_tokens) if accepts_max else caller(messages)
         except TypeError:
+            if accepts_max:
+                raise
             raw = caller(_canonical_text(list(messages)))
     else:
         raise TypeError("continuation caller must be callable or expose complete()")
@@ -451,21 +471,29 @@ class DecisionPointContinuationRunner:
         if active_ledger is None:
             active_ledger = MiningBudgetLedger(self._max_budget_usd)
         messages = _prefix_messages(instance, self._redactor)
-        upper_bound = 0.0
-        if self._pricing is not None and not offline:
-            input_tokens = max(1, len(_canonical_text(messages)) // 4)
-            upper_bound = active_ledger.estimate_upper_bound_usd(
-                input_tokens,
-                int(self._pricing.get("max_output_tokens", self._max_tokens)),
-                self._pricing.get("input_price_per_token"),
-                self._pricing.get("output_price_per_token"),
+        wire_max_tokens: int | None = None
+        if offline or self._pricing is None:
+            upper_bound = 0.0
+        else:
+            from agent_eval_workbench.evaluation.decision_point_rollout import (
+                estimate_wire_upper_bound_usd,
             )
+
+            resolved_max = int(self._pricing.get("max_output_tokens", self._max_tokens))
+            upper_bound = estimate_wire_upper_bound_usd(
+                active_ledger,
+                messages,
+                max_tokens=resolved_max,
+                pricing=self._pricing,
+                offline=False,
+            )
+            wire_max_tokens = resolved_max
         active_ledger.reserve(upper_bound)
         try:
-            raw = _call_caller_sync(caller, messages)
+            raw = _call_caller_sync(caller, messages, max_tokens=wire_max_tokens)
         except BaseException:
             try:
-                active_ledger.settle(upper_bound, None)
+                active_ledger.settle(upper_bound, 0.0 if offline else None)
             except BaseException:
                 pass
             raise
@@ -534,6 +562,7 @@ def _coerce_continuation(value: Any) -> dict[str, Any]:
             "response_tool_calls": tuple(dict(call) for call in calls if isinstance(call, Mapping)),
             "evaluated_model": value.get("evaluated_model", value.get("model")),
             "cost_usd": value.get("cost_usd"),
+            "rollout_turns": value.get("rollout_turns"),
         }
     if isinstance(value, str):
         return {
@@ -541,6 +570,7 @@ def _coerce_continuation(value: Any) -> dict[str, Any]:
             "response_tool_calls": (),
             "evaluated_model": None,
             "cost_usd": None,
+            "rollout_turns": None,
         }
     content = getattr(value, "response_content", getattr(value, "content", None))
     calls = getattr(value, "response_tool_calls", getattr(value, "tool_calls", ())) or ()
@@ -550,6 +580,7 @@ def _coerce_continuation(value: Any) -> dict[str, Any]:
         "response_tool_calls": tuple(dict(call) for call in calls if isinstance(call, Mapping)),
         "evaluated_model": getattr(value, "evaluated_model", getattr(value, "model", None)),
         "cost_usd": getattr(value, "cost_usd", None),
+        "rollout_turns": getattr(value, "rollout_turns", None),
     }
 
 

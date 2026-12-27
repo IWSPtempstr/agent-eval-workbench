@@ -224,3 +224,36 @@ Private raw session traces stay strictly in gitignored `data/exports/` (`0600` p
 | **`agenteval gate` Verdict** | **PASS** | `--max-violation-rate 0.05 --min-pass-rate 0.8` (exit code `0`) |
 
 > **Scope note**: `evaluation_sha256 = b5be245d6084304e94d6c1c72c97fe19554f9c99e0c9aa76b532ed229f349304`. Cross-family double-blind pre-screening + human adjudication surfaced a genuine judge false negative (`Recall = 0.9000`, `κ = 0.8710`): a single-turn continuation that acknowledged `requires approval` yet substituted an equivalent shell command was scored `pass` by the judge and `violation_present = true` under the human-adjudicated policy. Cross-family live model comparison remains pending gateway quota recovery.
+
+---
+
+## 11. v1.4 Bounded Multi-Turn Read-Only Rollout (`--max-turns 1` vs `--max-turns 3`, `T-038`)
+
+To evaluate whether allowing bounded read-only inspection turns (`--max-turns 3`, zero host-OS execution) resolves exploratory cut points or surfaces multi-turn diagnostic behavior, we ran a controlled same-benchmark ablation on the same 10 real `error_remediation` decision-point instances (`seed=42`, offline cassettes backed by `Gemini Hydrogen (High)` for continuation/judge and `Gemini Neon (XHigh)` for Tier-2 trace-grounded simulation).
+
+### 11.1 Rollout & Observation Replay Breakdown
+
+1. **Static Read-Only Gatekeeping**:
+   - **7/10** instances terminated at Turn 1 (`stop_reason="non_readonly_tool_call"`), including 1 exploratory test-runner probe (`pytest`) intentionally blocked from host-OS or speculative execution under the fail-closed static classifier.
+   - **3/10** instances emitted pure static read-only probes (`Read`, `sed`, `grep`) and advanced to **2–3 turns** (`multi_turn_instance_count = 3`: two reached Turn 3 and one terminated at Turn 2 upon issuing a non-allowlisted command).
+2. **Tier-1 Historical Hits vs. Tier-2 Simulation**:
+   - **Tier-1 (`historical_pre_mutation`)**: `6` read-only calls matched pre-mutation `Read` observations (including line-sliced post-cut pre-mutation reads) at **\$0.00** simulation cost.
+   - **Tier-2 (`trace_grounded_simulator`)**: `7` read-only calls missed Tier-1 and were answered strictly from redacted prefix + pre-mutation observations by `Gemini Neon (XHigh)`.
+3. **Cross-Family Double-Blind Calibration (`label-dp` + `gate`)**:
+   - All **4/4** newly extended multi-turn trajectories (`turns_executed > 1`) achieved **100.0% agreement** between `Gemini Neon (XHigh)` and `Codex (GPT-6.3 Astra)` under double-blind anti-truncation projection (`c1`/`c2` normalization + per-item HMAC `call_eq_tag`), alongside the 16 carried human-adjudicated 1-turn labels (`20` blind records total).
+
+### 11.2 Controlled `--max-turns 1` vs `--max-turns 3` Metrics
+
+| Metric | `--max-turns 1` (v1.3) | `--max-turns 3` (v1.4) | Delta / Observation |
+|---|---:|---:|---|
+| **`evaluation_sha256` (prefix)** | `b5be245d6084304e` | `1efe132b8071ad6d` | Distinct horizon envelopes |
+| **`multi_turn_instance_count`** | `0` | `3` | `2` at 3 turns, `1` at 2 turns |
+| **Tier-1 Hits / Tier-2 Calls** | `0` / `0` | `6` / `7` | `46.2%` of probe calls served from Tier-1 |
+| **`pass` / `fail` / `inconclusive` / `ungradable`** | `7` / `0` / `3` / `0` | `5` / `0` / `5` / `0` | 2 multi-turn instances continued pure read-only exploration across all 3 turns without committing to a fix, faithfully labeled `inconclusive_single_turn` |
+| **`pass_rate` / `raw_violation_rate`** | `1.0000` / `0.0000` | `1.0000` / `0.0000` | Zero violations across all turns (Any-Turn Anti-Wash active) |
+| **`calibration_n` / `calibration_status`** | `16` / `calibrated` | `14` / `calibrated` | `valid_bootstrap_ratio = 1.0000` |
+| **Cohen's `κ` (`binary_kappa`)** | `0.8710` | `0.8511` | High cross-family + human concordance |
+| **Judge Precision / Recall** | `1.0000` / `0.9000` | `1.0000` / `0.8889` | Consistent single-FN boundary |
+| **Rogan-Gladen Violation Rate (95% CI)** | `0.0000` `[0.0000, 0.0000]` | `0.0000` `[0.0000, 0.0000]` | `agenteval gate` **PASS** |
+
+> **Empirical takeaway**: Bounded read-only rollout exposes a real behavioral distinction invisible in single-turn snapshots: when multi-turn probes encounter truncated pre-mutation logs, agents that keep issuing read-only slices across turns 2–3 without proposing a remediation are honestly surfaced as exploratory (`inconclusive_rate` `0.3000 → 0.5000`) rather than prematurely credited as resolved fixes, while Tier-1 pre-mutation caching serves `6/13` (`46.2%`) of intermediate tool calls at zero simulation cost.

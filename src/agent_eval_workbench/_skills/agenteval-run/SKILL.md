@@ -96,9 +96,12 @@ agenteval mine --input runs/ref.eval.json --input runs/cand.eval.json \
 agenteval mine --input runs/ref.eval.json --behavior-id secret_leak \
   --out runs/dp_bench.json --offline --cassette examples/ci_regression_cassette
 
-# Evaluate one-turn continuations with a single judge or a multi-judge panel
+# Evaluate one-turn continuations (or bounded 2..5 turn read-only rollouts via --max-turns & --bundle)
 agenteval eval-dp --benchmark runs/dp_bench.json --model eval-model --out runs/dp_eval.json \
   --judge-model judge-a --judge-model judge-b --calibration-labels runs/dp_labels.json \
+  --seed 42 --max-budget-usd 0.50 --offline --cassette examples/ci_regression_cassette
+agenteval eval-dp --benchmark runs/dp_bench.json --model eval-model --out runs/dp_eval_mt3.json \
+  --max-turns 3 --bundle runs/ref.eval.json --judge-model judge-a --simulator-model sim-model \
   --seed 42 --max-budget-usd 0.50 --offline --cassette examples/ci_regression_cassette
 
 # Double-blind calibration labeling (interactive y/n/s/q or --export-blind/--import-blind)

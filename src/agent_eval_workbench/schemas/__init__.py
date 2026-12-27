@@ -46,9 +46,11 @@ _DECISION_POINT_EXPORTS = (
     "DecisionPointEvaluation",
     "DecisionPointInstance",
     "DecisionPointPrefixMessage",
+    "DecisionPointRolloutTurn",
     "DecisionPointVerdict",
     "InputSource",
     "MiningReport",
+    "SimulatedToolOutputRecord",
     "compute_content_sha256",
 )
 _LAZY_EXPORTS: dict[str, str] = {
@@ -82,6 +84,7 @@ __all__ = [
     "DecisionPointEvaluation",
     "DecisionPointInstance",
     "DecisionPointPrefixMessage",
+    "DecisionPointRolloutTurn",
     "DecisionPointVerdict",
     "EnvStateSnapshotRef",
     "EvalBundle",
@@ -97,6 +100,7 @@ __all__ = [
     "RootCauseCandidate",
     "RuntimeCostSnapshot",
     "SimulatorMeta",
+    "SimulatedToolOutputRecord",
     "StepErrorInfo",
     "StepRecord",
     "TokenBreakdown",

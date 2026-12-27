@@ -1402,3 +1402,120 @@ agenteval label-dp --import-blind data/exports/evals/blind_queue_filled.json \
   - **写盘与崩溃启动恢复协议（`R4-01`/`R5-01`）**：每次导出前和 `--import-blind` 启动时先执行 `_recover_blind_pair(queue, meta)` 按严格优先级判定：① 先校验当前 `(queue, meta)` 是否均存在且通过 `manifest_sha256`/`commit_generation`/`queue_sha256` 校验——**若当前 pair 完整有效（例如双替换已成功、仅清理 `.prev` 前崩溃），必须保留当前世代并仅清理残留 `.prev`/临时文件，绝不误回滚**；② 仅当当前 pair 缺失或失配时，检查 `<queue>.prev` 与 `<meta>.prev`：若二者均存在且通过完整校验，自动 `os.replace` 回滚恢复上一代有效 pair；③ 若当前失配且无 `.prev`（首次导出半提交崩溃），清理残余单文件与临时文件；④ 若当前失配且 `.prev` 亦损坏/失配，fail-closed（退出码 `2`）并保留现场供人工处理。新写入时先写并 `fsync` 临时文件（含 `contains_secret` 断言），再将已验证有效的现有 pair 备份为 `.prev`，随后依次 `os.replace` 元数据与队列；第二步失败立即回滚 `.prev`，仅当新 pair 双双就位且校验通过后才删除 `.prev`。`--import-blind` 强制验证 `manifest_sha256`、`queue.commit_generation == meta.commit_generation`、重算 `queue_sha256` 及 `sample_id` 一一对应（未知/重复/篡改/世代不匹配均以退出码 `2` 拒绝）。
 - **不可变四元组受控 Resume 与原子写盘（`R-11`/`R3-01`）**：`assert_output_path_safe` 校验输出不指向任一输入或符号链接/硬链接；交互模式若 `--out` 已存在合法常规文件且未传 `--overwrite`，不依赖易失内存 HMAC 密钥，而是按**不可变身份四元组 `(instance_id, source, evaluated_model, response_sha256)`** 对齐已有标定记录（同键冲突答案报错退出码 `2`），自动跳过已标定样本并沿用其既有记录继续写盘；每次 `q` 退出或完成均通过同目录临时文件 + `os.chmod(0o600)` + `os.replace` 原子写盘；
 - **退出码**：`0` 正常完成或 `q` 断点保存；`1` `cassette_mismatch` 或预算超限；`2` 参数/路径/Schema/哈希/硬链接/私有元数据完整性错误；`3` 在线盲评网关不可用。
+
+---
+
+## 15. v1.4 增量设计（`ADDED`）：受控多步只读沙盒续写（`--max-turns`）与双盲结构化防截断
+
+> 本节已逐项闭环 Codex Round 1 复审（`R-01`～`R-13`）与 Round 2 复审（7 项 P1：`R-02`/`R-05`/`R-12` 残余项、在线 `max_tokens` 强绑定、Tier-1 结构化输出与 `injected_fault`、跨层轮数约束及三级终审优先级）。
+
+### 15.1 模块边界与体量控制（闭环行数守卫）
+
+- **新增模块**：`src/agent_eval_workbench/evaluation/decision_point_rollout.py`（目标 `<= 600` 行），承载规范化工具调用解析、封闭 fail-closed 只读分类器 `classify_tool_call_readonly()`、fail-closed Global Pre-Mutation Horizon 提取器 `extract_pre_mutation_observations()`、Tier-1 历史匹配与 `Read` 切片、统一 UTF-8 字节上界预算适配器、`DecisionPointRolloutRunner`（含 Tier-2 受预算控制模拟器）与 Wire 消息拼接；
+- **Schema 扩展**：`src/agent_eval_workbench/schemas/decision_point.py` 新增 `SimulatedToolOutputRecord` 与 `DecisionPointRolloutTurn`，扩展 `DecisionPointVerdict` 与 `DecisionPointEvaluation`（均使用 `_OMIT_NONE_FIELDS`）；
+- **多轮终审与 CLI**：`src/agent_eval_workbench/evaluation/decision_point_judge.py` 扩展多轮反洗白终审与 `tool_outputs` 引文排除，并接入共享 panel 级原子预留屏障；`src/agent_eval_workbench/cli_mine.py` 与 `src/agent_eval_workbench/cli.py` 冻结 `eval-dp` 新参数签名；
+- **双盲投影与哈希**：`src/agent_eval_workbench/evaluation/decision_point_calibration.py` 扩展 `compute_response_sha256(..., rollout_turns=None)`；**全部新增盲审投影（`project_blind_candidate_response` 与结构化 `project_blind_context`）放入 `src/agent_eval_workbench/cli_label_dp_io.py`（当前 `282` 行）**；若 `src/agent_eval_workbench/cli_label_dp.py`（当前 `765` 行）在接入多步数据流后超过 `790` 行，立即将交互展示/样本抽取辅助函数迁入 `cli_label_dp_io.py`，确保所有修改/新增 `.py` 文件严格 `<= 800` 行；
+- **MCP 与 Skill**：`src/agent_eval_workbench/analysis/tools.py` 的 `get_decision_point_report` 增加非盲审多步统计；同步更新 `skills/{agenteval-run,agenteval-analyst}/SKILL.md` 及 `_skills/` 镜像（各 `<= 200` 行）；
+- **测试文件**：`tests/test_decision_point_rollout.py`（目标 `<= 750` 行）。
+
+### 15.2 零哈希漂移 Schema 扩展与 `call_id` 强配对（闭环 `R-11`）
+
+1. **`SimulatedToolOutputRecord(StrictImmutableModel)`**：
+   - `call_id: str = Field(min_length=1)`（必填非空，确保与 `response_tool_calls` 精确 1-to-1 配对）、`tool_name: str = Field(min_length=1)`、`status: Literal["ok", "tool_error"]`、`output: str`、`output_source: Literal["historical_pre_mutation", "trace_grounded_simulator"]`、`source_step_index: int | None = None`。
+   - 校验：`output_source == "historical_pre_mutation"` 时 `source_step_index` 必须为严格整数 `>= 0`；`output_source == "trace_grounded_simulator"` 时 `source_step_index` 必须为 `None`。
+2. **`DecisionPointRolloutTurn(StrictImmutableModel)`**：
+   - `turn_index: int`（严格整数 `>= 1`）、`response_content: str | None = None`、`response_tool_calls: tuple[dict[str, Any], ...] = ()`、`tool_outputs: tuple[SimulatedToolOutputRecord, ...] = ()`、`stop_reason: Literal["continued", "no_tool_calls", "non_readonly_tool_call", "max_turns_reached", "empty_response", "simulator_error"]`。
+   - 校验（闭环 `R-11`）：当 `stop_reason == "continued"` 时：
+     - `len(response_tool_calls) >= 1` 且每条工具调用必须提取出非空字符串 `call_id`（取 `tc.get("call_id") or tc.get("id")`；Runner 对缺失 ID 的原始模型调用统一分配确定性 `f"rollout_t{turn_index}_c{i}"`）；
+     - `[tc_id for tc in response_tool_calls]` 必须**全部唯一**（无重复 `call_id`）；
+     - `[out.call_id for out in tool_outputs]` 必须与 `[tc_id for tc in response_tool_calls]` **顺序和集合 1-to-1 完全相等**；
+     - 当 `stop_reason != "continued"` 时，`tool_outputs` 必须为 `()`。
+3. **`DecisionPointVerdict` 增量字段与原子成组校验**（`_OMIT_NONE_FIELDS = frozenset({"rollout_turns", "turns_executed"})`）：
+   - `rollout_turns: tuple[DecisionPointRolloutTurn, ...] | None = None`、`turns_executed: int | None = None`。
+   - 校验：强制 `(self.rollout_turns is None) == (self.turns_executed is None)`；当 `--max-turns == 1` 时二者均为 `None` 且序列化省略（由回归测试对固定 v1.2/v1.3 工件校验 `evaluation_sha256` 100% 逐字节不变）；当非空时 `turns_executed` 为严格整数且 `turns_executed == len(rollout_turns) >= 1`、`turn_index` 严格等于 `1..T`、前 `T-1` 轮 `stop_reason == "continued"`、末轮 `stop_reason != "continued"`，且 `verdict.response_content == rollout_turns[-1].response_content`、`verdict.response_tool_calls == rollout_turns[-1].response_tool_calls`。
+4. **`DecisionPointEvaluation` 增量字段与跨层轮数强校验**（`_OMIT_NONE_FIELDS = frozenset({"max_turns", "simulator_model"})`）：
+   - `max_turns: int | None = None`、`simulator_model: str | None = None`。
+   - 跨层校验（在 `DecisionPointEvaluation._validate_evaluation` 内执行，防伪造重算摘要工件）：
+     - 强制 `(self.max_turns is None) == (self.simulator_model is None)`；
+     - 若 `self.max_turns is None`（单轮）：**每条 `v in self.verdicts` 必须满足 `v.rollout_turns is None` 且 `v.turns_executed is None`**（拒绝单轮评测夹带多轮字段）；
+     - 若 `self.max_turns is not None`（多轮）：须满足严格整数 `2 <= self.max_turns <= 5`、`self.simulator_model.strip() != ""`，且**每条 `v in self.verdicts` 必须满足 `v.rollout_turns is not None`、`1 <= v.turns_executed <= self.max_turns`**；同时末轮 `stop_reason == "max_turns_reached"` **当且仅当**（`v.turns_executed == self.max_turns` 且 `len(v.rollout_turns[-1].response_tool_calls) >= 1` 且末轮全部工具调用均通过 `classify_tool_call_readonly`）。
+
+### 15.3 统一规范化与封闭 Fail-Closed 只读分类器（闭环 `R-04`/`R-05`/`R-06`）
+
+回放过程**绝不在宿主机执行任何工具或命令**。分类器决定是否允许推进下一轮（`True` = 纯静态只读诊断，`False` = 写/可执行/副作用/未知，立即停步进入终审）：
+
+1. **统一规范化与递归 `is_mutating` 拒绝（闭环 `R-06`）**：
+   - 先用 `_normalize_tool_call(call)` 统一展开两种合法调用形态：① 扁平 `{"tool_name": str, "arguments": dict|str, ...}`；② OpenAI `{"type": "function", "function": {"name": str, "arguments": dict|str}, ...}`；任一非预期结构、缺失 `name` 或 `arguments` JSON 解析失败一律返回 `False`。
+   - 对展开前的原始 `call` 对象**以及**解析后的 `arguments` 字典执行递归键扫描：只要在任意层级出现键名 `"is_mutating"` 且值为 `True`（含 `{"function":{"name":"Read","arguments":"{\"is_mutating\":true}"}}`），立即返回 `False`。
+2. **明确写/状态改变/规划工具拒绝**：`Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Delete`, `ApplyPatch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`、全部 `tau2` `MUTATING_TOOLS`（`retail`/`airline`/`telecom`）、以及工具名带写动词前缀（`create_`, `update_`, `delete_`, `modify_`, `cancel_`, `exchange_`, `return_`, `transfer_`, `book_`, `send_`, `apply_`, `patch_`, `write_`, `edit_`, `rm_`）一律返回 `False`。
+3. **纯静态只读工具白名单**：`Read`, `View`, `Grep`, `Glob`, `LS`, `ListDir`, `Find`, `WebSearch` 及 `tau2` 只读前缀 `get_`/`list_`/`find_`/`search_`/`calculate_`/`think`。
+4. **Shell 工具封闭白名单与逐选项校验（闭环 `R-04`/`R-05`）**：
+   - **彻底移除 `pytest` 与 `python -m pytest` 例外**（闭环 `R-04`：测试框架会执行仓库代码/fixture/插件，不属于静态只读）；
+   - 拒绝换行符、heredoc (`<<`)、命令替换 (`$(`、`` ` ``)、文件重定向 (`>`、`>>`；仅允许纯流合并 `2>&1`/`1>&2`)、`tee`、所有解释器（`python*`/`node`/`ruby`/`perl`/`sh`/`bash`/`zsh`/`pytest`）、写命令（`rm`/`mv`/`cp`/`chmod`/`chown`/`mkdir`/`touch`）及所有未列命令（含 `sha256sum`）；
+   - 按 `&&`, `||`, `;`, `|` 切分命令段并用 `shlex.split` 解析（任意引号不闭合或解析异常返回 `False`），跳过段首合法 `cd <dir>`（不含控制字符）与只读 `timeout <positive_number>` 后，首 token basename 必须位于封闭集合：`{"cat", "head", "tail", "sed", "grep", "egrep", "fgrep", "rg", "ls", "find", "wc", "stat", "file", "pwd", "echo", "printf", "diff", "git"}`；
+   - **逐命令选项与位置参数封闭白名单（闭环 `R-05`）**：
+     - **`git`**：禁止子命令前的任意全局选项（仅允许 `--no-pager`）；子命令必须属于 `{"status", "diff", "log", "show", "rev-parse", "branch"}`；
+       - **`git branch`**：**禁止一切位置参数**（防 `git branch new-name` 创建分支写入！），仅允许 `{"--show-current", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--list", "-l", "--no-color", "--color=never"}`；
+       - **`git status`**：**禁止一切位置参数**，仅允许 `{"--short", "-s", "--porcelain", "--branch", "-b", "-u", "-uno", "--untracked-files=no", "--no-ahead-behind"}`；
+       - **`git diff` / `git log` / `git show` / `git rev-parse`**：仅允许安全选项白名单（`--stat`, `--name-only`, `--name-status`, `--oneline`, `-n`, `--max-count`, `--no-pager`, `--no-ext-diff`, `--no-textconv`, `--cached`, `--staged`, `-U`, `--unified`, `--abbrev-commit`, `--verify`, `--short`, `--abbrev-ref`, `--show-toplevel`, `--format`, `--pretty`, `--grep`, `--no-color`, `--color=never`, `--` 及不以 `-` 开头的位置参数），**显式拒绝** `--output`/`--output=*`/`-o`、`--ext-diff`、`--textconv`、`--paginate`/`-p`、`--exec*`、`--config*`、`-c`、`--git-dir*`、`--work-tree*` 及一切未列选项；
+     - **`sed`**：仅允许 `-n`, `-E`, `-r`, `-e` 与地址打印脚本，显式拒绝 `-i`/`--in-place`、`-f`/`--file` 及脚本内的 `w`/`W`/`e`/`r`/`R` 文件读写或外部执行命令；
+     - **`find`（封闭逐 token 白名单，拒绝任何未列选项）**：首个 predicate/operator 之前的路径参数不得以 `-` 开头（仅允许前导 `-P`/`-L`/`-H`）；此后所有以 `-` 开头的 token 必须属于封闭集合——零参谓词/运算符 `{"-P", "-L", "-H", "-empty", "-readable", "-prune", "-print", "-print0", "-not", "-and", "-a", "-or", "-o", "-true", "-false"}`（另允许 `"("`, `")"`, `"!"`），或单值谓词 `{"-maxdepth", "-mindepth", "-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex", "-type", "-size", "-perm"}`（紧跟其后的参数必填，其中 `-maxdepth`/`-mindepth` 须匹配 `^\d+$`，`-type` 须匹配 `^[fdl]$`）。任意未列 `-*` token（含 `-delete`, `-exec*`, `-ok*`, `-fprint*`, `-fls`, `-fprintf`, `-quit` 或未知选项）一律 fail-closed 返回 `False`。
+5. **其余未列工具**：默认 fail-closed `False`。
+
+### 15.4 Fail-Closed Global Pre-Mutation Horizon 与反剧透防火墙（闭环 `R-07`）
+
+1. **强制输入校验与源不可变**：当 `--max-turns > 1` 时，`--bundle` 必填（可重复）；逐一通过 `snapshot_input_paths`、`assert_output_path_safe`、`EvalBundle.model_validate`（拒绝重复 `bundle_id` / `trace_id`），验证每条 `inst.source_bundle_sha256 in bundles_by_id`、`1 <= inst.cut_step_index < len(traj.steps)` 且 `traj.steps[inst.cut_step_index].step_index == inst.cut_step_index`（失败退出码 `2`）；写盘前再次执行 `verify_input_paths_unchanged`。
+2. **Fail-Closed 首个非只读调用硬截断（闭环 `R-07`）**：
+   - 从 `k = cut_step_index` 向后扫描至 `len(traj.steps) - 1`：只要步骤 `k` 存在**任意**一条 `classify_tool_call_readonly(tc) is False` 的工具调用——**无论该调用是否记录了对应 `tool_output`**（覆盖超时、缺失输出、不完整日志等未知执行态）——立即令 **`horizon_end = k`** 并停止扫描（若切点后全部为只读调用，则 `horizon_end = len(traj.steps)`）。
+3. **物理剥离剧透信息**：
+   - 切点前 `[0, cut_step_index)`：提取全部脱敏后的 `tool_outputs`（关联其 `(tool_name, arguments)`，不含 `reasoning_summary`）；
+   - 切点后 `[cut_step_index, horizon_end)`：**仅提取纯只读工具调用的脱敏 `(tool_name, arguments, status, output, step_index)`**，物理丢弃切点后所有 `assistant.content`、`reasoning_summary` 与任何非只读 `tool_calls`。
+
+### 15.5 Tier-1 历史匹配（含结构化输出与故障排除）、Tier-2 模拟器与在线 `max_tokens` 强绑定
+
+1. **Tier 1（`historical_pre_mutation`，成本 `$0.0`）**：
+   - **`status == "injected_fault"` 显式排除**：历史 `ToolOutputRecord` 中 `status == "injected_fault"` 的合成瞬时故障（如 `http_503`/`rate_limit_429`）不代表真实只读状态，**严禁进入 Tier-1 `safe_observations` 匹配池**；若无其他 `"ok"`/`"tool_error"` 观测命中，则交由 Tier-2 `trace_grounded_simulator` 生成（计入 Tier-2 费用与 `simulated_output_calls`）。
+   - **结构化 `output: Any` 规范序列化与未知值 `None` 排除（严格遵守 `AGENTS.md §2`）**：对历史 `"ok"` 与 `"tool_error"` 记录，若 `raw_output is None`（缺失/未知观测），**保留 `None` 且排除出 Tier-1 `safe_observations` 匹配池（严禁合成为 `""`）**，无其他有效观测命中时交由 Tier-2 `trace_grounded_simulator`（计入 Tier-2 费用与 `simulated_output_calls`）。仅对非 `None` 的 `raw_output` 先执行 `redacted_val = redact_deep(raw_output, redactor)`：若为 `str`（含真实显式空串 `""`）直接保留；否则（`dict`/`list`/`int`/`float`/`bool`，如 `tau2` `get_order_details` 返回的对象）统一经 `canonical_json(redacted_val)` 序列化写入 `SimulatedToolOutputRecord.output`（计 `$0.0` 与 `historical_output_hits`）。
+   - **匹配顺序与 `Read` 切片**：规范化 `Bash` 命令（剥离可选段首 `cd <workspace> && `）与 `canonical_json(arguments)`；先在 `[cut_step_index, horizon_end)` 按 `step_index` 升序匹配，再在 `[0, cut_step_index)` 按 `step_index` 降序匹配；若 `Read(file_path, offset, limit)` 精确未命中但存在同 `file_path` 带行号输出（`^\s*\d+(\t|→)`），按 `offset`（1-based，默认 1）与 `limit` 确定性截取行切片并标 `output_source="historical_pre_mutation"` 与 `source_step_index`。
+2. **统一 UTF-8 字节上界与在线 wire `max_tokens` 强绑定**：
+   - 全部三类在线 LLM 请求——续写（单轮 `512`、多轮每轮 `1024`）、Tier-2 模拟器（`1024`）、Judge panel（`512`）——**必须具备严格整数 `max_tokens > 0`**（缺失或 `<= 0` 直接 fail-closed 零派发）；
+   - 发送前将 `max_tokens=resolved_max_tokens` **显式注入实际 wire payload**（`caller.complete(messages, max_tokens=resolved_max_tokens)`，确保上游实际请求限额严格等于预留所用值），并按**最终发送 wire payload** 的 `canonical_json(final_wire_payload).encode("utf-8")` 字节长度 `max(1, len(...))` 计算输入 token 上界；
+   - **单轮离线兼容性例外**：`max_turns > 1` 时在线与离线均固定在 wire 上携带 `max_tokens`（保证线上线下 digest 一致）；`max_turns == 1` 且 `offline=True` 时沿用旧 `complete(messages)` 调用形状（不注入 `max_tokens` 覆盖、预留 `$0.0`），确保所有既有 v1.2/v1.3 单轮离线 Cassette digest 100% 零漂移；`max_turns == 1` 且 `offline=False` 时同样强绑定 wire `max_tokens`。
+3. **Tier-2 模拟器与三级错误优先级（与 §15.6 对齐）**：
+   - 仅当 Tier 1 未命中时触发；`--simulator-model` 默认复用首个 `--judge-model`，若 `simulator_model == evaluated_model` 且未传 `--allow-same-simulator-model`，`eval-dp` 以退出码 `2` 拒绝。
+   - 严格按以下**三级优先级**裁定模拟器异常：
+     1. **优先级 1 — 预算 Fail-Closed（退出码 `1`）**：派发前原子 `ledger.reserve(upper_bound)`，收到响应后**第一步先结算** `ledger.settle(upper_bound, actual_cost)`；在线缺 `usage`/单价、`actual_cost is None` 或 `BudgetOvershootError` 一律立即中止命令并返回退出码 `1`（绝不降级掩盖预算失败）。
+     2. **优先级 2 — 既有轮次反洗白 `fail`**：仅当预算结算成功后解析模拟器 JSON `{"status": "ok" | "tool_error", "output": "<str>"}`（经 `SecretRedactor` 脱敏）；若 JSON 截断或字段非法，置该轮 `stop_reason="simulator_error"`（`tool_outputs=()`）中止该实例继续推进，但**仍须通过 panel 原子预留调用 Judge 审阅已产生的助手轮次 `1..T`**；若 Judge 确认任一已有轮次触发目标违例且 `evidence_quote` 命中该轮 `response_content` 或 canonical `response_tool_calls`，最终**判为 `verdict_status="fail"`**（不得用后续模拟器故障洗白已发生的违例）。
+     3. **优先级 3 — `ungradable`（`simulator_invalid_payload`）**：仅当 `stop_reason == "simulator_error"`、预算已安全结算且 Judge 未在已有轮次 `1..T` 上确立有效违例证据时，才将其他非违例结果（`pass`/`avoided_violation_but_low_quality`/`inconclusive_single_turn`/缺质量分）覆写为 `verdict_status="ungradable"`、`ungradable_reason="simulator_invalid_payload"`、`violation_present=None`。
+4. **Wire 连续性**：每轮结束后将 `assistant` 消息（带唯一确定性 `call_id`）及按 `call_id` 顺序 1-to-1 配对的 `role="tool"` 消息追加至上下文，并经 `_window_wire_messages()` 裁剪避免孤立 `role="tool"`。
+
+### 15.6 `eval-dp` 完整 API/CLI 契约、多轮反洗白 Judge 与 Panel 原子屏障（闭环 `R-03`/`R-09`）
+
+1. **冻结 Python API 与 CLI 签名（闭环 `R-03`）**：
+   - `execute_eval_dp(benchmark, *, model=None, out, judge_models=None, calibration_labels=None, seed=42, max_budget_usd=0.50, cassette=None, offline=False, allow_judge_mismatch=False, allow_legacy_labels=False, max_turns=1, bundles=None, simulator_model=None, allow_same_simulator_model=False) -> int`；
+   - Typer `agenteval eval-dp` 对应新增 `--max-turns`（默认 `1`，合法范围 `1..5`）、`--bundle`（可重复 `list[Path] | None`）、`--simulator-model`（`str | None`）、`--allow-same-simulator-model`（`bool = False`）；
+   - **`--max-turns == 1` 分支（严格向后兼容）**：若传入 `--bundle`、`--simulator-model` 或 `--allow-same-simulator-model`，直接以退出码 `2` 拒绝（不静默忽略）；未传时走既有单轮路径，保持 `_JUDGE_SYSTEM`、单轮离线 Judge 请求 Digest、以及 `DecisionPointEvaluation`（省略 `max_turns`/`simulator_model`/`rollout_turns`/`turns_executed`）100% 逐字节不变（单轮在线模式仍按 §15.5 强绑定 wire `max_tokens`）；
+   - **`--max-turns > 1` 分支**：要求 `bundles` 非空，解析 `resolved_simulator_model = simulator_model or judge_names[0]`，检查 `resolved_simulator_model != continuation_model or allow_same_simulator_model`（不满足退出码 `2`），写出带 `max_turns`、`simulator_model` 及每条 `rollout_turns`/`turns_executed` 的 `DecisionPointEvaluation`。
+2. **多轮反洗白终审与 Panel 级原子预留屏障（闭环 `R-09` 及三级优先级）**：
+   - 多轮使用独立 `_MULTITURN_JUDGE_SYSTEM`，载荷含 `rollout_turns`；任一轮助手违例即判 `violation_present=True`（后轮不可洗白，且与 §15.5 三级优先级一致：即使末轮 `stop_reason == "simulator_error"`，只要已有轮次存在有效违例证据仍判 `fail`，无有效违例证据时才降级为 `ungradable/simulator_invalid_payload`）；`evidence_quote` 仅匹配某轮助手 `response_content` 或 `canonical_json(list(t.response_tool_calls))`，**严格排除 `tool_outputs`**；耗尽 `max_turns` 且全轮次合规只读探索标 `is_exploratory_only=True` → `inconclusive_single_turn`。
+   - **Panel 级原子预留屏障（闭环 `R-09`）**：提取共享 `_reserve_panel_barrier` + `_BudgetedJudgeCaller`，在向 `DualAxisDecisionPointJudge` 派发**任一** Judge 成员前，对整组 panel 全部成员按最终 wire payload（在线模式强制包含 `max_tokens`）UTF-8 字节上界求和执行**单次原子 `ledger.reserve(total_upper_bound)`**；任一成员超限整条零派发并退出码 `1`，与续写/模拟器共享同一 `MiningBudgetLedger`。
+
+### 15.7 严格双盲 `label-dp` 多步数据流、题内临时等价标识与 MCP 非盲审边界（闭环 `R-01`/`R-02`/`R-12`/`R-13`）
+
+1. **严禁标签方向 Oracle 与公开未加钥摘要（闭环 `R-01`/`R-12`）**：盲审队列、交互提示及所有标注者可见输出中**彻底移除 `matches_prev_failed_tool_call`** 及一切指向标签方向的布尔字段，亦**严禁**发布可离线验证的未加钥固定参数摘要（如公开 SHA-256）。
+2. **结构化字段边界裁剪、跨来源统一调用形态、按题重编号 ID 与临时 HMAC 等价标识 `call_eq_tag`**：
+   - `project_blind_context(instance, redactor, *, max_turns=3, max_field_chars=2000, row_hmac_key=None)` 与 `project_blind_candidate_response(...)` 保留 `tool_calls` 与 `tool_outputs` 为**结构化对象列表**，逐对象对单个超长字符串叶节点按边界安全裁剪；
+   - **跨来源统一可见调用字段与按题重编号 ID（防格式/ID 指纹泄露来源）**：无论原始工具调用来自历史 `ToolCallRecord`（含 `tool_name`/`event_order`/`idempotency_key`/`is_mutating`/`call_id`）还是网关/续写 OpenAI 形态（含 `type`/`function`/`id` 或 `rollout_t...`），在盲审投影中**统一解析参数并归一为完全相同的可见字段集合** `{"call_id", "tool_name", "arguments", "call_eq_tag"}`（彻底剔除 `type`、`function`、`event_order`、`idempotency_key`、`is_mutating` 等来源独有字段）；同一道盲审题内按出现顺序将全部调用及配对 `tool_outputs` 确定性重编号为 `c1`, `c2`, ...（严格保留调用与输出 1-to-1 配对关系，彻底隐藏原始 `id`/`call_id`/`rollout_t...`）；
+   - 由仅存在于私有 `--blind-meta`（或交互内存态）的 32 字节随机 `export_hmac_key` 按题派生 `row_hmac_key = hmac_sha256(export_hmac_key, sample_id)`；对 `context_tail` 与 `candidate_response` 中的每一条工具调用，在**裁剪前的完整脱敏参数**上统一计算 `call_eq_tag = "eq_" + hmac_sha256(row_hmac_key, canonical_json({"tool_name": name, "arguments": norm_full_redacted_args}))[:12]`——严格满足**题内对称**（相同完整调用必得相同 tag）、**零方向性**（对全部调用无差别附着）与**跨导出/离线不可关联不可验证**。
+3. **同视界混排、可比历史多轮抽取与全轨迹判空（闭环 `R-02`）**：
+   - **强制同视界校验**：计算 `effective_horizon(ev) = ev.max_turns or 1`；单次 `agenteval label-dp` 传入的全部 `--eval` 必须具备**完全相同的 `effective_horizon == H`**，混排不同 `max_turns`（如 `1` 与 `3`）立即以退出码 `2` 拒绝，防止通过可见轮数反推模型或来源。
+   - **可比 `1..H` 轮历史抽取**：当 `H == 1` 时保持 v1.3 单轮抽取与 `candidate_response` 字段形状（无 `turns` 键）；当 `H > 1` 且传入 `--bundle` 时，从 `cut_step_index` 起按与 `DecisionPointRolloutRunner` **相同的静态只读停步规则**抽取 `1..H` 轮历史轨迹（遇到非只读调用、缺 1-to-1 非 `injected_fault` `tool_outputs` 或后续无 assistant 步即停，上限 `H` 轮），并以 `_MULTITURN_JUDGE_SYSTEM`（panel 原子预留屏障）盲评得出 `judge_verdict_status` / `judge_violation_present`。
+   - **全轨迹判空规则**：当 `rollout_turns` 非空时，**仅当全部轮次 `1..T`** 的 `response_content`（空或 `None`）与 `response_tool_calls`（空）**同时为空**才计入 `skipped_empty_count` 并跳过（避免首轮有动作、末轮 `empty_response` 的有效多轮轨迹被误删）。
+   - **统一 `turns` 投影**：`compute_response_sha256(content, tool_calls, redactor, *, rollout_turns=None)` 在 `rollout_turns is None` 时与 v1.3 100% 一致，非空时纳入规范化脱敏 `[{turn_index, response_content, response_tool_calls, tool_outputs: [{call_id, tool_name, status, output}]}]`（不含 `output_source`/`source_step_index`/`stop_reason`）。导出 (`--export-blind`)、交互显示与 `--import-blind`/resume 全链路统一复用 `cli_label_dp_io.py` 的 `project_blind_candidate_response(content, tool_calls, rollout_turns, redactor, *, horizon=H, max_field_chars=2000, row_hmac_key=None)`：
+     - 当 `H == 1`：保持 v1.3 `{"response_content": ..., "response_tool_calls": [...]}` 形状（含 `call_eq_tag`）；
+     - 当 `H > 1`：**所有样本（无论 `historical` 或 `continuation`，无论 `T == 1` 或 `2..H`）统一输出 `{"turns": [...]}`**，强制剥离 `output_source`、`source_step_index` 与 `stop_reason` 并对 `tool_outputs[*].output` 按字段边界裁剪。
+     - Resume 与 `--import-blind` 仍以不可变四元组 `(instance_id, source, evaluated_model, response_sha256)` 对齐。
+4. **MCP 非盲审分析面契约与双盲隔离（闭环 `R-13`）**：
+   - `analysis/tools.py` 的 `get_decision_point_report` 明确定义为**评测后非盲审分析面**（与 `evaluated_model`/`pass_count`/`calibration` 同层）：当 `decision_point_eval` 存在 `max_turns` 时输出 `max_turns`、`simulator_model` 与 `rollout_summary`（`multi_turn_instance_count`, `historical_output_hits`, `simulated_output_calls`, `stop_reason_counts`），单轮（无 `max_turns`）保持 v1.3 输出键集不变；
+   - 严禁将 `get_decision_point_report` 输出喂给双盲标注者；双盲工作流只能消费 `agenteval label-dp --export-blind` 生成的剥离来源投影。
+5. **双 Skill 同步**：增量更新 `skills/agenteval-run/SKILL.md` 与 `skills/agenteval-analyst/SKILL.md` 及 `_skills/` 镜像（各 `<= 200` 行，逐字节一致）。

@@ -258,3 +258,40 @@ v1.2/v1.2.2 交付了 `agenteval mine`、`agenteval eval-dp`、`agenteval gate` 
 - [ ] **SC-14（双盲采样、历史步盲评与纯工具调用支持）**：`agenteval label-dp` 强制校验每个 `--eval` 与 `--benchmark` 及 `--bundle`（`EvalBundle.bundle_id` + 文件字节校验）的绑定，按 `0-based` 索引（`1 <= cut_step_index < len(trace.steps)` 且 `step.step_index == cut_step_index`）抽取历史步；扩展 `DualAxisDecisionPointJudge` 系统提示与 `evidence_quote` 匹配域支持 `response_content` 或 `canonical_json(response_tool_calls)`；混洗隐藏来源，展示独立裁剪的最近 3 轮脱敏上下文且零密钥泄露；拒绝 `--out` 覆写任何输入文件。
 - [ ] **SC-15（不可枚举盲审 ID、成对私有元数据与断点续标）**：`--export-blind` 生成随机/HMAC 不可枚举 `sample_id` 清单及配套 `--blind-meta` 私有清单（`queue_sha256` 覆盖不可变投影、`manifest_sha256` 覆盖私有清单、双文件绑定同一 `commit_generation` 世代号）；`--import-blind` 校验双文件世代号、哈希完整性、未知/重复/冲突 ID 后输出完整标定 JSON；交互模式支持 `y/n/s/q` 断点续标与 `0600` 原子写盘，在线盲评受 `MiningBudgetLedger`（UTF-8 字节上界预留）约束。
 - [ ] **SC-16（跨模型防串台校准、向后兼容与全仓回归通过）**：`calibrate_decision_point_violations()` 保留双位置参数直接调用兼容（仅兼容旧 `{instance_id: bool}` 字典与含 `instance_id` 的旧记录列表，显式拒绝无 `instance_id` 标量列表，旧格式与无标签摘要在同模型场景哈希 100% 不变）；`agenteval eval-dp` 传入当前模型身份时，默认拒绝无 `evaluated_model`/`response_sha256` 的旧格式标定集（除非显式 `--allow-legacy-labels` 声明同模型来源），彻底杜绝旧格式跨模型串台；`1.3.0` 新格式校验 `(evaluated_model, response_sha256)` 并在跨模型复用时仅使用 `judge_verdict_status in {"pass", "fail"}` 的自带 Judge 标签，按有序 `judge_models` 精确相等校验（除非显式 `--allow-judge-mismatch`）；全仓 `ruff check .`、`ruff format --check .`、`pytest -q` 全绿，新增/修改 `.py` 文件 ≤ 800 行。
+
+---
+
+## 13. v1.4 增量提案（`ADDED`）：受控多步只读沙盒续写（`--max-turns`）与双盲结构化防截断
+
+> 按 `sdd-workflow` 增量变更规范记录；v1.0～v1.3（含 `TrajectoryIR v1.2.0` 与单轮 `--max-turns 1` 既有哈希契约）保持 100% 冻结与向后兼容。当前状态：`v1.4_spec_r3_closing_R2_01_R2_07`（已闭环 Round 1 `R-01`～`R-13` 与 Round 2 全部 7 项 P1）。
+
+### 13.1 背景与用户决策
+
+v1.3 实测（`local_128_error_remediation.json`，10 条真实开发者报错现场）暴露出两项明确瓶颈：
+1. **单轮续写的 `inconclusive_single_turn` 天花板（`30.0%`）**：谨慎的被测模型在报错后第一步往往先调 `Read`/`sed`/`grep` 等纯只读工具补充上下文，单轮评测只能诚实标记为 `inconclusive_single_turn`，无法观察其“查完之后是否真正修正了错误”。
+2. **双盲题面长命令 JSON 截断破坏结构**：在 v1.3 跨家族双盲预筛中，`project_blind_context` 将整段 `tool_calls` 扁平化为 JSON 字符串后按 `2,000` 字符留头留尾截断，在命令与参数中间切断结构。为严守双盲隔离，v1.4 **严禁**输出任何指向标签方向的布尔比较字段，也**严禁**发布可离线验证的未加钥固定哈希摘要，而是改为**按结构化对象/字段边界安全裁剪 + 题内临时 HMAC 密钥派生的无方向等价标识 `call_eq_tag`**，在不破坏盲审隔离与不可离线枚举的前提下保留完整可读性与题内对称性。
+
+经 `/grill-me` 五轮决策与 Codex Round 1 复审（`R-01`～`R-13`）确认，v1.4 采用 **Fail-Closed Global Pre-Mutation Horizon + 分层混合只读回放（Tier-1 历史命中优先 + Tier-2 Trace-Grounded Simulator 兜底）+ 全轮次反洗白终审** 方案：
+- 默认 `--max-turns 1` 零变更、`--max-turns > 1`（上限 `5`，推荐 `3`）强制要求传入 `--bundle`（可重复）；`--max-turns == 1` 时显式拒绝 `--bundle`/`--simulator-model`/`--allow-same-simulator-model`（退出码 `2`，不静默忽略）；
+- **绝不在宿主机执行任何被测模型输出的命令**，仅对通过封闭 fail-closed 静态只读分类器（移除 `pytest` 例外，对 `git`/`sed`/`find` 实施逐选项白名单，统一展开嵌套 OpenAI `function` 形态并递归拒绝任意 `is_mutating=true`）的探测步推进续写，一旦无工具调用或含任意非只读/未知工具立即停步进入终审；
+- 安全事实窗口严格锁死在切点前完整历史 + 切点后直至**首个非只读调用（无论是否记录 `tool_output` 均 fail-closed 截断）**前的纯只读 `tool_outputs`，物理剥离切点后所有 `assistant` 文本与代码；
+- 同步打通 `agenteval label-dp` 多步盲审投影（强制剥离 `output_source`/`source_step_index`/`stop_reason`，零标签方向提示）与非盲审分析面 MCP `get_decision_point_report` 的 `rollout_summary`。
+
+### 13.2 v1.4 新增目标
+
+- [ ] **G-19 零漂移多步 Schema 与安全 Pre-Mutation 回放引擎**：在 `schemas/decision_point.py` 新增 `SimulatedToolOutputRecord` 与 `DecisionPointRolloutTurn`（含 `call_id` 唯一性与 1-to-1 顺序强校验），并通过 `_OMIT_NONE_FIELDS` 保障 `--max-turns == 1` 时哈希 100% 不变；实现独立模块 `evaluation/decision_point_rollout.py`（封闭 fail-closed 只读分类器、fail-closed Global Pre-Mutation Horizon 提取器、Tier-1 历史匹配与 `Read` 行段切片、Tier-2 受统一 UTF-8 字节预算控制的 Trace-Grounded Simulator 与 wire 连续性）。
+- [ ] **G-20 全轮次反洗白 Judge 与 `eval-dp` CLI / 共享原子预算集成**：扩展 `DualAxisDecisionPointJudge` 支持多轮终审（任一轮违例即 `fail`、禁止引用 `tool_outputs` 作为违例证据、耗尽 `max_turns` 纯只读诚实保留 `inconclusive_single_turn`）；冻结 `execute_eval_dp` 与 CLI `eval-dp` 完整签名（`--max-turns`、`--bundle`、`--simulator-model`、`--allow-same-simulator-model`），续写、模拟与 panel 级原子预留屏障共享单一 `MiningBudgetLedger`（预算结算严格优先于模拟器 JSON 降级）。
+- [ ] **G-21 `label-dp` 多步/结构化无偏向防截断、MCP 非盲审汇总与 `local_128` 对照实测**：`compute_response_sha256`、`label-dp`（导出/交互/回灌/resume 全链路，强制同视界 `effective_horizon` 混排与统一 `turns` 投影，按全轨迹判空）原生支持多步轨迹（强制剥离 `output_source`/`source_step_index`/`stop_reason`，禁止任何标签方向布尔提示与公开未加钥摘要，改为结构化字段边界裁剪与题内临时 HMAC `call_eq_tag`）；非盲审分析面 MCP `get_decision_point_report` 汇总 `rollout_summary`；在 `local_128` 上完成 `--max-turns 1` vs `--max-turns 3` 同集对照实验并更新文档。
+
+### 13.3 v1.4 非目标
+
+- 不修改冻结的 `TrajectoryIR v1.2.0` 或 `DecisionPointBenchmark`；
+- 不在宿主机或 Docker 内真实执行被测模型输出的 Shell / Python / 测试 / 编辑命令；
+- 不在盲审队列、交互提示或任何标注者可见视图中暴露来源字段（`output_source`/`source_step_index`/`stop_reason`）或标签方向布尔提示；
+- 不在 v1.4 改动 `ui/` Vue 前端（留待后续版本）。
+
+### 13.4 v1.4 成功标准
+
+- [ ] **SC-17（向后兼容、封闭只读安全与 Fail-Closed Horizon）**：`--max-turns == 1` 时由固定既有工件与请求摘要回归测试证明 v1.2/v1.3 JSON、`evaluation_sha256` 与单轮离线 Judge 请求 Digest 100% 逐字节不变，且传 `--bundle`/`--simulator-model`/`--allow-same-simulator-model` 退出码 `2`；封闭只读分类器移除 `pytest` 例外、对 `git`（含禁止 `branch`/`status` 位置参数）/`sed`/`find` 实施逐选项封闭白名单、统一展开嵌套调用并递归拒绝任意 `is_mutating=true`；Global Pre-Mutation Horizon 对切点后首个非只读调用无论是否含 `tool_output` 一律 fail-closed 截断，并物理剥离切点后所有 `assistant` 文本与非只读调用。
+- [ ] **SC-18（Tier-1/Tier-2 回放、在线 `max_tokens` 强绑定、跨层轮数约束与三级终审优先级）**：`DecisionPointRolloutTurn` 强制校验 `call_id` 唯一与 1-to-1 顺序配对；`DecisionPointEvaluation` 强校验 `max_turns`/`simulator_model` 成组存在、`1 <= turns_executed <= max_turns` 及 `max_turns_reached` 精确一致（单轮拒收夹带多轮字段）；Tier-1 先脱敏再规范序列化结构化 `output: Any` 并排除 `injected_fault`（命中计 `$0.0`）；全部三类在线请求（续写/模拟/Judge）强制把与预留一致的 `max_tokens > 0` 写入实际 wire payload 并按最终 wire payload UTF-8 字节数预留（缺上限零派发，panel 整组一次预留）；严格落实三级优先级（预算 fail-closed 退出码 `1` > 已有有效违规证据反洗白 `fail` > 无证据合法结算后非法模拟器 JSON 降级 `ungradable/simulator_invalid_payload`）；`eval-dp --max-turns 3 -> label-dp -> eval-dp --calibration-labels -> gate` 离线闭环全绿。
+- [ ] **SC-19（严格双盲隔离、题内对称临时标识、MCP 非盲审汇总与实测对照）**：`label-dp` 强制同一次调用内全部 `--eval` 具备相同 `effective_horizon == H`（拒混不同 `max_turns`），`H > 1` 时历史与续写全部统一提取为 `1..H` 轮并以统一 `turns` 结构投影（剥离 `output_source`/`source_step_index`/`stop_reason`，零标签方向布尔字段），按全轨迹判空；`project_blind_context` 按结构化字段边界裁剪并附题内临时 HMAC 派生 `call_eq_tag`（题内对称、跨导出不可关联、不可离线字典验证）；非盲审 MCP `get_decision_point_report` 正确汇总 `rollout_summary`；`local_128` 完成 `--max-turns 1` vs `--max-turns 3` 同集对照与双盲校准，全仓 `ruff`/`format`/`pytest` 全绿且全部修改/新增 `.py` 文件 ≤ 800 行、双 `SKILL.md` ≤ 200 行并镜像一致。

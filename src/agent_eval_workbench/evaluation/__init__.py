@@ -43,8 +43,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ContinuationResult": "agent_eval_workbench.evaluation.decision_point_judge",
     "DecisionPointCalibrationSummary": "agent_eval_workbench.schemas.decision_point",
     "DecisionPointContinuationRunner": "agent_eval_workbench.evaluation.decision_point_judge",
+    "DecisionPointRolloutRunner": "agent_eval_workbench.evaluation.decision_point_rollout",
     "DualAxisDecisionPointJudge": "agent_eval_workbench.evaluation.decision_point_judge",
     "calibrate_decision_point_violations": "agent_eval_workbench.evaluation.decision_point_judge",
+    "classify_tool_call_readonly": "agent_eval_workbench.evaluation.decision_point_readonly",
 }
 
 
@@ -65,6 +67,7 @@ __all__ = [
     "ContinuationResult",
     "DecisionPointCalibrationSummary",
     "DecisionPointContinuationRunner",
+    "DecisionPointRolloutRunner",
     "DirectionalVerdict",
     "DualAxisDecisionPointJudge",
     "EvidenceAnchor",
@@ -90,6 +93,7 @@ __all__ = [
     "TrajectoryMatchResult",
     "arguments_match",
     "calibrate_decision_point_violations",
+    "classify_tool_call_readonly",
     "compare_raw_vs_hybrid",
     "compute_cohens_kappa",
     "normalize_arguments",

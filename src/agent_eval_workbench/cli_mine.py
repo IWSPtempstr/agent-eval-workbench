@@ -283,15 +283,30 @@ def execute_eval_dp(
     offline: bool = False,
     allow_judge_mismatch: bool = False,
     allow_legacy_labels: bool = False,
+    max_turns: int = 1,
+    bundles: Sequence[str | Path] | None = None,
+    simulator_model: str | None = None,
+    allow_same_simulator_model: bool = False,
 ) -> int:
-    """Evaluate decision-point continuations and write an immutable evaluation artifact."""
+    """Evaluate single- or multi-turn decision-point continuations and write artifact."""
 
     if out is None:
         raise CLIConfigError("--out is required")
+    if not isinstance(max_turns, int) or isinstance(max_turns, bool) or not (1 <= max_turns <= 5):
+        raise CLIConfigError("--max-turns must be an integer between 1 and 5")
+    bundle_paths = [Path(p) for p in (bundles or ())]
+    if max_turns == 1:
+        if bundle_paths or simulator_model is not None or allow_same_simulator_model:
+            raise CLIConfigError(
+                "--bundle, --simulator-model, and --allow-same-simulator-model "
+                "require --max-turns > 1"
+            )
+    elif not bundle_paths:
+        raise CLIConfigError("--max-turns > 1 requires at least one --bundle")
     budget = _validate_budget(max_budget_usd)
     benchmark_path = Path(benchmark)
     out_path = Path(out)
-    guard_inputs = [benchmark_path]
+    guard_inputs = [benchmark_path, *bundle_paths]
     if calibration_labels is not None:
         guard_inputs.append(Path(calibration_labels))
     snapshots = snapshot_input_paths(guard_inputs)
@@ -309,28 +324,99 @@ def execute_eval_dp(
         labels = loaded_labels
     continuation_model = model or "evaluated-model"
     judge_names = list(judge_models or []) or [continuation_model]
+    resolved_sim_model: str | None = None
+    observations_by_instance: dict[str, list[Any]] = {}
+    if max_turns > 1:
+        from agent_eval_workbench.evaluation.decision_point_rollout import (
+            extract_pre_mutation_observations,
+        )
+        from agent_eval_workbench.schemas.trajectory import EvalBundle
+
+        resolved_sim_model = simulator_model or judge_names[0]
+        if resolved_sim_model == continuation_model and not allow_same_simulator_model:
+            raise CLIConfigError(
+                "--simulator-model cannot equal --model without --allow-same-simulator-model"
+            )
+        bundles_by_id: dict[str, EvalBundle] = {}
+        traces_by_bundle: dict[str, dict[str, Any]] = {}
+        for bpath in bundle_paths:
+            bdoc = parse_json_document(bpath)
+            try:
+                bundle = EvalBundle.model_validate(bdoc)
+            except (ValueError, TypeError) as exc:
+                raise CLIConfigError(f"invalid EvalBundle {bpath}: {exc}") from None
+            if bundle.bundle_id in bundles_by_id:
+                raise CLIConfigError(f"duplicate bundle_id {bundle.bundle_id}")
+            tmap: dict[str, Any] = {}
+            for traj in bundle.trajectories:
+                if traj.trace_id in tmap:
+                    raise CLIConfigError(f"duplicate trace_id {traj.trace_id!r} in {bpath}")
+                tmap[traj.trace_id] = traj
+            bundles_by_id[bundle.bundle_id] = bundle
+            traces_by_bundle[bundle.bundle_id] = tmap
+        redactor = SecretRedactor()
+        for inst in bench.instances:
+            tmap = traces_by_bundle.get(inst.source_bundle_sha256)
+            if tmap is None:
+                raise CLIConfigError(
+                    f"instance {inst.instance_id} requires bundle {inst.source_bundle_sha256}"
+                )
+            traj = tmap.get(inst.source_trace_id)
+            if traj is None:
+                raise CLIConfigError(
+                    f"trace_id {inst.source_trace_id!r} not found in {inst.source_bundle_sha256}"
+                )
+            idx = inst.cut_step_index
+            if not (1 <= idx < len(traj.steps)) or traj.steps[idx].step_index != idx:
+                raise CLIConfigError(f"invalid cut_step_index={idx} for {inst.instance_id}")
+            _h_end, obs = extract_pre_mutation_observations(traj, idx, redactor)
+            observations_by_instance[inst.instance_id] = obs
+
     role_models: dict[str, str] = {"continuation": continuation_model}
     for index, name in enumerate(judge_names):
         role_models[f"judge-{index}"] = name
+    if resolved_sim_model is not None:
+        role_models["simulator"] = resolved_sim_model
     ledger = MiningBudgetLedger(budget)
     clients: dict[str, GatewayLLMClient] = {}
     try:
         clients = _build_clients(role_models, offline=offline, cassette=cassette)
         online_pricing = None if offline else _load_online_pricing(role_models)
         callers = {role: _MappedCaller(client) for role, client in clients.items()}
-        runner = DecisionPointContinuationRunner(
-            callers["continuation"],
-            evaluated_model=continuation_model,
-            ledger=ledger,
-            pricing=online_pricing,
-            offline=offline,
-        )
+        redactor = SecretRedactor()
+        if max_turns > 1:
+            from agent_eval_workbench.evaluation.decision_point_rollout import (
+                DecisionPointRolloutRunner,
+            )
+
+            runner: Any = DecisionPointRolloutRunner(
+                callers["continuation"],
+                callers["simulator"],
+                evaluated_model=continuation_model,
+                simulator_model=resolved_sim_model or judge_names[0],
+                max_turns=max_turns,
+                observations_by_instance=observations_by_instance,
+                ledger=ledger,
+                continuation_pricing=online_pricing,
+                simulator_pricing=online_pricing,
+                offline=offline,
+                redactor=redactor,
+            )
+        else:
+            runner = DecisionPointContinuationRunner(
+                callers["continuation"],
+                evaluated_model=continuation_model,
+                ledger=ledger,
+                pricing=online_pricing,
+                offline=offline,
+                redactor=redactor,
+            )
         judge = DualAxisDecisionPointJudge(
             judges=[(name, callers[f"judge-{index}"]) for index, name in enumerate(judge_names)],
             seed=seed,
             evaluated_model=continuation_model,
             runner=runner,
-            redactor=SecretRedactor(),
+            redactor=redactor,
         )
         try:
             evaluation = judge.evaluate(
@@ -341,14 +427,24 @@ def execute_eval_dp(
                 allow_judge_mismatch=allow_judge_mismatch,
                 expected_evaluated_model=continuation_model,
                 allow_legacy_unscoped=allow_legacy_labels,
+                max_turns=max_turns if max_turns > 1 else None,
+                simulator_model=resolved_sim_model,
+                ledger=ledger,
+                judge_pricing=online_pricing,
+                offline=offline,
             )
         except (BudgetExceededError, BudgetOvershootError) as exc:
             typer.echo(f"error: {SecretRedactor().redact_text(str(exc))}", err=True)
             return EXIT_FAIL
         except ValueError as exc:
             raise CLIConfigError(str(exc)) from None
+        from agent_eval_workbench.datasets.decision_point import (
+            verify_input_snapshots,
+        )
+
+        verify_input_snapshots(snapshots)
         payload = evaluation.model_dump(mode="json")
-        write_json_file(out_path, payload, redactor=SecretRedactor())
+        write_json_file(out_path, payload, redactor=redactor)
         typer.echo(
             json.dumps(
                 {

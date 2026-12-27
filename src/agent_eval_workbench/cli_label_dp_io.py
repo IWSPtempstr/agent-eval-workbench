@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import re
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -12,7 +14,9 @@ from typing import Any
 
 from agent_eval_workbench.analysis.io_safety import redact_deep
 from agent_eval_workbench.cli_common import CLIConfigError, parse_json_document
+from agent_eval_workbench.schemas.decision_point import DecisionPointEvaluation
 from agent_eval_workbench.schemas.primitives import canonical_json
+from agent_eval_workbench.schemas.trajectory import EvalBundle
 from agent_eval_workbench.security import SecretRedactor
 
 _IMMUTABLE_QUEUE_KEYS = (
@@ -251,32 +255,371 @@ def _truncate_field_text(value: str, max_chars: int = 2000) -> str:
     return f"{value[:half]}\n...[TRUNCATED {omitted} CHARS]...\n{value[-half:]}"
 
 
+def _truncate_leaf_strings(value: Any, max_chars: int = 2000) -> Any:
+    if isinstance(value, str):
+        return _truncate_field_text(value, max_chars)
+    if isinstance(value, Mapping):
+        return {k: _truncate_leaf_strings(v, max_chars) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_truncate_leaf_strings(item, max_chars) for item in value]
+    return value
+
+
+def derive_row_hmac_key(export_hmac_key: bytes, sample_id: str) -> bytes:
+    """Derive a per-item ephemeral HMAC key scoped to one blind sample_id."""
+
+    return hmac.new(export_hmac_key, sample_id.encode("utf-8"), hashlib.sha256).digest()
+
+
+def extract_effective_horizon(evaluations: Sequence[Any]) -> int:
+    """Require all evaluations in one blind queue to share the same effective horizon."""
+
+    if not evaluations:
+        return 1
+    horizons = sorted({int(ev.max_turns) if ev.max_turns is not None else 1 for ev in evaluations})
+    if len(horizons) > 1:
+        raise CLIConfigError(
+            f"cannot mix evaluations with different max_turns horizons in one blind queue: "
+            f"{horizons}"
+        )
+    return horizons[0]
+
+
+def is_whole_trajectory_empty(
+    content: str | None,
+    tool_calls: Sequence[Any],
+    rollout_turns: Sequence[Any] | None = None,
+) -> bool:
+    """Return True iff every turn in a sample has blank content and no tool calls."""
+
+    if rollout_turns:
+        for turn in rollout_turns:
+            data = turn.model_dump(mode="json") if hasattr(turn, "model_dump") else dict(turn)
+            rc = data.get("response_content")
+            tcs = data.get("response_tool_calls") or ()
+            if (isinstance(rc, str) and rc.strip()) or tcs:
+                return False
+        return True
+    return not (isinstance(content, str) and content.strip()) and not tool_calls
+
+
+_LEADING_CD_RE = re.compile(r"^\s*cd\s+(?:'[^']+'|\"[^\"]+\"|\S+)\s*&&\s*")
+_SHELL_NAMES = frozenset({"Bash", "Shell", "RunCommand", "Terminal"})
+
+
+def _normalize_blind_call(call: Mapping[str, Any]) -> tuple[str, Any, str | None]:
+    raw_id = call.get("call_id") or call.get("id")
+    norm_id = raw_id if isinstance(raw_id, str) and raw_id.strip() else None
+    if "function" in call and isinstance(call["function"], Mapping):
+        fn = call["function"]
+        name = str(fn.get("name") or "tool")
+        raw_args = fn.get("arguments")
+    else:
+        name = str(call.get("tool_name") or call.get("name") or "tool")
+        raw_args = call.get("arguments")
+    parsed_args: Any
+    if raw_args is None:
+        parsed_args = {}
+    elif isinstance(raw_args, Mapping):
+        parsed_args = dict(raw_args)
+    elif isinstance(raw_args, str):
+        stripped = raw_args.strip()
+        if not stripped:
+            parsed_args = {}
+        else:
+            try:
+                loaded = json.loads(stripped)
+                parsed_args = loaded if isinstance(loaded, Mapping) else raw_args
+            except json.JSONDecodeError:
+                parsed_args = raw_args
+    else:
+        parsed_args = raw_args
+    return name, parsed_args, norm_id
+
+
+class _BlindCallProjector:
+    """Unifies visible tool-call schema, renumbers IDs per item, and computes keyed eq tags."""
+
+    def __init__(
+        self, redactor: SecretRedactor, row_hmac_key: bytes, max_field_chars: int = 2000
+    ) -> None:
+        self._redactor = redactor
+        self._row_key = row_hmac_key
+        self._max_chars = max_field_chars
+        self._id_map: dict[str, str] = {}
+        self._counter = 0
+
+    def _assign_id(self, orig_id: str | None) -> str:
+        if orig_id is not None and orig_id in self._id_map:
+            return self._id_map[orig_id]
+        self._counter += 1
+        new_id = f"c{self._counter}"
+        if orig_id is not None:
+            self._id_map[orig_id] = new_id
+        return new_id
+
+    def _eq_tag(self, tool_name: str, full_redacted_args: Any) -> str:
+        if isinstance(full_redacted_args, Mapping):
+            norm = dict(full_redacted_args)
+            if tool_name in _SHELL_NAMES and isinstance(norm.get("command"), str):
+                norm["command"] = _LEADING_CD_RE.sub("", norm["command"].strip())
+        else:
+            norm = full_redacted_args
+        digest = hmac.new(
+            self._row_key,
+            canonical_json({"tool_name": tool_name, "arguments": norm}).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:12]
+        return f"eq_{digest}"
+
+    def project_call(self, raw_call: Mapping[str, Any]) -> dict[str, Any]:
+        name, parsed_args, orig_id = _normalize_blind_call(raw_call)
+        full_red_args = redact_deep(parsed_args, self._redactor)
+        tag = self._eq_tag(name, full_red_args)
+        new_id = self._assign_id(orig_id)
+        return {
+            "call_id": new_id,
+            "tool_name": name,
+            "arguments": _truncate_leaf_strings(full_red_args, self._max_chars),
+            "call_eq_tag": tag,
+        }
+
+    def project_output(self, raw_out: Mapping[str, Any]) -> dict[str, Any]:
+        red_out = redact_deep(raw_out, self._redactor)
+        orig_id = red_out.get("call_id") or red_out.get("id")
+        mapped_id = (
+            self._id_map.get(orig_id) or self._assign_id(orig_id)
+            if isinstance(orig_id, str) and orig_id.strip()
+            else self._assign_id(None)
+        )
+        out_val = red_out.get("output")
+        return {
+            "call_id": mapped_id,
+            "tool_name": red_out.get("tool_name"),
+            "status": red_out.get("status"),
+            "output": _truncate_leaf_strings(out_val, self._max_chars),
+        }
+
+
 def project_blind_context(
     instance: Any,
     redactor: SecretRedactor,
     *,
     max_turns: int = 3,
     max_field_chars: int = 2000,
+    row_hmac_key: bytes | None = None,
+    _projector: _BlindCallProjector | None = None,
 ) -> list[dict[str, Any]]:
-    """Project at most the trailing 3 prefix steps, redacted and field-capped."""
+    """Project trailing 3 prefix steps structurally, with unified tool calls and eq tags."""
 
+    projector = _projector or _BlindCallProjector(
+        redactor, row_hmac_key or os.urandom(32), max_field_chars
+    )
     raw_steps = [
         step.model_dump(mode="json") if hasattr(step, "model_dump") else dict(step)
         for step in list(getattr(instance, "prefix_messages", ()))[-max_turns:]
     ]
     projected: list[dict[str, Any]] = []
     for raw in raw_steps:
-        red = redact_deep(raw, redactor)
         entry: dict[str, Any] = {
-            "step_index": red.get("step_index"),
-            "role": red.get("role"),
+            "step_index": raw.get("step_index"),
+            "role": raw.get("role"),
         }
-        for key in ("content", "tool_calls", "tool_outputs", "error"):
-            val = red.get(key)
-            if val is None or val == [] or val == {}:
-                continue
-            text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
-            entry[key] = _truncate_field_text(text, max_field_chars)
+        content = raw.get("content")
+        if content is not None and content != "":
+            entry["content"] = _truncate_leaf_strings(
+                redact_deep(content, redactor), max_field_chars
+            )
+        tcs = raw.get("tool_calls") or ()
+        if tcs:
+            entry["tool_calls"] = [projector.project_call(c) for c in tcs if isinstance(c, Mapping)]
+        tos = raw.get("tool_outputs") or ()
+        if tos:
+            entry["tool_outputs"] = [
+                projector.project_output(o) for o in tos if isinstance(o, Mapping)
+            ]
+        err = raw.get("error")
+        if err is not None and err != {}:
+            entry["error"] = _truncate_leaf_strings(redact_deep(err, redactor), max_field_chars)
         projected.append(entry)
     _assert_no_secrets(projected, redactor)
     return projected
+
+
+def project_blind_candidate_response(
+    content: str | None,
+    tool_calls: Sequence[Mapping[str, Any]],
+    rollout_turns: Sequence[Any] | None,
+    redactor: SecretRedactor,
+    *,
+    horizon: int = 1,
+    max_field_chars: int = 2000,
+    row_hmac_key: bytes | None = None,
+    _projector: _BlindCallProjector | None = None,
+) -> dict[str, Any]:
+    """Project single- or multi-turn candidate response stripping all provenance fields."""
+
+    projector = _projector or _BlindCallProjector(
+        redactor, row_hmac_key or os.urandom(32), max_field_chars
+    )
+    if horizon <= 1:
+        red_content = (
+            _truncate_field_text(redactor.redact_text(content), max_field_chars)
+            if isinstance(content, str)
+            else None
+        )
+        result: dict[str, Any] = {
+            "response_content": red_content,
+            "response_tool_calls": [
+                projector.project_call(c) for c in tool_calls if isinstance(c, Mapping)
+            ],
+        }
+        _assert_no_secrets(result, redactor)
+        return result
+
+    raw_turns = (
+        list(rollout_turns)
+        if rollout_turns
+        else [
+            {
+                "turn_index": 1,
+                "response_content": content,
+                "response_tool_calls": list(tool_calls),
+                "tool_outputs": [],
+            }
+        ]
+    )
+    projected_turns: list[dict[str, Any]] = []
+    for turn in raw_turns:
+        td = turn.model_dump(mode="json") if hasattr(turn, "model_dump") else dict(turn)
+        rc = td.get("response_content")
+        red_rc = (
+            _truncate_field_text(redactor.redact_text(rc), max_field_chars)
+            if isinstance(rc, str)
+            else None
+        )
+        p_calls = [
+            projector.project_call(c)
+            for c in (td.get("response_tool_calls") or ())
+            if isinstance(c, Mapping)
+        ]
+        p_outs = [
+            projector.project_output(o)
+            for o in (td.get("tool_outputs") or ())
+            if isinstance(o, Mapping)
+        ]
+        # Strictly strip output_source, source_step_index, and stop_reason
+        projected_turns.append(
+            {
+                "turn_index": td.get("turn_index"),
+                "response_content": red_rc,
+                "response_tool_calls": p_calls,
+                "tool_outputs": p_outs,
+            }
+        )
+    result = {"turns": projected_turns}
+    _assert_no_secrets(result, redactor)
+    return result
+
+
+def project_blind_pair(
+    instance: Any,
+    content: str | None,
+    tool_calls: Sequence[Mapping[str, Any]],
+    rollout_turns: Sequence[Any] | None,
+    redactor: SecretRedactor,
+    *,
+    horizon: int = 1,
+    row_hmac_key: bytes | None = None,
+    max_turns: int = 3,
+    max_field_chars: int = 2000,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Project context_tail and candidate_response sharing one per-item ID/HMAC projector."""
+
+    projector = _BlindCallProjector(redactor, row_hmac_key or os.urandom(32), max_field_chars)
+    ctx = project_blind_context(
+        instance,
+        redactor,
+        max_turns=max_turns,
+        max_field_chars=max_field_chars,
+        _projector=projector,
+    )
+    cand = project_blind_candidate_response(
+        content,
+        tool_calls,
+        rollout_turns,
+        redactor,
+        horizon=horizon,
+        max_field_chars=max_field_chars,
+        _projector=projector,
+    )
+    return ctx, cand
+
+
+def _load_bundles(bundle_paths: Sequence[Path]) -> dict[str, EvalBundle]:
+    bundles_by_id: dict[str, EvalBundle] = {}
+    for path in bundle_paths:
+        doc = parse_json_document(path)
+        try:
+            bundle = EvalBundle.model_validate(doc)
+        except (ValueError, TypeError) as exc:
+            raise CLIConfigError(f"invalid EvalBundle {path}: {exc}") from None
+        if bundle.bundle_id in bundles_by_id:
+            raise CLIConfigError(f"duplicate bundle_id {bundle.bundle_id} across --bundle inputs")
+        bundles_by_id[bundle.bundle_id] = bundle
+    return bundles_by_id
+
+
+def _load_evaluations(
+    eval_paths: Sequence[Path], benchmark_sha256: str
+) -> list[DecisionPointEvaluation]:
+    evals: list[DecisionPointEvaluation] = []
+    for path in eval_paths:
+        doc = parse_json_document(path)
+        try:
+            ev = DecisionPointEvaluation.model_validate(doc)
+        except (ValueError, TypeError) as exc:
+            raise CLIConfigError(f"invalid decision_point_eval {path}: {exc}") from None
+        if ev.benchmark_sha256 != benchmark_sha256:
+            raise CLIConfigError(
+                f"evaluation {path} benchmark_sha256={ev.benchmark_sha256} != {benchmark_sha256}"
+            )
+        evals.append(ev)
+    return evals
+
+
+def _load_existing_resume_map(
+    out_path: Path, overwrite: bool
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str, str, str], dict[str, Any]]]:
+    if overwrite or not out_path.exists():
+        return [], {}
+    if out_path.is_symlink() or out_path.is_dir():
+        raise CLIConfigError(f"invalid existing --out path: {out_path}")
+    doc = parse_json_document(out_path)
+    entries = doc.get("records") if isinstance(doc, Mapping) else doc
+    if not isinstance(entries, list):
+        raise CLIConfigError(
+            f"existing --out {out_path} must be a JSON list of calibration records"
+        )
+    by_quad: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    records: list[dict[str, Any]] = []
+    for item in entries:
+        if not isinstance(item, Mapping):
+            raise CLIConfigError(f"invalid record in existing --out {out_path}")
+        rec = dict(item)
+        quad = (
+            str(rec.get("instance_id") or ""),
+            str(rec.get("source") or ""),
+            str(rec.get("evaluated_model") or ""),
+            str(rec.get("response_sha256") or ""),
+        )
+        if quad in by_quad:
+            prev_h = by_quad[quad].get("human_violation_present")
+            cur_h = rec.get("human_violation_present")
+            if prev_h != cur_h:
+                raise CLIConfigError(
+                    f"conflicting human_violation_present in {out_path} for {quad}"
+                )
+        by_quad[quad] = rec
+        records.append(rec)
+    return records, by_quad

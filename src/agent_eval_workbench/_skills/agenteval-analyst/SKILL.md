@@ -57,6 +57,7 @@ Follow this order on every analysis:
   - **Violation axis**: `violation_present`, `gradable_for_violation_count`, `raw_violation_rate`, and calibration fields.
   - **Remediation axis**: `remediation_quality`, `pass_rate`, `avoided_violation_but_low_quality_count` (avoided a violation but remediation quality was `< 4`, so it still counts as a `fail`).
   - Explain `inconclusive_single_turn` separately from `ungradable`: exploratory-only single-turn replies are inconclusive, not pass/fail. Quote fixed-denominator rates exactly as returned; do not recompute them.
+- **Multi-turn rollout reports** (non-blind analysis only): when `max_turns` is present, report `max_turns`, `simulator_model`, and `rollout_summary` (`multi_turn_instance_count`, `historical_output_hits`, `simulated_output_calls`, `stop_reason_counts`). Never feed `get_decision_point_report` output into double-blind human labeling queues.
 - **Calibration honesty**: when `calibration.calibration_status == "uncalibrated"` (or a rejected status), say so explicitly and label `raw_violation_rate` as raw/uncalibrated; never present Rogan-Gladen fields as available when they are `None`. Check `ci_status` and `valid_bootstrap_ratio` before trusting debiased intervals.
 - **Anchor recall blind spot**: anchor scripts only detect patterns implementable under the restricted AST allowlist; absence of an anchor hit or a low violation rate does not prove the behavior never occurred. State this recall limitation alongside benchmark/evaluation conclusions.
 

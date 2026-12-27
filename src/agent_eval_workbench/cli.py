@@ -506,8 +506,36 @@ def eval_dp_cmd(
             help="Allow legacy unscoped calibration labels without model/hash binding.",
         ),
     ] = False,
+    max_turns: Annotated[
+        int,
+        typer.Option(
+            "--max-turns",
+            help="Bounded read-only rollout turns (1..5; 1 keeps v1.3 single-turn mode).",
+        ),
+    ] = 1,
+    bundle_paths: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--bundle",
+            help="Source EvalBundle JSON path (repeatable; required when --max-turns > 1).",
+        ),
+    ] = None,
+    simulator_model: Annotated[
+        str | None,
+        typer.Option(
+            "--simulator-model",
+            help="Trace-grounded simulator model for Tier-2 read-only misses (--max-turns > 1).",
+        ),
+    ] = None,
+    allow_same_simulator_model: Annotated[
+        bool,
+        typer.Option(
+            "--allow-same-simulator-model",
+            help="Allow --simulator-model to match --model (--max-turns > 1).",
+        ),
+    ] = False,
 ) -> None:
-    """Evaluate single-turn decision-point continuations and write a dual-axis evaluation."""
+    """Evaluate single- or multi-turn decision-point continuations with dual-axis scoring."""
 
     def action() -> int:
         return execute_eval_dp(
@@ -522,6 +550,10 @@ def eval_dp_cmd(
             offline=offline,
             allow_judge_mismatch=allow_judge_mismatch,
             allow_legacy_labels=allow_legacy_labels,
+            max_turns=max_turns,
+            bundles=bundle_paths,
+            simulator_model=simulator_model,
+            allow_same_simulator_model=allow_same_simulator_model,
         )
 
     run_guarded(action)
