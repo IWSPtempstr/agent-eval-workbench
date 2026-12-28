@@ -1580,106 +1580,91 @@ agenteval label-dp --import-blind data/exports/evals/blind_queue_filled.json \
 
 ## 17. v2.0（Phase 10）架构瘦身、包边界重构与四大性能优化设计（`ADDED`）
 
-### 17.1 模块裁剪清单与目标包布局（同步更新 `AGENTS.md`）
+### 17.1 删除前共享依赖抽离、CI 迁移与目标包布局（闭环 `P1-1`/`P1-2`/`P1-3`）
 
-1. **明确移除模块（`REMOVED`）**：
-   - 主动运行与沙箱模拟：`src/agent_eval_workbench/{harness,adapters,replay}/`、`sandbox/{state_machine,user_simulator,fault_injector,corruption,usage_aggregation}.py`、`datasets/tau2*.py`（将 `decision_point_readonly.py` 依赖的少量 `tau2` 写工具名常数内联为静态冻结集合，消除 1,579L 耦合）；
-   - 冗余旧全轨迹评分器：`evaluation/{milestone_dag,dag_events,trajectory_match,judge,evidence,pairwise}.py`、`cli_calibrate.py`、`pytest_plugin.py`；
-   - 旧 CLI 与重放门面：`cli_run*.py`（5 文件）、`cli_replay.py`、`analysis/replay_tool.py`（MCP 移除 `run_counterfactual_replay` 与 `--allow-live`）。
-2. **保留与重整后的目标顶层包布局（`MODIFIED`）**：
-   ```text
-   src/agent_eval_workbench/
-   ├── schemas/       # 冻结不可变原始事实 (TrajectoryIR v1.2.0, EvalBundle) 与派生结果模型
-   ├── utils/         # [NEW] 唯一共享底层原语：atomic_write_{text,json_0600}、sha256、safe_path、redact_deep
-   ├── security.py    # SecretRedactor（合并预编译正则 + 无特征字符快速短路）
-   ├── storage/       # [RENAMED/CONSOLIDATED from sandbox/cassette* + anchor_sandbox*] 离线 Cassette 存储与 AST 封闭锚点沙箱
-   ├── otel/          # OTel GenAI span & Chat Messages JSONL 被动导入/导出
-   ├── datasets/      # who_and_when, behavior_catalog, decision_point* 切点挖掘
-   ├── evaluation/    # calibration (RG/Bootstrap), kappa, decision_point_{continuation,rollout,judge,readonly,calibration}
-   ├── attribution/   # Stage 1 约束不变量, entities, Stage 2 First Faulty Step 定位器, taxonomy, Who&When 自评
-   ├── metrics/       # pass@k/pass^k, FinOps CPS, pricing, P95 latency
-   ├── bundle/        # Bundle 归一化、单次解析缓存加载与零 Node HTML 报告导出
-   ├── analysis/      # 只读分析工具 (8 MCP tools), baseline_registry (SQLite), retro_patch (v2.1)
-   ├── server/        # 多协议录制代理 proxy (OpenAI/Anthropic/Responses) 与回环 viewer/blind UI
-   ├── gateway/       # 统一 LLM 网关客户端与离线 Cassette 回放拦截
-   ├── cli/           # [NEW] 薄 Typer 命令子包（每文件仅做参数解析、延迟导入与退出码映射，零重业务逻辑）
-   └── mcp_server.py  # 纯只读 stdio MCP Server（8 工具 + 2 内置 Skill Prompts）
-   ```
-   - **根目录清理**：删除全部 23 个散落 `cli_*.py`，原 `cli_gate*` / `cli_label_dp*` / `cli_mine` / `cli_bundle*` 中的核心业务逻辑下沉至 `evaluation/`、`analysis/`、`bundle/`，`cli/` 下每个模块严格控制在薄入口（目标 ≤ 250 行）。
-   - **被动采集统一入口**：新增 `agenteval ingest --otel <jsonl> | --messages <jsonl> --out <bundle.eval.json>`，承接原 `agenteval run --ingest-*` 能力。
+1. **删除前必须先完成的依赖解耦（`T-045` Step 0）**：
+   - 将 `adapters/base.py:194–210` 的 `sanitize_embedded_json_fields` 抽离至 `security.py`，确保 `server/proxy.py` 的嵌套 JSON 脱敏强度不降级；
+   - 将 `evaluation/evidence.py:117` 的 `field_of` 抽离至 `utils/records.py` 供 `evaluation/calibration.py` 与 `evaluation/kappa.py` 复用；
+   - 将 `evaluation/trajectory_match.py` 的 `arguments_match`（完整保留空必填参数匹配语义）抽离至 `attribution/_match.py` 供 `attribution/locator.py` 复用；
+   - 将 `cli_run_cassette.py:54–86` 的 Cassette 元数据比对器抽离至 `storage/cassette_gate.py` 供 `gate` 复用；
+   - 将 `cli_run_ingest.py` 完整被动导入逻辑（含 lines `57, 127` 的多轨迹汇总与规范化）迁入 `otel/ingest.py` 供新命令 `agenteval ingest` 调用；
+   - 将 `decision_point_readonly.py` 依赖的少量 `tau2` 写工具名常数内联为冻结集合；清理 `analysis/tools.py`、`cli_mcp.py`、`datasets/__init__.py`、`sandbox/__init__.py`、`evaluation/__init__.py` 中对已删模块的急切导入；在 `pyproject.toml:57–61` 移除 `pytest11` 插件注册；**在 `T-045` 删除前先完成全部混合旧测试（`tests/test_cli_and_pytest_plugin.py`、`tests/test_smoke.py`、`tests/test_skill_contract.py`、`tests/test_attribution_regressions.py`、`tests/test_metrics_finops_regressions.py`）与双 `SKILL.md` 的 B 轨用例盘点与迁移**；**保留 `schemas/trajectory.py` 中历史 `adapter_type` 字面量与 checkpoint 读取字段**，保证旧 `EvalBundle` 100% 可读。
+2. **CI 与 Pages 工作流同步迁移（`T-045`）**：
+   - 将 `.github/workflows/ci.yml` 的回归门禁与 Pages 导出 job 及 `tests/test_ci_workflow.py` 从 `agenteval run --benchmark tau2` 迁移至离线可复现 B 轨流水线（含真实失败对照组返回退出码 `1`、零外网隔离与 `report.html` 导出），并保留独立兼容性测试读取/门禁校验 `examples/ci_baseline.eval.json`（9 条轨迹）；在 `v1.5-full` Tag 归档后，退役或更新 `scripts/prepare_datasets.py` 与 `scripts/run_track_a_frameworks.py` 的 `tau2` 路径。
+3. **目标顶层包布局与 `storage/` 可执行 Worker 迁移（同步更新 `AGENTS.md`）**：
+   - `sandbox/` 剩余的 `cassette*.py`、`anchor_sandbox.py` 与 **`anchor_runner_worker.py`** 一并迁入 `storage/`，`anchor_sandbox.py` 通过 `Path(__file__).resolve().with_name("anchor_runner_worker.py")` 定位同包 worker（并通过 **wheel 安装后挖掘实测** 验证）；
+   - **默认定价表随包打包与全消费方统一（闭环 wheel 定价发现）**：将默认 `pricing.v2.yaml` 纳入包内资源（`src/agent_eval_workbench/_configs/pricing.v2.yaml`，在 `pyproject.toml` `package-data` 声明，经 `importlib.resources` 统一供 `evaluation`、`server/proxy.py` 与 `scripts/_phase4_common.py` 读取，并支持显式 `--pricing` 覆盖，彻底移除脆弱的 `parents[2]/configs` 相对路径假设；旧 `pricing.v1.yaml` 测试模型改由测试 fixture/显式 `--pricing` 提供），并在仓外 wheel 环境中同时用 fake 在线评估与带预算 `proxy` 对照验证定价加载；
+   - 新建共享 `utils/`（统一 `atomic_write_text`、`atomic_write_json_0600`、`sha256_bytes/text`、`safe_resolve_under_root`、`redact_deep`，明确区分**文件字节哈希**与**规范对象哈希**）与薄 `cli/` 子包（每命令 ≤ 250 行），迁移 `scripts/verify_v15_public_eval.py` 与 `analysis/baseline_registry.py`（`merge_calibration_label_files`）的导入路径，完整保留 `0600` 权限、盲评不可变队列投影、私有 manifest 哈希与 `.prev` 中断恢复。
+   - MCP 在 `v2.0` 严格收敛为 **8 个纯只读工具**（移除 `run_counterfactual_replay` 与 `--allow-live`）。
 
-### 17.2 数据所有权与磁盘格式零破坏契约
+### 17.2 OTel GenAI `v0.1.0` 伴随元信息、负样本抽查与标定告警契约（闭环 `P1-6`/`P1-7`/`P1-8`）
 
-| 工件 / 存储 | 所有权与可变性 | `v2.0` 兼容性承诺 |
-| :--- | :--- | :--- |
-| `TrajectoryIR v1.2.0` & `EvalBundle` JSON | 不可变原始执行事实 | **100% 磁盘格式兼容**（既有 `examples/` 与 `local_128` 无需迁移） |
-| `DecisionPointBenchmark` / `DecisionPointEvaluation` | 冻结 SHA-256 内容寻址工件 | **100% 哈希兼容**（`evaluation_sha256`、`benchmark_sha256` 零漂移） |
-| `1.3.0` 标定标签与盲评 `.meta.json` | 私有/公开分离，四元组不可变 | **100% 兼容**（支持继续 `--merge` 与 `--import-blind`） |
-| SQLite `baseline_registry` | 仅存脱敏派生摘要与路径 | **100% 表结构兼容** |
+1. **OTel GenAI `v0.1.0` JSON 安全伴随元信息与哈希语义（闭环 `K`）**：
+   - 采用严格 JSON 安全的嵌套字典 `EvalBundle.execution_metadata["otel_span_metadata"] = {trace_id: {span_id: {"provider_name": str | None, "cache_write_input_tokens": int | None}}}`（同 `(trace_id, span_id)` 重复键冲突直接报 `ValueError`）；
+   - **哈希兼容规则**：未携带任何伴随属性的旧 Bundle **完全省略 `"otel_span_metadata"` 键**，保证既有 `bundle_id` 100% 逐字节不变；携带新伴随属性的富化 Bundle 按规范重新计算 `bundle_id`（不伪造旧 ID）；`otel/exporter.py` 显式接受可选 `span_metadata` 参数以支持无损往返导出；
+   - 导入优先级：`gen_ai.provider.name` 优先于旧 `gen_ai.system`；`gen_ai.usage.cache_write.input_tokens` 优先于旧 `gen_ai.usage.cache_creation.input_tokens`；严格区分缺失（`None`）与显式 `0`；**严禁**将 `cache_write_input_tokens` 混入 `cached_input_tokens` 或 cache-read 计价。
+2. **锚点负样本条件漏检抽查（`agenteval mine --audit-negatives <N>`，闭环 `P1-7`）**：
+   - 准确命名为 **`negative_sample_miss_rate`**（条件漏检比例 = 负样本抽查确认违规数 / 负样本抽查可判总数，`gradable == 0` 时为 `None`），而非在未知正样本总量时误称完整 FNR；仅当同时具备正样本层独立估计时才可选输出 `estimated_fnr`（否则为 `None`）；
+   - 明确抽样总体为**最终冻结锚点未命中的完整轨迹集合（`trace` 粒度，排除被 `k_max` 截断未审轨迹）**；确定性种子抽样，当 `N > 总体规模` 时全量抽查、总体为空时记 `0/0` 与 `None`、不可判审阅移出分母单独记 `audited_negative_ungradable_count`、受同一 `MiningBudgetLedger` 保护（超预算退出码 `1`）；默认 `--audit-negatives 0` 保持 `MiningReport` 与基准哈希 100% 不变。
+3. **标定小样本与跨模型迁移告警来源契约（闭环 `P1-8`）**：
+   - `eval-dp --calibration-labels <labels.json>` 持有完整标定记录：除既有 `calibration_n < 10` 强告警外，当 `calibration_status == "calibrated"` 且 `calibration_n < 60` 时追加 `small_calibration_n` 告警；同时检查实际纳入校准的续写记录（排除 `source == "historical"` 与被排除/未命中记录），若存在 `evaluated_model != current` 输出 `cross_model_transportability` 告警（同模型 `response_sha256` 回退失配亦显式告警）；
+   - 独立 `agenteval gate` 仅接收冻结摘要时，直接由 `calibration_n < 60` 触发 `small_calibration_n` 告警，并对跨模型来源标 `cross_model_provenance=unknown`；若显式传入 `--calibration-labels` 则执行与 `eval-dp` 相同的来源核验。绝不修改 `1.3.0` 四元组与冻结 `evaluation_sha256`。
 
-### 17.3 四大可量化性能优化架构
+### 17.3 四大可量化性能优化与并发确定性契约（闭环 `P1-4`/`P1-5`/`P2-1`/`P2-3`）
 
-1. **CLI 懒加载冷启动优化（目标 `< 300 ms`）**：
-   - `cli/app.py` 仅注册轻量 Typer 命令壳，所有命令函数体内部按需 `import` 对应域模块；
-   - `analysis/__init__.py`、`evaluation/__init__.py`、`server/__init__.py` 采用 PEP 562 模块级 `__getattr__` 按需导出，杜绝 `import cli` 级联拉起 `fastapi`、`httpx`、`pydantic` 大图或残留 `jsonschema`；
-   - 单测增加冷启动导入门禁测试（子进程测量 `import agent_eval_workbench.cli` 耗时 `< 300 ms` 且 `sys.modules` 不含 `fastapi`/`uvicorn`/`httpx`）。
-2. **大 Bundle 单次解析、视图缓存与快速短路脱敏**：
-   - 统一 `utils/io.py` 的单次读取/解析通道，消除 `gate` 与 `analysis/tools.py` 对同一 `.eval.json` 的多次重复 `json.loads` 与深拷贝；
-   - `server/app.py` 为常规查看模式引入基于目录文件签名 `tuple[(rel_path, mtime_ns, size), ...]` 的进程内只读缓存（LRU/单条目），命中时直接复用已渲染 HTML 与 bundle 摘要（盲评模式仍严格物理零扫描目录，不使用此缓存）；
-   - `SecretRedactor` 合并预编译高频正则，对短字符串增加低成本特征字符/前缀预检短路，降低大轨迹脱敏 CPU 开销。
-3. **`eval-dp` 受预算锁保护的可配置并发（`--concurrency <N>`）**：
-   - `execute_eval_dp` 新增 `--concurrency`（默认 `1`，合法范围 `1..16`）；
-   - `MiningBudgetLedger` 升级为线程/协程安全原子预留锁（`threading.Lock`）；并发模式下用 `ThreadPoolExecutor(max_workers=concurrency)` 并行执行实例续写/多轮推演与 Judge Panel 评审；
-   - **确定性保底契约**：无论 `--concurrency` 为 `1` 还是 `N > 1`，最终 `verdicts` 严格按原始 `benchmark.instances` 索引顺序重组，`--offline` 模式下产出与 `--concurrency 1` **逐字节一致的 `evaluation_sha256`**；任何单实例触发 `BudgetExceededError` / `BudgetOvershootError` 立即置取消标志停止派发剩余实例并返回退出码 `1`。
-4. **测试套件提速（目标 `< 25 s`）**：
-   - 移除 A 轨与旧全轨迹评分器对应重测试；对剩余测试复用 session/module 级只读 fixture 并消除不必要的重复子进程冷启动，保持全量 `pytest -q` 稳定在 `25 s` 内。
+1. **真实已安装 CLI 入口冷启动优化（`< 300 ms`，闭环 `N`）**：
+   - `cli/app.py` 与各域包 `__init__.py` 全面采用延迟导入（PEP 562 `__getattr__`）；
+   - 验收基准：在独立子进程中加载真实已安装 console entry point 目标（`agent_eval_workbench.cli:main`，严格对齐 `pyproject.toml:57–58`）重复测量 `5` 次取中位数 `< 300 ms`，且 `sys.modules` 严禁包含 `fastapi`、`uvicorn`、`httpx`、`jsonschema`。
+2. **`view` 实例隔离缓存、单次解析与 `SecretRedactor` 完整字面量集差分等价短路（闭环 `M`/`N`）**：
+   - `server/app.py` 缓存绑定在单个 `create_app` 实例内（键含 `(resolved_root, redactor_policy_key, tuple[(rel_path, st_dev, st_ino, st_mtime_ns, st_ctime_ns, st_size)])`），避免跨 root 串缓存并能捕获同大小原子替换；盲评模式物理零扫描不使用此缓存；
+   - 为大 Bundle 的 `gate`/`view` 路径增加解析/读盘计数插桩测试（单次 `gate` 对每个输入文件读盘与 `json.loads` 次数 `<= 1`；`view` 缓存命中后重读次数 `== 0`）；`SecretRedactor` 快速短路仅在**完整生效字面量集（含环境变量自动派生字面量，即 `self._literals`）完全为空**且字符串不含任何触发字符类时启用（否则先执行字面量扫描），并通过覆盖仅环境变量 8 字符字面量、结构化键名与嵌套 JSON 的快/慢路径差分测试确保零漏检。
+3. **`eval-dp --concurrency <1..16>` 离线确定性与精确预算归零（闭环 `L`）**：
+   - **离线确定性契约**：`--offline` 模式下若检测到共享到达顺序游标/通配符（wildcard）的旧 Cassette 且 `--concurrency > 1`，自动切换为按 `(phase, instance_id, turn_index, role, judge_index)` 键控分发或串行消费 Cassette，保持“全部续写 → 全部 Judge”或确定性槽位映射、固定 Judge 面板顺序与确定性浮点费用归约顺序，确保乱序完成、重复请求、通配符与变长多轮历史下产出与 `--concurrency 1` **全序列化字节与 `evaluation_sha256` 逐字节一致**；
+   - **非阻塞默认语义、可取消等待路径、原子组 Token 与 `Decimal` 精确记账（闭环 `L`）**：保留既有 `reserve()` **默认非阻塞语义**（100% 兼容 `tests/test_decision_point_miner.py:269–288`），为并发模式新增显式可取消的 **`reserve_or_wait(upper_bound, cancel_event)`** 及原子组预留 **`reserve_group(member_bounds) -> tuple[ReservationToken, ...]`**（每个成员持唯一不透明 token，消除等额结算歧义；同步更新 mining、labeling、continuation、rollout 与 judge 调用方）；内部通过 `Decimal(str(x))` 精确转换——**操作者预算硬上限 `max_budget_usd` 保持精确 `Decimal`（严禁向上取整！）**，仅对预留额按量子 `Decimal("0.00000001")` 向上保守取整（`ROUND_CEILING`），结算与 CPS 保留精确未舍入 `Decimal` 累加，彻底消除 `2.77e-17` 浮点残余与超上限放行；`Condition` 仅在 `len(active_reservations) > 0` 且 `spent + upper <= max_budget` 时等待，在 `settle`、`release` 与 `cancel` 全部调用 `notify_all()`；任意 worker 触发预算超限、未知花费或 `BudgetOvershootError` 时立即置 `cancel_event`，未派发预留精确释放一次、在途调用精确结算一次、禁止写出残缺输出文件，最终退出码 `1` 且 `sum(active_reservations.values()) == Decimal("0")`。
+4. **测试套件提速（`< 25 s`）**：
+   - 混合旧测试的 B 轨覆盖率盘点与迁移已在 `T-045` 完成；`T-048` 专注复用只读 fixture、消除重复子进程启动，并用带可控延迟的本地 fake 验证在线并发重叠、有限时间内排空与取消行为。
 
 ---
 
 ## 18. v2.1（Phase 11）受门禁约束的外部 Agent 复盘补丁闭环设计（`ADDED`）
 
-### 18.1 裁决分离架构（MetaRSI-v1 Law 1–5 落地）
+### 18.1 裁决分离架构与统一命令面（闭环 `P2-2`）
 
-不自建独立 LLM 推理循环，严格按**彩色弧（宿主 Agent）与灰色受保护弧（`agenteval` 确定性内核）**分离：
-- **彩色弧（Claude Code / Codex / Cursor，加载升级后的 `agenteval-analyst/SKILL.md`）**：调用只读 MCP 8 工具完成 4 层 RCA + `verify_citations`；遇到 L3 环境故障、L4 评分器假阴性或外部硬知识/权限缺失（$\kappa_k$）**强制停手输出人工待办（Law 5）**；仅对 L1/L2 可修习惯/流程故障（$\kappa_v / \kappa_r$）生成结构化 `RetroPatch` JSON。
-- **灰色受保护弧（`agenteval` 确定性 Python 代码）**：垄断补丁写表面与体积校验（`validate_retro_patch`）、同切点干预对比评测（`eval-dp --system-appendix`）、跨版本门禁放行（`gate --baseline`）与核验后原子落盘（`agenteval retro apply`）。
+- **MCP 工具面**：`v2.0` 为 **8 个纯只读工具**；`v2.1` 新增第 9 个纯只读工具 `validate_retro_patch`（保留 `mcp_server.py` 固定参数白名单 `_TOOL_ALLOWED_KEYS`，绝不写盘）。
+- **统一 CLI 命令面**：`agenteval retro preview | validate | verify | apply`（全四份文档统一，彻底移除残留 `--gate-report` 参数）。
+- **分阶段解锁门禁**：Phase 10 须经 Codex 批准 `v2.0` 规格后解锁；Phase 11 须在 `T-049` 验收完成且 Codex 批准 `v2.1` 规格后解锁。
 
-### 18.2 类型化 `RetroPatch` Schema 与确定性写表面守卫（`analysis/retro_patch.py`）
+### 18.2 单目标 `RetroPatch`、Law 3/4/5 确定性守卫（`analysis/retro_patch.py`，闭环 `H`/`I`/`O`）
 
-1. **受控数据结构**：
-   ```python
-   class RetroPatchOp(StrictImmutableModel):
-       op: Literal["add", "replace", "remove", "consolidate"]
-       target_path: str  # 相对仓库根路径，仅限白名单提示词/Skill/指令文本文件
-       anchor_text: str | None  # replace/remove/consolidate 定位锚点（精确匹配防误改）
-       content: str | None  # 新增或替换内容
-       reason: str  # 对应消除的故障签名或淘汰原因
+1. **单规范目标 Schema 与确定性锚点渲染器（前置至 `T-050` 共享基础件，闭环 `H`）**：
+   - 每个 `RetroPatch` 严格绑定**唯一规范目标文件** `target_path: str`（相对操作者 `workspace_root`）与 `expected_prev_file_sha256: str`；`operations: tuple[RetroPatchOp, ...]`（**非空**，长度 `1..10`，每项含 `{op: Literal["add","replace","remove","consolidate"], anchor_text: str | None, content: str | None, reason: str}`）全部作用于该同一目标，按列表顺序确定性应用（UTF-8、LF 规范化且统一保留末尾单个 LF，保证 `preview`/`verify`/`apply` 产出完全一致字节）：
+     - `add`：`content` 必非空；`anchor_text is None` 时追加至文件末尾（以 `\n` 分隔），`anchor_text` 非空时插入至该精确唯一锚点（`count == 1`）之后；
+     - `replace` / `consolidate`：`anchor_text` 与 `content` 均必非空，且 `anchor_text` 精确唯一匹配；
+     - `remove`：`anchor_text` 必非空且精确唯一匹配，`content` 必须为 `None`；
+     - 拒绝重复锚点、缺失锚点、跨操作重叠编辑与无变更空操作（要求 `projected_file_sha256 != expected_prev_file_sha256`），生成唯一 `patch_sha256` 与 `projected_file_sha256`。
+2. **Law 4 操作者受限写表面与全链路脱敏（闭环 `H`）**：
+   - 操作者策略文件（位于 proposer 不可写目录）显式绑定 `workspace_root`、唯一权威 `registry_path`、`policy_sha256` 及**精确相对路径白名单**（禁止裸 basename 匹配）；**即使操作者配置白名单，代码仍硬性禁止**将 `src/`、`tests/`、`scripts/`、`examples/`、`docs/specs/`、`.github/` 或非指令文本扩展名纳入白名单；
+   - 独立 `--system-appendix` 输入与 `--out-evidence` 输出在读取/调用模型/落盘前同样执行密钥扫描、路径根 containment、无 symlink、无别名以及**同等级受保护路径排除**（拒绝 `--out-evidence` 写入 `src/`/`tests/`/`scripts/`/`examples/`/`docs/specs/`/`.github/`、目标指令文件或注册表）；目标文件/备份（`0600`）/临时文件/注册表全程校验常规文件、`O_NOFOLLOW` 与父目录未变；原文本、终文本、diff、结构化字段、`system_appendix_preview` 与错误信息全量脱敏；保留 `mcp_server.py` 固定参数白名单 `_TOOL_ALLOWED_KEYS`。
+3. **Law 5 同失败绑定与受信归因（闭环 `I`）**：
+   - 修复 `analysis/evidence_tools.py::verify_citations` 使空列表 `citations=[]` 或缺失/空 `quote` 必返回 `all_valid=False`（并在 `T-051` 同步更新 `tests/test_analysis_tools.py:157–159` 的旧缺引文断言）；
+   - `RetroPatch` 强制要求非空 `verified_citations`，基于锁定源 bundle 字节重新核验引文原文，并与**同一失败的受信 `AttributionResult`**（绑定同一 `source_bundle_sha256`、`trace_id`、`cut_step_index`、`attribution_fingerprint` 与 `benchmark` 实例，严禁跨 trace、同 trace 异 step/异候选拼凑与 `inconclusive` 归因）联动校验；
+   - **基于真实 `AttributionResult` 结构的确定性 `L1–L4` 映射**：按 `AttributionResult.root_cause_candidates` 中与引用失败步匹配的最高优先级排序候选（核对 `candidate.category` 与顶层 `agent_rx_category` 一致性，若多候选冲突/歧义直接 fail-closed 拒收），经 `attribution/taxonomy.py` 的确定性映射表唯一映射至 `L1`/`L2`/`L3`/`L4` 与 `learning_signature_dim`（仅允许映射自 L1/L2 的 `reasoning` / `verification` / `distractor` 进入自动补丁通道；缺失、冲突、L3/L4 或 `knowledge` 一律退出码 `2` 并路由人工待办）；`AttributionResult.learning_signature_dim` 为 `None` 时在序列化中省略，保持旧归因指纹 100% 不变。
+4. **Law 3 单目标严格缩减反膨胀边界（闭环 `O`）**：
+   - 锁定单目标 LF 规范化后绝对上限：`max_total_lines`（`SKILL.md` 默认 `200`，其他指令文件默认 `500`）、`max_total_chars`（默认 `16,000`）、单次净增上限 `max_net_delta_chars`（默认 `2,000`）、`near_limit_ratio = 0.90`；
+   - 当原文件已达 `>= 90%` 行数或字符上限时，要求在同一目标文件内包含 `remove`/`consolidate` 并在**每一个触及 `>= 90%` 的受限维度上实现严格净缩减**（触及行数阈值则 `projected_lines < prev_lines`、触及字符阈值则 `projected_chars < prev_chars`，且另一维度不得增长），全部操作后严格满足绝对上限。
 
+### 18.3 `--system-appendix` 忠实隔离、`retro verify` 受信签发与 `retro apply` 持久事务状态机（闭环 `A`–`G`）
 
-   class RetroPatch(StrictImmutableModel):
-       schema_version: Literal["1.0.0"] = "1.0.0"
-       patch_id: str
-       target_failure_signature: str  # 关联的归因类别 / 行为名称
-       verified_citations: tuple[dict[str, Any], ...]  # 必经 verify_citations 验证的证据锚点
-       repair_hypothesis: str  # η: 修复假设
-       expected_effect: str  # ε: 预期降低哪类违例率
-       risk_statement: str  # R: 潜在误拦截或推理税风险
-       operations: tuple[RetroPatchOp, ...]
-   ```
-2. **四道 Fail-Closed 确定性校验（`validate_retro_patch`）**：
-   - **写表面白名单（Law 4）**：仅允许修改显式声明的外部 Agent 指令文件（默认白名单模式：`SKILL.md`、`CLAUDE.md`、`AGENTS.md` 除外或需显式白名单、`prompts/*.md|txt`），**物理拒绝** `src/`、`tests/`、`scripts/`、`examples/`、`docs/specs/`、`.github/`、任何绝对路径、`..` 与符号链接；
-   - **反膨胀硬预算（Law 3，$B_{\mathcal{H}}$）**：校验目标文件修改后总字符数/行数不得超过预算上限（如 `SKILL.md ≤ 200` 行，单次净增字符 `<= max_delta_chars` 默认 `2000`）；若原文件已接近上限，强制要求同一 `RetroPatch` 内包含 `remove`/`consolidate` 腾出空间，禁止 `append-only` 堆积；
-   - **精确锚点匹配与脱敏**：`replace`/`remove`/`consolidate` 的 `anchor_text` 必须在目标文件唯一匹配；全量内容经 `SecretRedactor.contains_secret` 校验，含密钥直接拒收；
-   - **只读暂存输出**：MCP `validate_retro_patch` 严格只读，返回 `{valid, preview_diff, projected_chars, projected_lines, system_appendix_preview, violations}`，**绝不写入目标文件**。
-
-### 18.3 `eval-dp --system-appendix` 对比快筛与 `agenteval retro apply` 门禁晋升
-
-1. **`eval-dp --system-appendix <path>`（零漂移扩展）**：
-   - 可选传入经脱敏校验的文本/Markdown 文件（或由 `agenteval retro preview` 生成的补丁后完整提示词片段）；
-   - 仅将其作为额外 system 指令追加到被测模型的续写/推演上下文中；**不修改 `benchmark_sha256`**，未传该参数时走原路径保证既有工件 `evaluation_sha256` 与离线 Cassette Digest 100% 逐字节不变；传入时将 `system_appendix_sha256` 记入派生摘要元信息，供后续 `retro apply` 溯源核验。
-2. **受门禁约束的原子晋升（`agenteval retro apply`）**：
-   - CLI 签名：`agenteval retro apply --patch <patch.json> --gate-report <gate.json> --baseline-eval <base.json> --candidate-eval <cand.json> [--max-delta-chars 2000]`；
-   - 机械核验 4 项前提（任一不满足退出码 `2` 且零写盘）：① `validate_retro_patch` 通过；② `candidate-eval` 与 `baseline-eval` 同 `benchmark_sha256` 且 `candidate-eval` 绑定了与该 `patch` 一致的 `system_appendix_sha256`；③ 重新运行确定性 `gate --baseline` 裁决为 **PASS**（违例率严格未退化且满足回归/推理税门槛）；④ 目标文件当前字节哈希与补丁预览时一致（防并发覆盖）；
-   - 校验全过后使用 `utils/io.py` 的原子替换写盘（保留 `.bak` 或输出回滚指令），并打印 **Law 2 信号保鲜提醒**（提示旧失败分布已过期，下一轮复盘须用新配置重跑采集）。
-3. **双内置 Skill 同步**：
-   - 将上述“分流拒修 → 提议 `RetroPatch` → 调 MCP `validate_retro_patch` → 交 CLI 跑 `eval-dp --system-appendix` + `gate --baseline` + `retro apply`”的精炼纪律追加至 [skills/agenteval-analyst/SKILL.md](file:///home/work/agent-eval-workbench/skills/agenteval-analyst/SKILL.md) 并同步至 `_skills/` 镜像（总行数严格控制在 `≤ 200` 行）。
+1. **`eval-dp --system-appendix <path>` 忠实前缀隔离与防截断（闭环 `D`/`E`）**：
+   - 每轮仅为被测续写请求单独构建注入后消息列表，绝不污染 Tier-2 模拟器（`history[-6:]`）或 Judge；窗口裁剪优先保留完整附录与必需最新轮次，装不下直接 fail-closed 退出码 `2`；
+   - **仅限 `role == "system"` 的忠实前缀替换与分臂隔离（闭环 `E`）**：`retro verify` 在构造基线（旧目标全文）与候选（新目标全文）请求前，**仅在 `role == "system"` 消息中**核查旧目标段存在性（严禁匹配或修改 `user`/`tool` 消息中引用的文本）：若 `system` 消息不含旧目标段，则在共同干净前缀后分别注入旧/新全文；若 `system` 消息唯一包含旧目标段，则在两臂派生请求中仅替换该指定 `system` 片段；若出现在 `user`/`tool` 或出现歧义/部分匹配则直接 fail-closed 退出码 `2`；**跨臂相等与分臂隔离口径**：两臂在指定 `system` 片段之外的共同前缀、固定模板与对照组必须逐字节一致；在**各自臂内部**，Judge 与 Tier-2 模拟器的输入必须等于由**该臂自身观测历史**构造且不含直接附录注入的请求（保证真实的回答/工具调用修复能正常送达 Judge 并进入门禁评判，同时覆盖同回答对照组与真实修复对照单测）；
+   - **晋升严格全请求 Cassette 匹配（闭环 `D`）**：`retro verify` 启用严格晋升录制模式，按 `(role, turn_index, occurrence_index, full_final_request_sha256)` 精确匹配，**零 model-only 回退、零部分匹配、零已消费槽位复用**（常规离线回放保持向后兼容）。
+2. **受保护 `agenteval retro verify` 签发锚定与同条件配对门禁（闭环 `A`/`F`/`G`）**：
+   - **操作者策略与签发锚点（闭环 `A`）**：操作者预先锁定位于 proposer 不可写目录的 `operator_policy.json`（含 `policy_sha256`、`workspace_root_id`、权威 `registry_path`、精确目标白名单与门禁阈值）。`retro verify` 在启动两臂评测前，先从权威注册表原子读取 `(committed_generation, prev_file_sha256)`；两臂完成后生成密封 `PromotionEvidenceBundle`（完整封存每臂逐实例逐轮续写实际 `usage` 与**仅按 `evaluated_model` 锁定的单价**，绝不取多角色最大价或离线占位 `0.0`，物理剥离模拟器与裁判费），并将签发凭证写入权威注册表 **`issued_evidence` 表**（`evidence_sha256 TEXT PRIMARY KEY, policy_sha256, patch_sha256, workspace_root_id, target_path, target_generation, prev_file_sha256, projected_file_sha256, benchmark_sha256, baseline_eval_sha256, candidate_eval_sha256, labels_sha256, evaluated_intervention_sha256, issued_at`）；
+   - **续写口径 `ΔCPS`（含双臂零通过拒收）与配对覆盖率/最小效应门禁（闭环 `F`/`G`）**：晋升门禁强制两臂同模型/种子/horizon/模拟器/裁判/校准口径/队列，从原始 verdicts/labels 与封存的续写用量**独立重算**：① 若**任一臂** `recomputed_pass_count == 0` 直接 fail-closed 拒收（`cps_status = "unsolved"`，严禁除零；`T-052` 公开案例队列须含 `>= 1` 例基线通过）；续写 `CPS = total_continuation_cost_usd / recomputed_pass_count`（精确 `Decimal` 累加，任一预期续写轮次缺实际用量、缺 `evaluated_model` 单价、非有限或离线占位 `0.0` 均 fail-closed），`ΔCPS = cand_cps - base_cps <= max_delta_cps`（改变 `judge_model` 单价不得影响续写 `CPS`）；② **配对覆盖率不退化**（`cand_gradable_count >= base_gradable_count`，且基线失败实例转为 `ungradable`/`inconclusive_single_turn` 直接判门禁失败）；③ **最小修复效应**（被引用的失败实例中至少 1 例由 `fail` 翻转为 `pass`，且全局违例率不退化、`pass_rate >= base_pass_rate`）。
+3. **`agenteval retro apply` 全字段签发绑定、有序崩溃对账与目录 `fsync` 事务（闭环 `A`/`B`/`C`）**：
+   - 在位于 proposer 不可写控制区的唯一权威 SQLite 注册表中增量建表 `issued_evidence` 与 `patch_ledger`（`UNIQUE(workspace_root_id, target_path, target_generation)` 约束已提交行，含 `status IN ('pending','committed','rolled_back')` 与 `stale_override INTEGER NOT NULL DEFAULT 0`，完全兼容既有 `baseline_runs`）；
+   - **有序排他锁对账（闭环 `C`）**：`retro apply` 全程持权威 `<registry>.lock` 排他锁，按**严格顺序**执行：① **步骤 1（先解 `pending`）**：若该 `target_path` 存在历史 `status='pending'` 行，先核验其 `prev_file_sha256` 等于末次 `committed` 头的 `new_file_sha256`（若有），再按磁盘实测字节分支——等于 `pending.prev_file_sha256` 则置 `rolled_back` 并中止；等于 `pending.new_file_sha256` 则重做目标父目录 `fsync` 并将该 `pending` 行一次性补置 `committed`；为第三种哈希则 fail-closed 退出码 `2` 报需人工介入；② **步骤 2（再核 `committed` 头）**：待步骤 1 完成后，校验磁盘字节等于最新 `committed` 头的 `new_file_sha256`（拦截非协作外部越权篡改）；
+   - **全字段签发相等校验（闭环 `A`）**：在锁内从消费字节重算 `evidence_sha256`，检索 `issued_evidence` 受信行，先在内存中确定性渲染目标终态字节并强制校验 **所有签发字段、证据包内容、传入补丁与内存渲染字节逐项全等**（`patch_sha256`、内存渲染字节的 `projected_file_sha256`、`target_path`、`workspace_root_id`、`prev_file_sha256`、`benchmark_sha256`、`baseline_eval_sha256`、`candidate_eval_sha256`、`labels_sha256`、`evaluated_intervention_sha256` 与**当前有效** `policy_sha256`——彻底拦截“P 证据配 Q 补丁”与吊销策略，退出码 `2` 且零写盘）；同时捕获当前目标文件实时身份四元组 `captured_stat = (dev, ino, size, sha256)` 并核验 `sha256 == prev_file_sha256`；校验 `patch_id` 非重复、`prev_file_sha256 != projected_file_sha256`、`validate_retro_patch`、独立重算门禁 PASS 与 `target_generation == current_committed_generation`（`--allow-stale` 仅放宽代次比对并记 `stale_override=1`，新代次恒为 `current + 1`）；
+   - **提交序列（闭环 `C`）**：（注：`<registry>.lock` 串行化全部协作写者）先在 SQLite 写入 `status='pending'` 持久 journal → 写 `0600` 备份并 `fsync` → 写临时文件并 `fsync`、核验临时文件字节哈希等于 `projected_file_sha256` → **在 `os.replace` 前紧贴重验目标文件实时四元组 `(dev, ino, size, sha256) == captured_stat`**（拦截 staging 期间的非协作外部写入）→ `os.replace` 原子替换 → **`fsync` 目标父目录**（任一持久化错误保留 `pending` 退出码 `2`）→ 最后将 SQLite 行置为 `status='committed'`。
+4. **双内置 Skill 同步**：将 Mode B 复盘纪律追加至 [skills/agenteval-analyst/SKILL.md](file:///home/work/agent-eval-workbench/skills/agenteval-analyst/SKILL.md) 并同步 `_skills/` 镜像（≤ 200 行）。

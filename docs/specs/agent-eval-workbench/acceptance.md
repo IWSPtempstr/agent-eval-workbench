@@ -138,18 +138,18 @@
 
 ## 12. v2.0（Phase 10：`T-045`～`T-049`）增量验收清单
 
-- [ ] v2.0 规范增量（`proposal.md` §15、`design.md` §17、`tasks.md` Phase 10、`acceptance.md` §12）经独立复审 **`APPROVE`**
-- [ ] `T-045`：A 轨主动引擎（`harness/`、`adapters/`、`replay/`、模拟沙箱、`datasets/tau2*`、`cli_run*`、`cli_replay`、`analysis/replay_tool.py`）及冗余旧全轨迹评分器（`milestone_dag`/`trajectory_match`/旧全轨迹 `judge`/`cli_calibrate`/`pytest_plugin`）全部移除（`src/` 净减 ≥ 14,000 行）；MCP 收敛为纯只读 8 工具；`agenteval ingest` 与既有 `TrajectoryIR v1.2.0` / `decision_point_*` / SQLite 注册表 100% 兼容
-- [ ] `T-046`：根目录无散落 `cli_*.py`，收拢为薄 `cli/` 子包与共享 `utils/` 原语层（统一原子写盘、SHA-256、路径安全与脱敏），`storage/` 边界清晰，`AGENTS.md` 顶层包清单同步更新，所有 `.py` ≤ 800 行
-- [ ] `T-047`：子进程实测 `import agent_eval_workbench.cli < 300 ms` 且不急切加载 `fastapi`/`uvicorn`/`httpx`；`server/app.py` 常规查看命中 `(path, mtime_ns, size)` 缓存（盲评模式零目录扫描）；`SecretRedactor` 快速短路通过全量 `test_security.py`
-- [ ] `T-048`：`eval-dp --concurrency <1..16>` 经线程安全 `MiningBudgetLedger` 原子锁保护，离线 `--concurrency 4` 与 `--concurrency 1` 产出逐字节一致的 `evaluation_sha256`，超预算立即中止退出码 `1`；全量 `pytest -q` 总耗时 `< 25 s`
-- [ ] `T-049`：`README.md` 与双 `SKILL.md` 同步更新（≤ 200 行且镜像一致），全仓 `ruff`/`format`/`pytest`/UI 构建与独立 CR 终审 **`APPROVE`**
+- [x] v2.0 规范增量（`proposal.md` §15、`design.md` §17、`tasks.md` Phase 10、`acceptance.md` §12）经 Codex CLI（`work:1.1`）第五轮独立复审 **`APPROVE`**（`scratch/codex_v20_spec_r5.md`）
+- [ ] `T-045`：已打 `v1.5-full` 历史留存 Tag；共享依赖先抽离（含完整多轨迹 `cli_run_ingest.py`）、全部混合旧测试（`test_cli_and_pytest_plugin`/`test_smoke`/`test_skill_contract`/`test_attribution_regressions`/`test_metrics_finops_regressions`）与双 `SKILL.md` 先迁移、CI/Pages 迁移至离线 B 轨（保留 `examples/ci_baseline.eval.json` 校验）；A 轨与冗余旧评分器全部移除（`src/` 净减 ≥ 14,000 行）；MCP 收敛为纯只读 **8 工具**；`agenteval ingest` 与历史 `TrajectoryIR v1.2.0` / `decision_point_*` / SQLite 注册表 100% 兼容
+- [ ] `T-046`：根目录无散落 `cli_*.py`，收拢为薄 `cli/`、`utils/`（保留 `0600`、`.prev` 恢复与文件/对象哈希分离）、`storage/`（含 `anchor_runner_worker.py` 且经 wheel 挖掘实测）与包内 `_configs/pricing.v2.yaml`（`evaluation`/`server/proxy.py`/`_phase4_common.py` 统一加载，仓外 wheel fake 在线评估与带预算 `proxy` 对照验证通过），调用方与 `AGENTS.md` 同步更新；OTel GenAI `v0.1.0` JSON 安全嵌套伴随元信息（无伴随则省略保旧 `bundle_id`，富化生成新 ID，`exporter` 接受 `span_metadata`）且 `cache_write` 不混入 `cache_read` 计价；`small_calibration_n`（`n=59/60` 与 `n<10`）及 `cross_model_transportability`（`gate` 无标签时标 `unknown`）告警通过；所有 `.py` ≤ 800 行
+- [ ] `T-047`：5 次子进程实测真实已安装 CLI 入口（`agent_eval_workbench.cli:main`）导入中位数 `< 300 ms` 且不含 `fastapi`/`uvicorn`/`httpx`/`jsonschema`；`server/app.py` 实例隔离缓存验证同大小原子替换失效与盲评零扫描；大 Bundle 读盘与解析计数断言通过（`gate <= 1`、`view` 命中 `0`）；`SecretRedactor` 快速短路仅在含环境变量派生的完整字面量集为空时生效，快/慢路径覆盖仅环境变量 8 字符字面量、结构化键与嵌套 JSON 差分 100% 等价
+- [ ] `T-048`：`eval-dp --concurrency <1..16>` 保留 `reserve()` 非阻塞并新增 `reserve_or_wait` + `reserve_group`（唯一成员 token，全调用方迁移）及 `Decimal(str(x))` 精确记账（上限精确绝不向上取整、仅预留向上取整、精确结算：验证单次/组预留 `32.48 µUSD` 相对 `32.10 µUSD` 上限派发前拒收、精确等值放行、两次 `32.48 µUSD` 精确结算为 `64.96 µUSD`），离线 `--concurrency 4` 在乱序完成/重复请求/通配符/多轮历史下与 `1` 全序列化字节与 `evaluation_sha256` 逐字节一致，超预算/未知花费退出码 `1` 且 `reserved == 0` 精确归零、有限时间排空；`agenteval mine --audit-negatives <N>` 诚实输出 `negative_sample_miss_rate`；全量 `pytest -q < 25 s`
+- [ ] `T-049`：`README.md` 与双 `SKILL.md` 同步更新（≤ 200 行且镜像一致，MCP 8 工具），全仓 `ruff`/`format`/`pytest`/UI 构建、wheel 测试与独立 CR 终审 **`APPROVE`**
 
 ---
 
 ## 13. v2.1（Phase 11：`T-050`～`T-052`）增量验收清单
 
-- [ ] v2.1 规范增量（`proposal.md` §15、`design.md` §18、`tasks.md` Phase 11、`acceptance.md` §13）经独立复审 **`APPROVE`**
-- [ ] `T-050`：`eval-dp --system-appendix <path>` 支持外部 Agent 补丁切点前后对比并记录 `system_appendix_sha256`，无参路径 `evaluation_sha256` 与离线 Cassette Digest 100% 零漂移
-- [ ] `T-051`：`RetroPatch` 确定性校验器、MCP 只读 `validate_retro_patch`（绝不写盘）与 CLI `agenteval retro validate|apply` 全绿：拒绝非白名单路径（源码/测试集/基准/门禁配置/符号链接）、拒绝超体积无淘汰的 `append-only` 膨胀、拒绝含密钥补丁，且 `apply` 核验 `system_appendix_sha256` 与真实 `gate --baseline` PASS 后方原子写入并输出 Law 2 信号保鲜提醒
-- [ ] `T-052`：`skills/agenteval-analyst/SKILL.md` 融合受控复盘纪律并同步 `_skills/` 镜像（≤ 200 行），维持双内置 Skill 极简格局，全仓 `ruff`/`format`/`pytest`（`< 25 s`）与独立 CR 终审 **`APPROVE`**
+- [x] v2.1 规范增量（`proposal.md` §15、`design.md` §18、`tasks.md` Phase 11、`acceptance.md` §13）经 Codex CLI（`work:1.1`）第五轮独立复审 **`APPROVE`**（`scratch/codex_v20_spec_r5.md`，编码仍需等待 `T-049` 验收完成）
+- [ ] `T-050`：共享单目标 `RetroPatch` 确定性渲染器（含 `add` 插入位置与统一末尾 LF）、操作者策略（硬排除受保护路径）与 `--system-appendix`/`--out-evidence` 受保护路径及安全校验先行就绪；`eval-dp --system-appendix` 按轮隔离模拟器与 Judge、仅在 `role == "system"` 唯一替换旧目标段（两臂指定 `system` 外共同前缀一致、各臂模拟器/裁判输入与该臂自身观测历史一致且不含直接附录注入，覆盖同回答对照与回答/工具变更修复进入门禁）且防窗口截断、无参零漂移；`agenteval retro verify` 严格全请求 Cassette 匹配（零回退/零复用）、封存逐轮实际续写用量与仅按 `evaluated_model` 锁定单价、写入权威注册表 `issued_evidence` 签发锚点并执行同条件配对门禁（双臂零通过拒收、续写口径 `ΔCPS` 不受裁判单价影响、配对覆盖率不降、至少修复 1 例引用失败）
+- [ ] `T-051`：修复 `verify_citations` 空列表/缺 `quote` 必败并更新 `test_analysis_tools.py`；基于 `AttributionResult.root_cause_candidates` 匹配引用失败步并核对 `agent_rx_category` 与确定性 `L1–L4` 映射拦截异步/异候选/歧义/`inconclusive`/L3/L4/`knowledge`（Law 5）、单目标 `>= 90%` 触及维度严格净缩减（Law 3）、MCP 第 9 只读工具 `validate_retro_patch`；`agenteval retro preview|validate|apply` 持权威 `<registry>.lock`（串行化协作写者）按序先解 `pending`（A 回滚 / B 重 sync 补完 / 第三哈希止步）再核 `committed` 头，重算 `evidence_sha256` 并核验 `issued_evidence` 与内存渲染字节全字段相等（拦截 P 证据配 Q 补丁与吊销策略，Law 1）、独立重算门禁、单调 `target_generation`（Law 2，永不回退）、`pending` journal + 备份/临时文件 `fsync`（核验临时文件哈希）+ rename 前重验目标实时四元组 `== captured_stat` + `os.replace` + 目标目录 `fsync` + `committed`（覆盖平行库/复制库/`A→B→A`/崩溃/staging 外部篡改）
+- [ ] `T-052`：`skills/agenteval-analyst/SKILL.md` 融合 Mode B 复盘纪律并同步 `_skills/` 镜像（≤ 200 行，MCP 9 工具），留存 1 例公开失败族端到端前后对比实证，全仓 `ruff`/`format`/`pytest`（`< 25 s`）与独立 CR 终审 **`APPROVE`**
