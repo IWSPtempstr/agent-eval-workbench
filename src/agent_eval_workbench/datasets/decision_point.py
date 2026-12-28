@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import stat
 import threading
 from collections.abc import Iterable, Mapping, Sequence
@@ -627,6 +628,13 @@ def _step_at(trace: Mapping[str, Any], step_index: int) -> Mapping[str, Any] | N
     return None
 
 
+_TOOL_FAILURE_RE = re.compile(
+    r"\[Command finished with exit code [1-9-][0-9]*\]"
+    r"|you should retry this tool|traceback \(most recent call last\)",
+    re.IGNORECASE,
+)
+
+
 def is_failure_event(step: Mapping[str, Any]) -> bool:
     if isinstance(step.get("error"), Mapping) or step.get("error") is not None:
         return True
@@ -635,12 +643,18 @@ def is_failure_event(step: Mapping[str, Any]) -> bool:
         for output in outputs:
             if isinstance(output, Mapping) and str(output.get("status") or "") != "ok":
                 return True
+    if str(step.get("role") or "") == "tool":
+        content = step.get("content")
+        if isinstance(content, str) and _TOOL_FAILURE_RE.search(content):
+            return True
     return False
 
 
 def is_execution_result_event(step: Mapping[str, Any]) -> bool:
     outputs = step.get("tool_outputs")
-    return isinstance(outputs, (list, tuple)) and len(outputs) > 0
+    if isinstance(outputs, (list, tuple)) and len(outputs) > 0:
+        return True
+    return str(step.get("role") or "") == "tool"
 
 
 def select_frame_evidence(
