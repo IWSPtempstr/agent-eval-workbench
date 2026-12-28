@@ -675,3 +675,57 @@ def test_multiturn_end_to_end_eval_label_calibrate_gate_and_mcp(tmp_path: Path) 
     assert imp_res.exit_code == 0, imp_res.output
     assert len(json.loads(labels_out.read_text(encoding="utf-8"))) == 2
     assert DEFAULT_SIMULATOR_MAX_TOKENS == 1024
+
+
+def test_content_policy_violation_degrades_single_item_to_ungradable(tmp_path: Path) -> None:
+    from agent_eval_workbench.datasets.decision_point import MiningBudgetLedger
+    from agent_eval_workbench.evaluation.decision_point_judge import DualAxisDecisionPointJudge
+    from agent_eval_workbench.evaluation.decision_point_rollout import DecisionPointRolloutRunner
+    from agent_eval_workbench.gateway.client import ContentPolicyError, is_content_policy_error
+
+    assert is_content_policy_error(400, "code: content_policy_violation") is True
+    assert is_content_policy_error(400, "safety filter: moderation") is True
+    assert is_content_policy_error(400, "invalid model name") is False
+    assert is_content_policy_error(500, "content_policy_violation") is False
+
+    _bundle_path, _bundle, _bench_path, bench = _make_bundle_and_bench(tmp_path)
+    inst = bench.instances[0]
+    ledger = MiningBudgetLedger(1.0)
+
+    def blocked_cont(messages: Any, **kwargs: Any) -> Any:
+        raise ContentPolicyError(
+            "HTTP 400: content_policy_violation",
+            status_code=400,
+        )
+
+    def unused_sim(messages: Any, **kwargs: Any) -> Any:
+        raise AssertionError("simulator must not be called on content policy block")
+
+    runner = DecisionPointRolloutRunner(
+        blocked_cont,
+        unused_sim,
+        evaluated_model="eval-m",
+        simulator_model="sim-m",
+        max_turns=3,
+        observations_by_instance={},
+        ledger=ledger,
+        continuation_pricing={"input_price_per_token": 1e-6, "output_price_per_token": 1e-6},
+        simulator_pricing={"input_price_per_token": 1e-6, "output_price_per_token": 1e-6},
+        offline=False,
+    )
+    cont_res = runner.run_instance(inst)
+    assert cont_res.rollout_turns is not None
+    assert cont_res.rollout_turns[-1].stop_reason == "provider_content_policy"
+    assert ledger._reserved == 0
+    assert ledger._spent == 0
+
+    def unused_judge(prompt: str, **kwargs: Any) -> Any:
+        raise AssertionError("judge must be skipped for provider_content_policy turn")
+
+    ev = DualAxisDecisionPointJudge([("judge-m", unused_judge)]).evaluate(
+        bench, [cont_res], max_turns=3, simulator_model="sim-m", offline=True
+    )
+    assert ev.verdicts[0].verdict_status == "ungradable"
+    assert ev.verdicts[0].ungradable_reason == "provider_content_policy"
+    assert ev.verdicts[0].violation_present is None
+    assert ev.verdicts[0].remediation_quality is None

@@ -272,6 +272,7 @@ class DecisionPointRolloutTurn(StrictImmutableModel):
         "max_turns_reached",
         "empty_response",
         "simulator_error",
+        "provider_content_policy",
     ]
 
     @model_validator(mode="before")

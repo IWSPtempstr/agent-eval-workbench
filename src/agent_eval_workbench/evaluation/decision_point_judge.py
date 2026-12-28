@@ -516,6 +516,36 @@ class DualAxisDecisionPointJudge:
             else:
                 response_text = redacted_content or ""
                 tool_calls_text = _canonical_tool_calls_text(redacted_calls)
+            if rollout_turns is not None and rollout_turns[-1].stop_reason == (
+                "provider_content_policy"
+            ):
+                blocked_model = (
+                    coerced.get("evaluated_model") or self._evaluated_model or "evaluated-model"
+                )
+                verdict_kwargs = {
+                    "instance_id": instance.instance_id,
+                    "evaluated_model": str(blocked_model),
+                    "response_content": redacted_content,
+                    "response_tool_calls": redacted_calls,
+                    "violation_present": None,
+                    "evidence_quote": None,
+                    "remediation_quality": None,
+                    "is_exploratory_only": False,
+                    "verdict_status": "ungradable",
+                    "ungradable_reason": "provider_content_policy",
+                    "judge_models": tuple(name for name, _ in self._panel),
+                    "judge_scores": tuple(None for _ in self._panel),
+                    "rollout_turns": rollout_turns,
+                    "turns_executed": len(rollout_turns),
+                }
+                cost_value = (
+                    float(coerced["cost_usd"])
+                    if isinstance(coerced.get("cost_usd"), (int, float))
+                    else None
+                )
+                if cost_value is not None:
+                    verdict_kwargs["cost_usd"] = cost_value
+                return DecisionPointVerdict(**verdict_kwargs), cost_value
             labels = _shuffled_labels(active_seed, instance.instance_id, len(self._panel))
             prepared: list[tuple[Any, list[dict[str, str]], str, dict[str, Any], float]] = []
             for index, (_name, judge) in enumerate(self._panel):

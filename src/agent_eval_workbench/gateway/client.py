@@ -72,6 +72,20 @@ class InfraGatewayError(RuntimeError):
         )
 
 
+class ContentPolicyError(InfraGatewayError):
+    """HTTP 400 upstream content-policy / moderation refusal for a single request."""
+
+
+def is_content_policy_error(status_code: int | None, message: str) -> bool:
+    if status_code != 400:
+        return False
+    lowered = message.lower()
+    return any(
+        marker in lowered
+        for marker in ("content_policy_violation", "safety filter: moderation", "moderation")
+    )
+
+
 class CassetteMismatchError(RuntimeError):
     """Raised when offline replay cannot match an outgoing gateway request."""
 
@@ -274,7 +288,12 @@ class GatewayLLMClient:
                         await asyncio.sleep(delay)
                     continue
                 message = f"gateway failed after {attempt_number} attempt(s): {failure.message}"
-                raise InfraGatewayError(
+                err_cls = (
+                    ContentPolicyError
+                    if is_content_policy_error(failure.status_code, failure.message)
+                    else InfraGatewayError
+                )
+                raise err_cls(
                     message,
                     attempts=attempt_number,
                     retry_usage=retry_usage,

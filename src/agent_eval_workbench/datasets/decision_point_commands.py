@@ -38,6 +38,7 @@ from agent_eval_workbench.evaluation.decision_point_judge import (
 )
 from agent_eval_workbench.gateway.client import (
     CassetteMismatchError,
+    ContentPolicyError,
     GatewayConfig,
     GatewayLLMClient,
     InfraGatewayError,
@@ -82,6 +83,8 @@ class _MappedCaller:
             return result
         except CassetteMismatchError as exc:
             raise CassetteMismatchCliError(str(exc)) from None
+        except ContentPolicyError:
+            raise
         except InfraGatewayError as exc:
             raise GatewayUnavailableCliError(str(exc)) from None
         except httpx.HTTPError as exc:
@@ -336,6 +339,8 @@ def execute_mine(
             return EXIT_FAIL
         except CassetteMismatchError as exc:
             raise CassetteMismatchCliError(str(exc)) from None
+        except ContentPolicyError:
+            raise
         except InfraGatewayError as exc:
             raise GatewayUnavailableCliError(str(exc)) from None
         except httpx.HTTPError as exc:
