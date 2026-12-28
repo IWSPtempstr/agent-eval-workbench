@@ -281,7 +281,9 @@ def test_cli_eval_dp_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert result.exit_code == 0, result.output
     evaluation = DecisionPointEvaluation.model_validate_json(out.read_text(encoding="utf-8"))
     assert evaluation.pass_rate == 1.0 and evaluation.raw_violation_rate == 0.0
-    assert json.loads(result.output)["evaluation_sha256"] == evaluation.evaluation_sha256
+    assert "calibration_staleness:" in result.output
+    json_line = [ln for ln in result.output.splitlines() if ln.strip().startswith("{")][-1]
+    assert json.loads(json_line)["evaluation_sha256"] == evaluation.evaluation_sha256
 
     mine_result, benchmark = _mine_cli(tmp_path, run_name="mismatch.eval.mine.json")
     assert mine_result.exit_code == 0

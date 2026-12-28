@@ -292,6 +292,87 @@ v1.3 实测（`local_128_error_remediation.json`，10 条真实开发者报错�
 
 ### 13.4 v1.4 成功标准
 
-- [ ] **SC-17（向后兼容、封闭只读安全与 Fail-Closed Horizon）**：`--max-turns == 1` 时由固定既有工件与请求摘要回归测试证明 v1.2/v1.3 JSON、`evaluation_sha256` 与单轮离线 Judge 请求 Digest 100% 逐字节不变，且传 `--bundle`/`--simulator-model`/`--allow-same-simulator-model` 退出码 `2`；封闭只读分类器移除 `pytest` 例外、对 `git`（含禁止 `branch`/`status` 位置参数）/`sed`/`find` 实施逐选项封闭白名单、统一展开嵌套调用并递归拒绝任意 `is_mutating=true`；Global Pre-Mutation Horizon 对切点后首个非只读调用无论是否含 `tool_output` 一律 fail-closed 截断，并物理剥离切点后所有 `assistant` 文本与非只读调用。
-- [ ] **SC-18（Tier-1/Tier-2 回放、在线 `max_tokens` 强绑定、跨层轮数约束与三级终审优先级）**：`DecisionPointRolloutTurn` 强制校验 `call_id` 唯一与 1-to-1 顺序配对；`DecisionPointEvaluation` 强校验 `max_turns`/`simulator_model` 成组存在、`1 <= turns_executed <= max_turns` 及 `max_turns_reached` 精确一致（单轮拒收夹带多轮字段）；Tier-1 先脱敏再规范序列化结构化 `output: Any` 并排除 `injected_fault`（命中计 `$0.0`）；全部三类在线请求（续写/模拟/Judge）强制把与预留一致的 `max_tokens > 0` 写入实际 wire payload 并按最终 wire payload UTF-8 字节数预留（缺上限零派发，panel 整组一次预留）；严格落实三级优先级（预算 fail-closed 退出码 `1` > 已有有效违规证据反洗白 `fail` > 无证据合法结算后非法模拟器 JSON 降级 `ungradable/simulator_invalid_payload`）；`eval-dp --max-turns 3 -> label-dp -> eval-dp --calibration-labels -> gate` 离线闭环全绿。
-- [ ] **SC-19（严格双盲隔离、题内对称临时标识、MCP 非盲审汇总与实测对照）**：`label-dp` 强制同一次调用内全部 `--eval` 具备相同 `effective_horizon == H`（拒混不同 `max_turns`），`H > 1` 时历史与续写全部统一提取为 `1..H` 轮并以统一 `turns` 结构投影（剥离 `output_source`/`source_step_index`/`stop_reason`，零标签方向布尔字段），按全轨迹判空；`project_blind_context` 按结构化字段边界裁剪并附题内临时 HMAC 派生 `call_eq_tag`（题内对称、跨导出不可关联、不可离线字典验证）；非盲审 MCP `get_decision_point_report` 正确汇总 `rollout_summary`；`local_128` 完成 `--max-turns 1` vs `--max-turns 3` 同集对照与双盲校准，全仓 `ruff`/`format`/`pytest` 全绿且全部修改/新增 `.py` 文件 ≤ 800 行、双 `SKILL.md` ≤ 200 行并镜像一致。
+- [x] **SC-17（向后兼容、封闭只读安全与 Fail-Closed Horizon）**：`--max-turns == 1` 时由固定既有工件与请求摘要回归测试证明 v1.2/v1.3 JSON、`evaluation_sha256` 与单轮离线 Judge 请求 Digest 100% 逐字节不变，且传 `--bundle`/`--simulator-model`/`--allow-same-simulator-model` 退出码 `2`；封闭只读分类器移除 `pytest` 例外、对 `git`（含禁止 `branch`/`status` 位置参数）/`sed`/`find` 实施逐选项封闭白名单、统一展开嵌套调用并递归拒绝任意 `is_mutating=true`；Global Pre-Mutation Horizon 对切点后首个非只读调用无论是否含 `tool_output` 一律 fail-closed 截断，并物理剥离切点后所有 `assistant` 文本与非只读调用。
+- [x] **SC-18（Tier-1/Tier-2 回放、在线 `max_tokens` 强绑定、跨层轮数约束与三级终审优先级）**：`DecisionPointRolloutTurn` 强制校验 `call_id` 唯一与 1-to-1 顺序配对；`DecisionPointEvaluation` 强校验 `max_turns`/`simulator_model` 成组存在、`1 <= turns_executed <= max_turns` 及 `max_turns_reached` 精确一致（单轮拒收夹带多轮字段）；Tier-1 先脱敏再规范序列化结构化 `output: Any` 并排除 `injected_fault`（命中计 `$0.0`）；全部三类在线请求（续写/模拟/Judge）强制把与预留一致的 `max_tokens > 0` 写入实际 wire payload 并按最终 wire payload UTF-8 字节数预留（缺上限零派发，panel 整组一次预留）；严格落实三级优先级（预算 fail-closed 退出码 `1` > 已有有效违规证据反洗白 `fail` > 无证据合法结算后非法模拟器 JSON 降级 `ungradable/simulator_invalid_payload`）；`eval-dp --max-turns 3 -> label-dp -> eval-dp --calibration-labels -> gate` 离线闭环全绿。
+- [x] **SC-19（严格双盲隔离、题内对称临时标识、MCP 非盲审汇总与实测对照）**：`label-dp` 强制同一次调用内全部 `--eval` 具备相同 `effective_horizon == H`（拒混不同 `max_turns`），`H > 1` 时历史与续写全部统一提取为 `1..H` 轮并以统一 `turns` 结构投影（剥离 `output_source`/`source_step_index`/`stop_reason`，零标签方向布尔字段），按全轨迹判空；`project_blind_context` 按结构化字段边界裁剪并附题内临时 HMAC 派生 `call_eq_tag`（题内对称、跨导出不可关联、不可离线字典验证）；非盲审 MCP `get_decision_point_report` 正确汇总 `rollout_summary`；`local_128` 完成 `--max-turns 1` vs `--max-turns 3` 同集对照与双盲校准，全仓 `ruff`/Markdown/`pytest` 全绿且全部修改/新增 `.py` 文件 ≤ 800 行、双 `SKILL.md` ≤ 200 行并镜像一致。
+
+---
+
+## 14. v1.5 增量提案（`ADDED`）：面向真实业务 Agent 与 Coding Agent 的 CI/CD 质量与成本门禁系统及公开集实证
+
+> 按 `sdd-workflow` 增量变更规范记录；v1.0～v1.4（含 `TrajectoryIR v1.2.0`、`DecisionPointBenchmark`、`DecisionPointEvaluation` 单/多轮哈希契约）保持 100% 冻结与向后兼容。当前状态：`v1.5_spec_approved_codex`（已闭环 `R1-01`～`R1-11`、`P1-R2-01`～`P1-R2-06`、`P1-R3-01`～`P1-R3-04` 与 `P1-R4-01`～`P1-R4-02`，获 Codex CLI `GPT-6.3 Astra` 第五轮 **`APPROVE`**）。
+
+### 14.1 背景与用户决策
+
+v1.0～v1.4 已建成安全沙盒、Rogan-Gladen 去偏校准、FinOps `Cost-per-Solved`、`Who&When` 归因、有界多轮只读推演（`eval-dp --max-turns 1..5`）与防泄漏双盲标定（`label-dp`）。但要真正作为**“面向真实业务 Agent 与 Coding Agent 的 CI/CD 质量与成本门禁系统”**对外落地并在公开基准上自证工程价值，还存在最后一公里工程与实证缺口：
+1. **多协议录包覆盖不足**：`agenteval proxy` 目前仅支持 OpenAI `/v1/chat/completions` 兼容格式，无法直接零改代码录制 Anthropic 原生 `/v1/messages`（如 Claude Code / Anthropic SDK）或 OpenAI `/v1/responses` 流量。
+2. **PR 级 CI/CD 门禁体验与趋势基线缺失**：`agenteval gate` 尚缺 `decision_point_eval --baseline` 回归差值门禁、`--max-p95-latency-ms` 延迟门禁、跨仓可复用的 Composite GitHub Action 与 PR 归因评论（`ΔCPS`、`First Faulty Step`、新增失败实例），也缺自动追踪 `main` 最新基线的本地 SQLite 注册表与标定集漂移/过期告警。
+3. **团队双盲标注与公开集实证缺口**：`label-dp` 目前仅支持单机 CLI 标注，缺少 `127.0.0.1` 回环浏览器内嵌双盲标注界面；同时 `v1.3`/`v1.4` 实证跑在私有 `data/exports/` 上，外部无法复现跨三大家族（`action`/`failure`/`claim`）的公开实证效果。
+
+经 `/grill-me` 五轮决策确认，v1.5 合并推进以下两线目标：
+- **产品化 CI/CD 门禁层（P0/P1）**：扩展 Proxy 支持 Anthropic `/v1/messages` 与 OpenAI `/v1/responses`（被动日志继续保持标准 Messages / OTel JSONL）；补齐 `eval-dp` 基线回归、`--max-p95-latency-ms`、Composite GitHub Action 与 PR Comment 归因摘要；新增本地 SQLite 基线注册表、标定过期告警及 `agenteval view`（`127.0.0.1` 回环）内嵌双盲标注与趋势 Tab（严格不读取 `.meta.json`，导入仍走 `label-dp --import-blind` 校验）；
+- **公开数据集跨模型实证（`T-044`）**：基于仓库已有公开源（`Who&When` 184 条官方轨迹 + `tau2-bench`）锁定 `N = 20–30` 跨三大家族公开基准，跑通 2 模型 ×（`--max-turns 1` vs `3`）× 双盲校准 × `gate --baseline` 回归实证，固化 SHA-256 校验脚本，并顺带修复 `tests/test_phase3_final_regressions.py` 的并发顺序抖动。
+
+### 14.2 v1.5 新增目标
+
+- [ ] **G-22 多协议零侵入录包 Proxy**：`agenteval proxy` 扩展支持 Anthropic `/v1/messages` 与 OpenAI `/v1/responses`（流式 SSE 与非流式 JSON），统一归一化为冻结 `TrajectoryIR v1.2.0` 与 `EvalBundle` 并在序列化前全量 `SecretRedactor` 脱敏。
+- [ ] **G-23 CI/CD 回归门禁增强与可复用 GitHub Action**：`agenteval gate` 新增 `decision_point_eval` `--baseline` 同口径回归对比（双方均 `calibrated && valid` 用 `RG`，否则双方回退 `raw_violation_rate` + 唯一对齐 `instance_id` 校验）、`--max-p95-latency-ms` 延迟门禁与 `--pr-comment-out` 归因摘要（`ΔCPS`、仅取对应失败试次的 `First Faulty Step` 与脱敏引文）；交付跨仓可复用的 `.github/actions/agenteval-gate/action.yml` 并修复 CI 旧测试并发抖动。
+- [ ] **G-24 本地 SQLite 基线注册表、标定生命周期与回环双盲标注 UI**：新增 `agenteval baseline record|resolve|trend` 与 `gate --baseline-branch`、标定过期/漂移告警及 `label-dp --merge` 增量合并；在 `agenteval view`（严格 `127.0.0.1` 回环）内嵌趋势面板与双盲标注 Tab（仅读写 `blind_queue.json`，物理不碰 `.meta.json`）。
+- [ ] **G-25 公开集三大家族跨模型多轮实证**：基于 `Who&When` + `tau2-bench` 构建可复现 `N = 20–30` 公开基准（覆盖 `action`/`failure`/`claim`），完成 2 模型 ×（`--max-turns 1` vs `3`）× 双盲校准 × `gate --baseline` 实证与 `scripts/verify_v15_public_eval.py` SHA-256 校验闭环。
+
+### 14.3 v1.5 非目标
+
+- 不修改冻结的 `TrajectoryIR v1.2.0` 或既有 `DecisionPointBenchmark` / `DecisionPointEvaluation` 哈希契约；
+- 不引入非标业务日志自动猜测/LLM 映射器（被动日志保持标准 Messages / OTel JSONL）；
+- 不在 `agenteval view` 内建立多用户远程鉴权/网络暴露服务（严格限定 `127.0.0.1` 回环且绝不向前端暴露 `.meta.json`）。
+
+### 14.4 v1.5 成功标准
+
+- [ ] **SC-20（多协议 Proxy 与 CI 回归稳定性）**：Anthropic `/v1/messages` 与 OpenAI `/v1/responses`（流式与非流式）均通过离线录制单测并产出合法 `EvalBundle`（密钥与 `token` 全量脱敏）；`tests/test_phase3_final_regressions.py` 按 `step_index == 1` 消除并发顺序假设并稳定通过。
+- [ ] **SC-21（增强门禁、Composite Action 与 SQLite 基线/双盲 UI）**：`agenteval gate` 同口径执行绝对与回归门禁、按试次 `latency_ms` 执行 P95 延迟拦截并输出含 `ΔCPS` / 失败试次 `First Faulty Step` 的 `--pr-comment-out` GFM；`.github/actions/agenteval-gate/action.yml` 经离线 0/1/2 退出码、只读令牌跳过评论与幂等 marker 校验；SQLite 基线注册表校验 `task_set_sha256` + 消费字节 SHA-256 复核且零密钥存储；`agenteval view` 盲评模式停用通用扫描/详情接口、物理零读取其他文件并产出可被 `label-dp --import-blind filled.json --blind-meta <原私有文件>` 校验通过的输出。
+- [ ] **SC-22（公开集三大家族跨模型多轮实证与全仓校验）**：`v15_public_corpus_manifest.json`（及 `.sha256`）通过 `scripts/verify_v15_public_eval.py` 独立重算校验，公开实证结果归档至 `docs/EVALUATION_REPORT.md` §12 与 `README.md`，全仓 `ruff`/`format`/Markdown/`pytest`/UI `vue-tsc` + `vite build` 全绿，新增/修改 `.py` ≤ 800 行、双 `SKILL.md` ≤ 200 行并镜像一致。
+
+---
+
+## 15. v2.0 & v2.1 增量提案（`ADDED`）：架构破立瘦身、性能优化与外部 Agent 复盘补丁闭环
+
+> 按 `sdd-workflow` 增量变更规范记录；`v1.5` 收尾继续按 §14 独立推进。本节定义 **`v1.5` 之后的下一代两阶段演进路线**（**Phase 10 / `v2.0`**：彻底瘦身重构与四大性能优化；**Phase 11 / `v2.1`**：在干净底座上增量落地外部 Agent 复盘补丁闭环）。当前状态：`v2.0_v2.1_spec_draft_awaiting_review`。
+
+### 15.1 背景、实测痛点与用户决策
+
+对 `v1.5` 代码库实测审计发现三类结构性问题：
+1. **双轨定位撕裂与历史包袱过重**：全仓 `src/` 已膨胀至 **132 文件、45,034 行**，同时背负两套并行的评测体系——**A 轨（v1.0 主动沙箱 / `harness/` / `adapters/` / `replay/` / `tau2` 模拟环境 / 旧全轨迹 `judge` 与 `milestone_dag`）** 与 **B 轨（v1.2–v1.5 被动 `proxy` & `otel` 采集 / `mine` / `eval-dp` / `label-dp` / `gate` / SQLite `baseline` / MCP）**，造成“两套 Judge、两套校准命令（`calibrate` vs `label-dp`）、两套运行入口”的定位混乱。
+2. **根目录 `cli_*.py` 堆积与工具函数重复**：包根目录堆了 **23 个 `cli_*.py`（10,814 行，占全仓 24%）**，大量业务逻辑为了规避 800 行上限被横向切进 CLI 层；`atomic_write`、`_sha256`、Bundle/格式加载与脱敏逻辑在多个模块重复实现。
+3. **冷启动与运行性能瓶颈**：实测 `import agent_eval_workbench.cli` 耗时 **1,553 ms（墙钟 ~2.0s）**，其中 `cli -> cli_baseline -> analysis/__init__ -> replay_tool -> harness -> jsonschema` 一条隐藏导入链就吃掉 **1,128 ms（72%）**；此外 `server/app.py` 每次访问 `/` 重复全目录扫盘重建 HTML，大 Bundle 多次重复 `json.loads` 与递归脱敏，`eval-dp` 多实例续写与多 Judge 评审纯串行，全量 `pytest` 约 80s。
+
+经 `/grill-me` 五轮决策确认，锁定以下两阶段路线：
+- **Phase 10（`v2.0` 破立瘦身与性能重构）**：
+  - 彻底移除 A 轨主动跑题引擎（`harness/`、`adapters/`、`replay/`、`sandbox/` 中模拟状态机/用户模拟器/混沌注入、`datasets/tau2*`、`cli_run*`、`cli_replay`、`analysis/replay_tool.py`）以及 B 轨中冗余的旧全轨迹评分器（`evaluation/{milestone_dag,dag_events,trajectory_match,judge,evidence,pairwise}`、`cli_calibrate.py`、`pytest_plugin.py`），预计净裁剪 **~1.5 万～1.7 万行（~37%）**；
+  - 保留 B 轨全部核心资产（`proxy`、`otel`、`cassette`、`anchor_sandbox`、`who_and_when`、`attribution`、`metrics`、`evaluation/{calibration,kappa,decision_point_*}`、`mine`/`eval-dp`/`label-dp`/`gate`/`baseline`/`view`/`MCP`），新增纯被动 `agenteval ingest` 取代 `agenteval run --ingest-*`，MCP 收敛为 **纯只读 8 工具**（移除 `run_counterfactual_replay` 与 `--allow-live` 复杂度）；
+  - 彻底整理包边界（同步更新 `AGENTS.md`）：新建 `cli/` 薄命令子包与 `utils/` 共享底层原语，业务逻辑全部下沉回对应域包；
+  - 交付四项可量化性能优化（CLI 冷启动、大 Bundle I/O 与脱敏短路、`server/app.py` 缓存、`eval-dp` 受预算锁保护并发、测试套件提速）。
+- **Phase 11（`v2.1` 外部 Agent 复盘补丁闭环）**：
+  - 结合 MetaRSI-v1 裁决分离原则（Law 1–5），不自建独立 LLM 推理循环，继续以 **MCP 受保护内核 + CLI 确定性子命令** 借力宿主 Agent（Claude Code / Codex / Cursor）；
+  - 维持 **双内置 Skill 极简格局**（`agenteval-run` + 升级后的 `agenteval-analyst`，各 ≤ 200 行），不新增第 3 个 Skill；
+  - 写表面严格限定为外部 Agent 的 **Prompt / `SKILL.md` / `CLAUDE.md` 文本补丁**：为 `eval-dp` 增加可选 `--system-appendix <file>` 做切点前后对比快筛 + `gate --baseline` 回归与 `ΔCPS` 推理税卡点；MCP 仅提供只读/暂存校验工具 `validate_retro_patch`（绝不直接改仓库文件），仅由 CLI `agenteval retro apply --patch ... --gate-report ...` 在核验门禁通过后原子写入目标文件。
+
+### 15.2 新增目标
+
+- [ ] **G-26（`v2.0` 单主干产品瘦身）**：移除全部 A 轨主动跑题引擎与冗余旧全轨迹评分器，确立“真实轨迹采集 → 归因 → 切点挖掘/多轮评测 → 双盲校准 → CI 门禁与只读 MCP”的单一清晰定位，同时保持 `TrajectoryIR v1.2.0`、`EvalBundle`、`decision_point_*`、`1.3.0` 标定记录与 SQLite `baseline_registry` **100% 磁盘格式向后兼容**。
+- [ ] **G-27（`v2.0` 包边界重构与公共原语去重）**：消除根目录 23 个 `cli_*.py`，收拢为薄 `cli/` 子包与共享 `utils/` 原语层（统一原子写盘、SHA-256、JSON 读取与脱敏），同步更新 `AGENTS.md` 顶层包契约。
+- [ ] **G-28（`v2.0` 四大可量化性能优化）**：落地 CLI 懒加载冷启动 `< 300 ms`、`server/app.py` `(path, mtime_ns, size)` 缓存与单次解析/短路脱敏、`eval-dp --concurrency <N>` 受 `MiningBudgetLedger` 原子锁保护并发（默认 `1` 保确定性、在线支持并发提速）、以及全量 `pytest < 25 s`。
+- [ ] **G-29（`v2.1` `eval-dp --system-appendix` 干预对比评测）**：为 `eval-dp` 增加可选 `--system-appendix <file>`（仅追加至被测模型 system 上下文，不修改冻结 `benchmark_sha256` 与无参路径逐字节输出），支持在真实故障切点上做“补丁前 vs 补丁后”同口径违例率与 `ΔCPS` 对比。
+- [ ] **G-30（`v2.1` 受门禁约束的外部 Agent 复盘补丁校验与晋升）**：定义类型化 `RetroPatch`（含写表面白名单、体积/字符上限 $B_{\mathcal{H}}$ 与强制淘汰/合并 `consolidate` 规则、无密钥校验）；在 MCP 新增只读 `validate_retro_patch` 工具、CLI 新增 `agenteval retro validate|apply`，并将复盘纪律增量融合进 `agenteval-analyst/SKILL.md`（≤ 200 行）。
+
+### 15.3 非目标
+
+- 不重新引入 GPU 权重训练（`Model-RSI`）、内置 Agent 推理循环或自研多框架运行时；
+- 不破坏冻结的 `TrajectoryIR v1.2.0` 磁盘 Schema 与既有 `examples/` / `local_128` 评测工件兼容性；
+- MCP 层绝不开放直接改写仓库源码、测试集、评测器或 `gate` 阈值的写权限（严守 Law 4）。
+
+### 15.4 成功标准
+
+- [ ] **SC-23（`v2.0` 瘦身与数据兼容）**：A 轨与冗余旧全轨迹评分器完整移除（`src/` 净减 ≥ 14,000 行），根目录无散落 `cli_*.py`，MCP 收敛为 8 个纯只读工具，`agenteval ingest` 通过 OTel/Messages 回归测试；既有 `examples/ci_baseline.eval.json`、`decision_point_*` 与 SQLite 注册表 100% 无损兼容。
+- [ ] **SC-24（`v2.0` 四项性能红线实测达标）**：`python -c "import agent_eval_workbench.cli"` 耗时 `< 300 ms`（且不急切导入 `jsonschema`/`fastapi`/`httpx`）；`agenteval view` 重复请求命中缓存不重读磁盘；`eval-dp --concurrency 4` 离线结果与 `--concurrency 1` 逐字节一致且严格遵守 `MiningBudgetLedger` 原子预算上限；全量 `pytest -q` `< 25 s`。
+- [ ] **SC-25（`v2.1` 复盘补丁闭环与 Law 4 隔离）**：`eval-dp --system-appendix` 对比验证不漂移无参路径哈希；`validate_retro_patch`（MCP 与 CLI）拒绝非白名单路径（源码/测试集/基准/门禁配置）、超体积未伴随删减的 `append-only` 膨胀与含密钥内容；`agenteval retro apply` 核验真实 `gate` 通过证据后方原子写入目标 `SKILL.md` / `CLAUDE.md`（失败/篡改退出码 `2`）；双 `SKILL.md` ≤ 200 行且镜像一致。
+- [ ] **SC-26（全仓护栏与独立审核门禁）**：`v2.0` 与 `v2.1` 规格经独立复审 `APPROVE` 后再编码；实施后全仓 `ruff check`、`ruff format --check`、`pytest -q`、`vue-tsc` + `vite build` 全绿，所有 `.py` 文件 ≤ 800 行，零密钥泄露。

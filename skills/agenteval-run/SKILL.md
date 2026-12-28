@@ -112,10 +112,20 @@ agenteval label-dp --benchmark runs/dp_bench.json --eval runs/dp_eval.json \
 # Decision-point gate branch (dual-axis thresholds; calibrated violation rate preferred)
 agenteval gate runs/dp_eval.json --max-violation-rate 0.20 --min-pass-rate 0.60 \
   --max-inconclusive-rate 0.10 --max-ungradable-rate 0.10 --markdown
+
+# v1.5 baseline registry, regression gate, PR comment, merge, and blind-mode viewer
+agenteval baseline record runs/dp_eval.json --registry runs/reg.db --branch main --git-sha HEAD
+agenteval gate runs/dp_eval.json --baseline-branch main --registry runs/reg.db \
+  --max-dp-violation-regression 0.05 --pr-comment-out runs/pr_comment.md --markdown
+agenteval gate runs/cand.eval.json --baseline runs/base.eval.json \
+  --max-p95-latency-ms 5000 --pr-comment-out runs/pr_comment.md --markdown
+agenteval label-dp --merge runs/labels_a.json --merge runs/labels_b.json --out runs/merged.json
+agenteval view runs/ --host 127.0.0.1 --blind-queue runs/blind.json --blind-out runs/filled.json
 ```
+- `proxy` supports OpenAI `/v1/chat/completions`, Anthropic `/v1/messages`, and OpenAI `/v1/responses` (streaming and non-streaming). Full endpoint URLs pin a single protocol and return `400` on mismatch.
 - `mine` exit codes: `0` benchmark built; `1` Reject outcome, budget exhaustion/`BudgetOvershootError`, or `cassette_mismatch`; `2` invalid arguments, path/symlink or same-inode overwrite/security guard; `3` gateway unavailable.
 - `eval-dp` exit codes: `0` evaluation written; `1` `cassette_mismatch` or budget exhaustion/`BudgetOvershootError`; `2` invalid arguments/path/schema; `3` gateway unavailable.
-- On `gate`, `decision_point_eval` input uses `--max-violation-rate` (calibrated `rogan_gladen_violation_rate` when `calibration_status=calibrated`, otherwise `raw_violation_rate`), `--min-pass-rate`, `--max-inconclusive-rate`, and `--max-ungradable-rate`; all satisfied exits `0`, any violation exits `1`, schema/path error exits `2`.
+- On `gate`, `decision_point_eval` input uses `--max-violation-rate` (calibrated `rogan_gladen_violation_rate` when `calibration_status=calibrated`, otherwise `raw_violation_rate`), `--min-pass-rate`, `--max-inconclusive-rate`, `--max-ungradable-rate`, and same-metric `--baseline` regression (`--max-dp-violation-regression`, default `0.05`); all satisfied exits `0`, any violation exits `1`, schema/path error exits `2`.
 
 ## 3. Exit Codes (`cli_common.py`)
 

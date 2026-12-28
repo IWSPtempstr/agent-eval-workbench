@@ -45,23 +45,36 @@ def execute_view(
     port: int = 8765,
     host: str = "127.0.0.1",
     annotations_out: str | Path | None = None,
+    blind_queue: str | Path | None = None,
+    blind_out: str | Path | None = None,
+    registry: str | Path | None = None,
     no_browser: bool = False,
 ) -> int:
     """Validate loopback policy and launch the local FastAPI viewer."""
 
     from agent_eval_workbench.server.app import DEFAULT_HOST, create_app, validate_loopback_host
 
+    is_blind = blind_queue is not None
     try:
-        normalized_host = validate_loopback_host(host)
+        normalized_host = validate_loopback_host(host, strict_literal_ipv4=is_blind)
     except ValueError as exc:
         raise CLIConfigError(str(exc)) from exc
     if port < 1 or port > 65535:
         raise CLIConfigError(f"invalid port: {port}")
     directory = Path(runs_dir)
-    if not directory.is_dir():
+    if not is_blind and not directory.is_dir():
         raise CLIConfigError(f"runs directory not found: {directory}")
     annotation_path = Path(annotations_out) if annotations_out is not None else None
-    app = create_app(directory, annotations_out=annotation_path)
+    try:
+        app = create_app(
+            directory,
+            annotations_out=annotation_path,
+            blind_queue=Path(blind_queue) if blind_queue is not None else None,
+            blind_out=Path(blind_out) if blind_out is not None else None,
+            registry=Path(registry) if registry is not None else None,
+        )
+    except ValueError as exc:
+        raise CLIConfigError(str(exc)) from exc
     if not no_browser:
         try:
             webbrowser.open(f"http://{normalized_host or DEFAULT_HOST}:{port}/")

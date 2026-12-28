@@ -2,29 +2,47 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import time
 from collections.abc import Mapping
 from typing import Any
 
 
+def _to_int_or_none(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def extract_usage(raw_usage: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Normalize OpenAI-compatible usage payload into TokenBreakdown fields."""
+    """Normalize OpenAI-compatible usage payload into TokenBreakdown fields (None preserved)."""
     if not isinstance(raw_usage, Mapping):
         return None
-    inp = raw_usage.get("prompt_tokens", raw_usage.get("input_tokens"))
-    out = raw_usage.get("completion_tokens", raw_usage.get("output_tokens"))
+    inp = _to_int_or_none(raw_usage.get("prompt_tokens", raw_usage.get("input_tokens")))
+    out = _to_int_or_none(raw_usage.get("completion_tokens", raw_usage.get("output_tokens")))
     if inp is None and out is None:
         return None
     pd = raw_usage.get("prompt_tokens_details") or {}
     cd = raw_usage.get("completion_tokens_details") or {}
-    cached = pd.get("cached_tokens", raw_usage.get("cached_input_tokens"))
-    reasoning = cd.get("reasoning_tokens", raw_usage.get("reasoning_tokens"))
+    cached = _to_int_or_none(
+        pd.get("cached_tokens", raw_usage.get("cached_input_tokens"))
+        if isinstance(pd, Mapping)
+        else raw_usage.get("cached_input_tokens")
+    )
+    reasoning = _to_int_or_none(
+        cd.get("reasoning_tokens", raw_usage.get("reasoning_tokens"))
+        if isinstance(cd, Mapping)
+        else raw_usage.get("reasoning_tokens")
+    )
     return {
-        "input_tokens": int(inp or 0),
-        "output_tokens": int(out or 0),
-        "cached_input_tokens": int(cached) if cached is not None else 0,
-        "reasoning_tokens": int(reasoning) if reasoning is not None else 0,
+        "input_tokens": inp,
+        "output_tokens": out,
+        "cached_input_tokens": cached,
+        "reasoning_tokens": reasoning,
         "cached_included_in_input": True,
         "reasoning_included_in_output": True,
     }
@@ -35,6 +53,7 @@ class SSECollector:
 
     def __init__(self, start_ns: int) -> None:
         self._start_ns = start_ns
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._buf = ""
         self.ttft_ms: float | None = None
         self._last_token_ns: int | None = None
@@ -43,22 +62,29 @@ class SSECollector:
         self._tool_calls: dict[int, dict[str, Any]] = {}
         self.usage: dict[str, Any] | None = None
         self.error_message: str | None = None
+        self.completed = False
         self.chunk_count = 0
 
     def feed(self, raw_bytes: bytes) -> None:
-        text = raw_bytes.decode("utf-8", errors="replace")
-        self._buf += text
+        self._buf += self._decoder.decode(raw_bytes)
+        self._drain()
+
+    def _drain(self) -> None:
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
             line = line.strip()
             if not line.startswith("data:"):
                 continue
             payload = line[5:].strip()
-            if not payload or payload == "[DONE]":
+            if not payload:
+                continue
+            if payload == "[DONE]":
+                self.completed = True
                 continue
             try:
                 obj = json.loads(payload)
             except json.JSONDecodeError:
+                self.error_message = self.error_message or "malformed SSE JSON"
                 continue
             if not isinstance(obj, Mapping):
                 continue
@@ -73,6 +99,8 @@ class SSECollector:
             choices = obj.get("choices") or []
             if not choices:
                 continue
+            if choices and (choices[0] or {}).get("finish_reason") is not None:
+                self.completed = True
             delta = (choices[0] or {}).get("delta") or {}
             if not isinstance(delta, Mapping):
                 continue
@@ -112,8 +140,10 @@ class SSECollector:
                 self.chunk_count += 1
 
     def finalize(self, total_ms: float) -> dict[str, Any]:
+        self._buf += self._decoder.decode(b"", final=True)
         if self._buf.strip():
-            self.feed(b"\n")
+            self._buf += "\n"
+            self._drain()
         tool_calls = []
         for idx in sorted(self._tool_calls):
             slot = self._tool_calls[idx]
@@ -126,12 +156,16 @@ class SSECollector:
                 }
             )
         tpot_ms = None
-        if self.ttft_ms is not None and self.usage and self.usage.get("output_tokens", 0) > 1:
+        out_tok = self.usage.get("output_tokens") if self.usage else None
+        if self.ttft_ms is not None and out_tok is not None and out_tok > 1:
             decode_ms = max(0.0, total_ms - self.ttft_ms)
-            tpot_ms = round(decode_ms / (self.usage["output_tokens"] - 1), 3)
+            tpot_ms = round(decode_ms / (out_tok - 1), 3)
         elif self.ttft_ms is not None and self.chunk_count > 1 and self._last_token_ns is not None:
             decode_ms = max(0.0, total_ms - self.ttft_ms)
             tpot_ms = round(decode_ms / (self.chunk_count - 1), 3)
+        err = self.error_message
+        if err is None and not self.completed:
+            err = "incomplete SSE stream (missing [DONE]/finish_reason)"
         return {
             "content": "".join(self.content_parts) or None,
             "reasoning_summary": "".join(self.reasoning_parts) or None,
@@ -139,7 +173,7 @@ class SSECollector:
             "usage": self.usage,
             "ttft_ms": self.ttft_ms,
             "tpot_ms": tpot_ms,
-            "error_message": self.error_message,
+            "error_message": err,
         }
 
 

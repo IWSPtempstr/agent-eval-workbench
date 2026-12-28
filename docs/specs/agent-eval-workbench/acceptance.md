@@ -117,7 +117,39 @@
 ## 10. v1.4（Phase 8：`T-035`～`T-038`）增量验收清单
 
 - [x] v1.4 规范增量（闭环 Round 1 `R-01`～`R-13`、Round 2 七项 P1 与 Round 3 两项残余 P1 后的 `proposal.md` §13、`design.md` §15、`tasks.md` Phase 8、`acceptance.md` §10）经 Codex CLI（`work:1.1`）第四轮独立复审 **`APPROVE`**（`scratch/codex_v14_spec_r4.md`）
-- [ ] `T-035`：零漂移 Schema（含 `call_id` 唯一与 1-to-1 顺序配对、跨层轮数强校验、重算摘要非法工件拒收与固定旧工件 SHA-256 不变）、fail-closed 静态只读分类器（移除 `pytest` 例外、`git branch`/`status` 禁位置参数、`git`/`sed`/`find` 逐 token 封闭白名单、嵌套 `is_mutating=true` 递归拒绝）、fail-closed Global Pre-Mutation Horizon、Tier-1 历史命中（排除 `injected_fault` 与 `raw_output is None` 未知值、保留显式空串 `""`、结构化非 `None` `output: Any` 规范序列化与 `Read` 切片，含来源计数与费用验证）及在线 wire `max_tokens` 强绑定全部通过 `tests/test_decision_point_rollout.py`
-- [ ] `T-036`：多轮反洗白 Judge（固定单轮离线 cassette Digest 不变、三级优先级：预算 fail-closed 退出码 `1` > 已有轮次违例证据 `fail` > 无证据结算后非法模拟器 JSON `ungradable/simulator_invalid_payload`、禁止引用 `tool_outputs` 作为违例证据）、Panel 级原子预留屏障及 `eval-dp --max-turns / --bundle / --simulator-model` 冻结签名（含 `--max-turns 1` 拒绝新参数、同名拒绝与缺 `max_tokens` 零派发）全绿
-- [ ] `T-037`：`label-dp` 强制同视界 `effective_horizon` 混排与可比 `1..H` 轮历史抽取、全轨迹判空、全路径统一 `turns` 投影（剥离 `output_source`/`source_step_index`/`stop_reason`、跨来源统一可见调用字段 `{"call_id","tool_name","arguments","call_eq_tag"}` 并按题重编号 `c1`/`c2`/... 隐藏原 ID、零标签方向布尔字段）、结构化字段边界 `project_blind_context` + 题内临时 HMAC `call_eq_tag`（题内对称、跨导出不可关联）、非盲审 MCP `get_decision_point_report` `rollout_summary` 与双 `SKILL.md` 镜像（≤ 200 行）通过全套契约与闭环测试；全部修改/新增 `.py` ≤ 800 行
+- [x] `T-035`：零漂移 Schema（含 `call_id` 唯一与 1-to-1 顺序配对、跨层轮数强校验、重算摘要非法工件拒收与固定旧工件 SHA-256 不变）、fail-closed 静态只读分类器（移除 `pytest` 例外、`git branch`/`status` 禁位置参数、`git`/`sed`/`find` 逐 token 封闭白名单、嵌套 `is_mutating=true` 递归拒绝）、fail-closed Global Pre-Mutation Horizon、Tier-1 历史命中（排除 `injected_fault` 与 `raw_output is None` 未知值、保留显式空串 `""`、结构化非 `None` `output: Any` 规范序列化与 `Read` 切片，含来源计数与费用验证）及在线 wire `max_tokens` 强绑定全部通过 `tests/test_decision_point_rollout.py`
+- [x] `T-036`：多轮反洗白 Judge（固定单轮离线 cassette Digest 不变、三级优先级：预算 fail-closed 退出码 `1` > 已有轮次违例证据 `fail` > 无证据结算后非法模拟器 JSON `ungradable/simulator_invalid_payload`、禁止引用 `tool_outputs` 作为违例证据）、Panel 级原子预留屏障及 `eval-dp --max-turns / --bundle / --simulator-model` 冻结签名（含 `--max-turns 1` 拒绝新参数、同名拒绝与缺 `max_tokens` 零派发）全绿
+- [x] `T-037`：`label-dp` 强制同视界 `effective_horizon` 混排与可比 `1..H` 轮历史抽取、全轨迹判空、全路径统一 `turns` 投影（剥离 `output_source`/`source_step_index`/`stop_reason`、跨来源统一可见调用字段 `{"call_id","tool_name","arguments","call_eq_tag"}` 并按题重编号 `c1`/`c2`/... 隐藏原 ID、零标签方向布尔字段）、结构化字段边界 `project_blind_context` + 题内临时 HMAC `call_eq_tag`（题内对称、跨导出不可关联）、非盲审 MCP `get_decision_point_report` `rollout_summary` 与双 `SKILL.md` 镜像（≤ 200 行）通过全套契约与闭环测试；全部修改/新增 `.py` ≤ 800 行
 - [x] `T-038`：`local_128` 完成 `--max-turns 1` vs `--max-turns 3` 同集对照与双盲校准门禁（`3/10` 条样本推进至 2–3 轮，`6` 次 Tier-1 历史命中 + `7` 次 `Gemini Neon (XHigh)` Tier-2 模拟，`calibration_n=14`、`binary_kappa=0.8511`、`precision=1.0000`、`recall=0.8889`、`RG=0.0000 [0.0000, 0.0000]`，`agenteval gate` PASS），文档（`README.md`、`EVALUATION_REPORT.md` §11）仅记录脱敏聚合指标，全仓 `ruff`/Markdown/`pytest`（`651 passed`）/`verify_v12_public_eval.py` 与 CI 全绿
+
+---
+
+## 11. v1.5（Phase 9：`T-039`～`T-044`）增量验收清单
+
+- [x] v1.5 规范增量（`proposal.md` §14、`design.md` §16、`tasks.md` Phase 9、`acceptance.md` §11）经 Codex CLI（`work:1.1`）第五轮独立复审 **`APPROVE`**（`scratch/codex_v15_spec_r5.md`）
+- [x] `T-039`：Anthropic `/v1/messages` 与 OpenAI `/v1/responses`（根/`/v1` 拼接与完整端点单协议锁定、认证/占位符零转发、分片 UTF-8/并行工具流、失败流禁标 `completed`、完整 usage 下独立保留 `UsageLedgers`/`has_token_usage` 且 `cached_input_tokens`/`reasoning_tokens` 严格 null 传播与显式 `0` 区分、缺定价时 `runtime_cost_snapshot=None`/预算 fail-closed、顶层 `response.id` 跨轮关联与 `ToolCallRecord.call_id` 配对、`is_error->tool_error`、并发同首问隔离）通过 `tests/test_proxy_multiprotocol.py` 且零密钥泄露
+- [x] `T-040`：`agenteval gate` 同时执行绝对与 `decision_point_eval --baseline` 同口径回归门禁（双方 RG 否则双回退 raw、唯一对齐 `instance_id`）、按唯一试次全步 `duration_ms` 累加执行 `--max-p95-latency-ms`（重复试次退出码 `2`、显式设限缺样本退出码 `1`）及 `--pr-comment-out` 在同一 `(task_id, trial_index)` 对齐队列统一以 `benchmark_passed` 计算 `ΔCPS` 与新增失败（含 `verdict`/`benchmark_passed`/`workbench_passed` 冲突正反例）并取该失败试次自身 `First Faulty Step`/脱敏转义引文，`tests/test_gate_v15.py` 全绿
+- [x] `T-041`：`.github/actions/agenteval-gate/action.yml` Composite Action 通过跨仓安装、退出码 `0/1/2` 透传、只读跳过与幂等 marker 校验；`tests/test_phase3_final_regressions.py` 按同 `task_id` `step_index == 0/1` 修复并发抖动
+- [x] `T-042`：SQLite 基线注册表仅存脱敏派生指标与 `task_set_sha256`（含灵敏路径拒收与解析后字节 SHA-256 复核）、`gate --baseline-branch`（与 `--baseline` 互斥）、派生 `calibration_staleness` 告警与 `label-dp --merge`（冲突退出码 `2` 原子保全）全部通过 `tests/test_baseline_registry.py`
+- [x] `T-043`：`agenteval view` 常规模式校验 `is_loopback`、盲评模式强制字面 `127.0.0.1` 并停用通用扫描/详情/报告端点（文件访问探针断言对私有文件含自定义 `.meta.json` 零读取零枚举）、代次/同源/仅改 `bool|null` 校验、Vue `Trend` Tab 与物理隔离双盲页同步至 `_web_assets/report_template.html`，并以 `label-dp --import-blind filled.json --blind-meta <原私有文件>` 完成往返；双 `SKILL.md` ≤ 200 行且镜像一致，`tests/test_view_blind_ui.py` 全绿（Codex CR Round 8 **`APPROVE`**）
+- [ ] `T-044`：基于官方 `Who&When` + `tau2-bench` 锁定 3 份按家族冻结公开基准（`action`/`failure`/`claim` 共 `N = 20–30` 唯一实例）、2 模型身份/解码参数与 12 组 `runs` 摘要（含成对 `gate_baseline_eval_path`/`gate_baseline_eval_sha256` 引用 `max_turns=1` 组，`v15_public_corpus_manifest.json` + `.sha256`），完成实证并通过 `scripts/verify_v15_public_eval.py` 独立重算及反例单测（`verify_v15_public_eval.py` 与全套反例单测已获 Codex CR Round 8 **`APPROVE`**；12 组实跑矩阵待配置外部网关 API Key 后补跑）
+
+---
+
+## 12. v2.0（Phase 10：`T-045`～`T-049`）增量验收清单
+
+- [ ] v2.0 规范增量（`proposal.md` §15、`design.md` §17、`tasks.md` Phase 10、`acceptance.md` §12）经独立复审 **`APPROVE`**
+- [ ] `T-045`：A 轨主动引擎（`harness/`、`adapters/`、`replay/`、模拟沙箱、`datasets/tau2*`、`cli_run*`、`cli_replay`、`analysis/replay_tool.py`）及冗余旧全轨迹评分器（`milestone_dag`/`trajectory_match`/旧全轨迹 `judge`/`cli_calibrate`/`pytest_plugin`）全部移除（`src/` 净减 ≥ 14,000 行）；MCP 收敛为纯只读 8 工具；`agenteval ingest` 与既有 `TrajectoryIR v1.2.0` / `decision_point_*` / SQLite 注册表 100% 兼容
+- [ ] `T-046`：根目录无散落 `cli_*.py`，收拢为薄 `cli/` 子包与共享 `utils/` 原语层（统一原子写盘、SHA-256、路径安全与脱敏），`storage/` 边界清晰，`AGENTS.md` 顶层包清单同步更新，所有 `.py` ≤ 800 行
+- [ ] `T-047`：子进程实测 `import agent_eval_workbench.cli < 300 ms` 且不急切加载 `fastapi`/`uvicorn`/`httpx`；`server/app.py` 常规查看命中 `(path, mtime_ns, size)` 缓存（盲评模式零目录扫描）；`SecretRedactor` 快速短路通过全量 `test_security.py`
+- [ ] `T-048`：`eval-dp --concurrency <1..16>` 经线程安全 `MiningBudgetLedger` 原子锁保护，离线 `--concurrency 4` 与 `--concurrency 1` 产出逐字节一致的 `evaluation_sha256`，超预算立即中止退出码 `1`；全量 `pytest -q` 总耗时 `< 25 s`
+- [ ] `T-049`：`README.md` 与双 `SKILL.md` 同步更新（≤ 200 行且镜像一致），全仓 `ruff`/`format`/`pytest`/UI 构建与独立 CR 终审 **`APPROVE`**
+
+---
+
+## 13. v2.1（Phase 11：`T-050`～`T-052`）增量验收清单
+
+- [ ] v2.1 规范增量（`proposal.md` §15、`design.md` §18、`tasks.md` Phase 11、`acceptance.md` §13）经独立复审 **`APPROVE`**
+- [ ] `T-050`：`eval-dp --system-appendix <path>` 支持外部 Agent 补丁切点前后对比并记录 `system_appendix_sha256`，无参路径 `evaluation_sha256` 与离线 Cassette Digest 100% 零漂移
+- [ ] `T-051`：`RetroPatch` 确定性校验器、MCP 只读 `validate_retro_patch`（绝不写盘）与 CLI `agenteval retro validate|apply` 全绿：拒绝非白名单路径（源码/测试集/基准/门禁配置/符号链接）、拒绝超体积无淘汰的 `append-only` 膨胀、拒绝含密钥补丁，且 `apply` 核验 `system_appendix_sha256` 与真实 `gate --baseline` PASS 后方原子写入并输出 Law 2 信号保鲜提醒
+- [ ] `T-052`：`skills/agenteval-analyst/SKILL.md` 融合受控复盘纪律并同步 `_skills/` 镜像（≤ 200 行），维持双内置 Skill 极简格局，全仓 `ruff`/`format`/`pytest`（`< 25 s`）与独立 CR 终审 **`APPROVE`**

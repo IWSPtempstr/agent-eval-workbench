@@ -344,7 +344,7 @@ export interface ReportPayload {
   replays: ReplayRecord[]
 }
 
-export type ActiveTab = 'overview' | 'calibration' | 'attribution' | 'trajectories'
+export type ActiveTab = 'overview' | 'calibration' | 'attribution' | 'trajectories' | 'trend'
 
 export interface GlobalFilters {
   model: string

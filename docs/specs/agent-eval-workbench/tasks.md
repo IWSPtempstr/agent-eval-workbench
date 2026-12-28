@@ -501,3 +501,185 @@
   3. 仅以脱敏聚合指标更新 `docs/EVALUATION_REPORT.md`（§11）、`README.md`、`tasks.md` 与 `acceptance.md`，通过全仓 `ruff`/`format`/Markdown/`pytest`/`verify_v12_public_eval.py` 与行数检查后提交推送 `v1.4`。
 - 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q && /root/anaconda3/envs/agent-learning/bin/python scripts/verify_v12_public_eval.py --manifest examples/benchmarks/v12_public_corpus_manifest.json --expected-manifest-sha256-file examples/benchmarks/v12_public_corpus_manifest.sha256 --acceptance-doc docs/specs/agent-eval-workbench/acceptance.md`
 - 预期证据：产出严格可比的单轮 vs 3 步对照数据（`inconclusive_rate`、Tier-1 命中数、Tier-2 模拟数、校准后违例率与 `gate` 结果），全仓与 CI 全绿。
+
+---
+
+## Phase 9（v1.5）— CI/CD 质量与成本门禁系统化及公开集三大家族实证
+
+### T-039 — 多协议零侵入录包 Proxy（Anthropic `/v1/messages` + OpenAI `/v1/responses`）
+
+- 状态：`done`（Codex CR Round 8 **`APPROVE`**）
+- 前置依赖：`T-038` + Codex 批准 v1.5 增量规范
+- 涉及文件：`src/agent_eval_workbench/server/{proxy,proxy_sse,__init__}.py`, `tests/test_proxy_multiprotocol.py`
+- 实现动作：
+  1. 在 `server/proxy.py` 与 `server/proxy_sse.py` 新增 `/v1/messages`（Anthropic Messages API）与 `/v1/responses`（OpenAI Responses API）反向代理录制路径（根/`/v1` 支持多协议拼接，完整端点锁定单协议并在路径不匹配时返回 `HTTP 400`；支持 Anthropic `x-api-key`/`anthropic-version` 与占位符清洗、`stream=false` 与 `stream=true` 增量 UTF-8 SSE 流式透传、终帧去重与分段 usage 合并，失败或断流严禁记为 `"completed"`）；
+  2. 实现严格保真的 `TrajectoryIR v1.2.0` 归一化（有完整 usage 但缺定价时仍保留 `StepRecord.tokens` 与 `UsageLedgers` 并置 `has_token_usage=True`，仅让 `runtime_cost_snapshot=None`/`has_cost_ledger=False`/`total_spend_usd=None`，启用 `max_budget_usd` 时未知花费 fail-closed；`UsageLedgers.agent` 的 `cached_input_tokens`/`reasoning_tokens` 执行全步非 `None` 才求和的 null 传播，禁 `or 0`；Proxy 内存索引分离顶层 `response.id -> trace_session` 与 `call_id` 配对，`ToolCallRecord.call_id = item.call_id`，Anthropic `tool_use_id` 与 `is_error->tool_error`，并发同首问隔离），全链路脱敏；
+  3. 编写 `tests/test_proxy_multiprotocol.py` 覆盖出站 URL/头、占位符零转发、分片 UTF-8/并行工具流、混合已知与 `None` 可选 token 步的 ledger null 传播与全步显式 `0` 区分、跨轮配对及错误/HTML 脱敏。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_proxy_multiprotocol.py tests/test_security.py -q`
+- 预期证据：两类协议流式与非流式均产出合法脱敏 `EvalBundle`，零密钥泄露。
+
+### T-040 — `agenteval gate` `decision_point_eval --baseline`、P95 延迟门禁与 PR 归因摘要
+
+- 状态：`done`（Codex CR Round 8 **`APPROVE`**）
+- 前置依赖：`T-039`
+- 涉及文件：`src/agent_eval_workbench/{cli_gate,cli}.py`, `tests/test_gate_v15.py`
+- 实现动作：
+  1. 扩展 `agenteval gate` 同时执行 `decision_point_eval` 绝对与 `--baseline` 同口径回归门禁（双方 `calibrated && valid` 用 RG 否则双方回退 raw、`benchmark_sha256` 与唯一对齐 `instance_id` 校验、默认 `--max-dp-violation-regression 0.05` 及等值/全不可判边界）；
+  2. 为 `EvalBundle` 门禁新增 `--max-p95-latency-ms`（唯一 `(task_id, trial_index)` 仅当 `traj.steps` 全步含 `duration_ms` 时累加 `trial_latency_ms` 计算线性插值 P95 并输出 `valid_latency_trials`/`total_trials`，重复试次退出码 `2`，显式设限但无有效样本退出码 `1`，未设 `SKIP`）；
+  3. 扩展 `--markdown` 与 `--pr-comment-out` 在同一 `(task_id, trial_index)` 对齐队列统一采用 `benchmark_passed` 标签计算 `ΔCPS` 并仅对 `base.benchmark_passed is True and cand.benchmark_passed is False` 试次检索该 candidate 试次自身 `First Faulty Step`（缺失显示 `unknown`，并在单测覆盖 `verdict`/`benchmark_passed`/`workbench_passed` 冲突正反例）及先脱敏再截断转义的违例引文（失败退出码 `1` 仍落盘）。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_gate_v15.py tests/test_decision_point_cli.py -q`
+- 预期证据：基线回归、P95 延迟门禁与 PR 归因摘要单测全绿。
+
+### T-041 — 可复用 Composite GitHub Action 与旧测试并发抖动修复
+
+- 状态：`done`（Codex CR Round 8 **`APPROVE`**）
+- 前置依赖：`T-040`
+- 涉及文件：`.github/actions/agenteval-gate/action.yml`, `tests/test_phase3_final_regressions.py`
+- 实现动作：
+  1. 新建 `.github/actions/agenteval-gate/action.yml`（支持跨仓安装源、原样透传 `0/1/2` 退出码、只读 token 下跳过 PR 评论仍写 `GITHUB_STEP_SUMMARY`、幂等更新同 marker 评论）；
+  2. 修复 `tests/test_phase3_final_regressions.py::test_p1_r4_cli_tools_and_assistant_tool_calls_history`，按同一 `task_id` 的 `step_index == 0/1` 核对工具、历史与 `call-history-1` 断言。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_phase3_final_regressions.py tests/test_gate_v15.py -q`
+- 预期证据：Composite Action YAML 与离线行为（`0/1/2`、幂等、只读跳过）验证通过，并发抖动彻底消除。
+
+### T-042 — 本地 SQLite 基线注册表、标定生命周期告警与 `label-dp --merge`
+
+- 状态：`done`（Codex CR Round 8 **`APPROVE`**）
+- 前置依赖：`T-040`
+- 涉及文件：`src/agent_eval_workbench/analysis/{baseline_registry,__init__}.py`, `src/agent_eval_workbench/{cli_baseline,cli_gate,cli_label_dp,cli}.py`, `tests/test_baseline_registry.py`
+- 实现动作：
+  1. 实现 `analysis/baseline_registry.py`（SQLite 仅存脱敏派生指标、`task_set_sha256`、`k`、`gate_passed` 与安全路径）及 `agenteval baseline record|resolve|trend`（含灵敏路径拒收、解析后复核消费字节 SHA-256/类型/基准）；
+  2. 在 `agenteval gate` 接入 `--baseline-branch` + `--registry`（与 `--baseline` 互斥，缺失/篡改/无匹配退出码 `2`），并在 `eval-dp`/`gate` 派生摘要增加 `calibration_staleness` 告警（保持 `evaluation_sha256` 冻结）；
+  3. 新增 `agenteval label-dp --merge` 按四元组去重合并多份 `1.3.0` 标定集（跳过值与实标/面板/判决冲突退出码 `2` 并原子保全输出）。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_baseline_registry.py tests/test_label_dp_calibration.py -q`
+- 预期证据：SQLite 注册表增删查、自动基线解析、漂移告警与合并冲突拦截全绿且零密钥存储。
+
+### T-043 — `agenteval view`（`127.0.0.1` 回环）趋势面板、双盲标注 UI 与双 Skill 同步
+
+- 状态：`done`（Codex CR Round 8 **`APPROVE`**）
+- 前置依赖：`T-042`
+- 涉及文件：`src/agent_eval_workbench/server/app.py`, `ui/src/**`, `src/agent_eval_workbench/_web_assets/report_template.html`, `skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `src/agent_eval_workbench/_skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `tests/test_view_blind_ui.py`
+- 实现动作：
+  1. 打通 `view_cmd -> execute_view -> create_app(..., blind_queue=..., blind_out=..., registry=...)`（常规模式校验 `127.0.0.1`/`localhost`/`::1` 全解析地址为 `is_loopback`；盲评模式强制字面 `127.0.0.1`）；盲评模式停用通用扫描/详情/注释/报告端点，拒绝链接/别名/覆写，仅开放启动 `blind_queue.json` 与独立 `blind_out` 写入（校验同源、`commit_generation`、`sample_id` 及仅改 `bool|null`），文件访问监测验证对私有文件（含自定义 `.meta.json`）零读取零枚举；
+  2. 在 Vue 3 `ui/` 新增 `Trend` Tab（消费 `/api/trend`）并编译同步至 `_web_assets/report_template.html`；Double-Blind Labeling 保持独立物理隔离的 `127.0.0.1` 页面（零共享报告 Vue Bundle、`createElement`+`textContent` 防 XSS、同源 `Origin` 校验），并以 `label-dp --import-blind filled.json --blind-meta <原私有文件>` 验证真实往返；
+  3. 同步更新 `skills/agenteval-run/SKILL.md`、`skills/agenteval-analyst/SKILL.md` 及 `_skills/` 镜像（≤ 200 行且逐字节一致）。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_view_blind_ui.py tests/test_skill_contract.py -q`
+- 预期证据：UI 编包匹配检查通过，双盲接口隔离与标注回写走 `label-dp --import-blind` 校验通过。
+
+### T-044 — 公开集三大家族（`Who&When` + `tau2-bench`）跨模型多轮实证、文档归档与 CI 终验
+
+- 状态：`in_progress`（`scripts/verify_v15_public_eval.py` 与全套反例单测已获 Codex CR Round 8 **`APPROVE`**；12 组实跑矩阵待配置外部网关 API Key 后补跑）
+- 前置依赖：`T-041`, `T-043`
+- 涉及文件：`examples/benchmarks/v15_public_*`, `scripts/verify_v15_public_eval.py`, `tests/test_v15_public_eval_verifier.py`, `docs/EVALUATION_REPORT.md`, `README.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
+- 实现动作：
+  1. 基于官方 `Who&When` + `tau2-bench` 锁定 `v15_public_corpus_manifest.json`（及 `.sha256`），锁定 3 份按家族冻结的基准（`action`/`failure`/`claim` 共 `N = 20–30` 唯一实例）、2 个模型身份与解码参数，以及 `12` 组 `runs`（`eval`/`cassette`/`calibration_labels` 与成对 `gate_baseline_eval_path`/`gate_baseline_eval_sha256` 引用约束）；
+  2. 每家族运行 2 模型 ×（`--max-turns 1` 基线 vs `--max-turns 3` 候选）× 双盲校准 × `gate --baseline` 回归对照实证，归档脱敏结果至 `docs/EVALUATION_REPORT.md` §12 与 `README.md`；
+  3. 落地 `scripts/verify_v15_public_eval.py` 与反例单测（逐文件核验 SHA-256 并独立重算覆盖率、`calibration_n`、RG 与门禁；验证缺家族/缺对比组/错配标签/篡改汇总或模型标签失败），全仓 CI 全绿。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q && /root/anaconda3/envs/agent-learning/bin/python scripts/verify_v15_public_eval.py --manifest examples/benchmarks/v15_public_corpus_manifest.json --expected-manifest-sha256-file examples/benchmarks/v15_public_corpus_manifest.json.sha256`
+- 预期证据：公开三大家族基准独立校验通过，用可复现公开数据证明多轮推演与 Rogan-Gladen 去偏校准及 CI 门禁价值，全部 CI Job 绿灯。
+
+---
+
+## Phase 10（v2.0）— 架构破立瘦身、包边界重构与四大性能优化
+
+> 前置门禁：须在 `v1.5` 收尾完成且本节与 `proposal.md §15` / `design.md §17` 经独立复审 **`APPROVE`** 后解锁编码。
+
+### T-045 — 移除 A 轨主动引擎与冗余旧全轨迹评分器，收敛为纯 B 轨单主干
+
+- 状态：`pending`
+- 前置依赖：`T-044` + 独立复审批准 v2.0 规范
+- 涉及文件：`src/agent_eval_workbench/{harness,adapters,replay}/`（删除）、`sandbox/{state_machine,user_simulator,fault_injector,corruption,usage_aggregation}.py`（删除）、`datasets/tau2*.py`（删除）、`evaluation/{milestone_dag,dag_events,trajectory_match,judge,evidence,pairwise}.py`（删除）、`{cli_run*,cli_replay,cli_calibrate,pytest_plugin}.py`（删除）、`analysis/replay_tool.py`（删除）、`mcp_server.py`、`evaluation/decision_point_readonly.py`、`pyproject.toml`、`tests/`
+- 实现动作：
+  1. 将 `decision_point_readonly.py` 依赖的少量 `tau2` 写工具名常数内联为冻结静态集合，切断对 `datasets/tau2*.py` 的依赖；
+  2. 移除全部 A 轨模块与冗余旧全轨迹评分器及对应废测试；
+  3. 将 `mcp_server.py` 精简为纯只读 **8 工具**（移除 `run_counterfactual_replay` 与 `--allow-live` 策略分支）；
+  4. 新增 `agenteval ingest` 承接被动 OTel/Messages JSONL 导入，确保既有 `examples/ci_baseline.eval.json`、`decision_point_*` 与 SQLite 注册表 100% 兼容。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 预期证据：`src/` 净减 ≥ 14,000 行，所有保留的 B 轨测试全绿，MCP 8 工具契约测试通过。
+
+### T-046 — 包边界重构（`cli/` 薄子包 + `utils/` 共享原语 + `storage/` 整合）与 `AGENTS.md` 同步
+
+- 状态：`pending`
+- 前置依赖：`T-045`
+- 涉及文件：`src/agent_eval_workbench/utils/`（新建）、`src/agent_eval_workbench/cli/`（新建）、`src/agent_eval_workbench/storage/`（整理自 `sandbox/cassette*` 与 `anchor_sandbox*`）、`src/agent_eval_workbench/{evaluation,analysis,bundle,server}/`、`AGENTS.md`、`tests/`
+- 实现动作：
+  1. 新建 `utils/io.py` 与 `utils/hashing.py`，统一全仓 `atomic_write_text`、`atomic_write_json_0600`、`sha256_*`、`safe_resolve_under_root` 与 `redact_deep`，删除各包重复实现；
+  2. 将根目录剩余 `cli_*.py` 的业务逻辑下沉回对应域包，新建薄 `cli/` 子包（每命令文件仅做参数解析、延迟导入与退出码映射，目标 ≤ 250 行），清理根目录散落 `cli_*.py`；
+  3. 将 `sandbox/` 剩余的 `cassette*` 与 `anchor_sandbox*` 清晰收拢至 `storage/`（或保留薄 re-export 过渡），并同步更新 `AGENTS.md` 顶层包契约。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 预期证据：根目录无散落 `cli_*.py`，全仓零重复原子写盘/哈希实现，所有 `.py` 文件 ≤ 800 行，测试全绿。
+
+### T-047 — CLI 懒加载冷启动优化（`< 300 ms`）与 `server/app.py` 缓存 / `SecretRedactor` 短路优化
+
+- 状态：`pending`
+- 前置依赖：`T-046`
+- 涉及文件：`src/agent_eval_workbench/cli/**`, `src/agent_eval_workbench/{analysis,evaluation,server}/__init__.py`, `src/agent_eval_workbench/server/app.py`, `src/agent_eval_workbench/security.py`, `tests/test_performance_v2.py`
+- 实现动作：
+  1. 在 `cli/` 命令入口与 `analysis`/`evaluation`/`server` 包 `__init__.py` 全面采用延迟导入（PEP 562 `__getattr__`），消除冷启动期对 `fastapi`/`uvicorn`/`httpx` 等重依赖的急切加载；
+  2. 为 `server/app.py` 常规查看模式增加基于目录 `(rel_path, mtime_ns, size)` 签名的进程内只读缓存（盲评模式物理隔离不使用此缓存）；消除 `gate` / `analysis` 对大 Bundle 的重复 `json.loads`；
+  3. 优化 `SecretRedactor`（合并预编译正则 + 无特征字符快速短路），并用全量 `test_security.py` 确认零漏检；
+  4. 新增 `tests/test_performance_v2.py` 自动化验证 `import agent_eval_workbench.cli < 300 ms`（且不含重依赖）、`view` 缓存命中零重读与脱敏等价性。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_performance_v2.py tests/test_security.py tests/test_view_blind_ui.py -q`
+- 预期证据：CLI 导入实测 `< 300 ms`，`view` 重复访问命中缓存，`test_security.py` 100% 绿灯。
+
+### T-048 — `eval-dp --concurrency` 原子预算锁并发与测试套件提速（`< 25 s`）
+
+- 状态：`pending`
+- 前置依赖：`T-047`
+- 涉及文件：`src/agent_eval_workbench/evaluation/decision_point_{continuation,rollout,judge}.py`, `src/agent_eval_workbench/cli/eval_dp.py`, `tests/test_performance_v2.py`, `tests/`
+- 实现动作：
+  1. 为 `MiningBudgetLedger` 增加线程安全原子锁，在 `execute_eval_dp` 新增 `--concurrency <1..16>`（默认 `1`），并发执行实例续写/推演与 Judge Panel；
+  2. 强制按原 `benchmark.instances` 顺序重组 `verdicts`，并在 `tests/test_performance_v2.py` 验证 `--concurrency 4` 与 `--concurrency 1` 离线产出逐字节一致的 `evaluation_sha256`，以及触发预算上限时立即停止派发并返回退出码 `1`；
+  3. 优化剩余慢测试（复用只读 fixture、减少重复子进程启动），将全量 `pytest -q` 耗时压至 `< 25 s`。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 预期证据：并发确定性与预算 fail-closed 单测全绿，全量 `pytest -q` 总耗时 `< 25 s`。
+
+### T-049 — `v2.0` 文档、Skill 镜像同步与全仓 CI 终验
+
+- 状态：`pending`
+- 前置依赖：`T-048`
+- 涉及文件：`README.md`, `AGENTS.md`, `skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `src/agent_eval_workbench/_skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
+- 实现动作：
+  1. 同步更新 `README.md` 与双 `SKILL.md`（去除已删 `run`/`replay`/`calibrate` 与 `run_counterfactual_replay`，补充 `agenteval ingest` 与 `--concurrency`，保持双 `SKILL.md ≤ 200` 行且镜像一致）；
+  2. 全仓验证 `ruff`、`format`、`pytest -q`（`< 25 s`）、`vue-tsc` + `vite build` 与独立 Codex CR 终审 `APPROVE`。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 预期证据：全仓检查与 CI 全部绿灯，`v2.0` 验收勾选完成。
+
+---
+
+## Phase 11（v2.1）— 受门禁约束的外部 Agent 复盘补丁闭环
+
+> 前置门禁：须在 `T-049`（`v2.0`）验收通过后解锁。
+
+### T-050 — `eval-dp --system-appendix` 干预对比评测与 `system_appendix_sha256` 溯源
+
+- 状态：`pending`
+- 前置依赖：`T-049`
+- 涉及文件：`src/agent_eval_workbench/evaluation/decision_point_{continuation,rollout,judge}.py`, `src/agent_eval_workbench/cli/eval_dp.py`, `tests/test_retro_patch.py`
+- 实现动作：
+  1. 为 `eval-dp` 新增可选 `--system-appendix <path>`，安全读取脱敏后追加至被测模型 system 上下文，并在派生结果元信息记录 `system_appendix_sha256`；
+  2. 验证未传该参数时既有工件 `evaluation_sha256` 与离线 Cassette Digest 100% 零漂移，传入时可在同一 `DecisionPointBenchmark` 上直接走 `gate --baseline` 对比补丁前后违例率与 `ΔCPS`。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_retro_patch.py tests/test_decision_point_cli.py -q`
+- 预期证据：无参零漂移回归通过，含 `--system-appendix` 的同切点前后对比与 `gate --baseline` 离线闭环通过。
+
+### T-051 — `RetroPatch` 类型化校验器、MCP 只读 `validate_retro_patch` 与 CLI `agenteval retro apply`
+
+- 状态：`pending`
+- 前置依赖：`T-050`
+- 涉及文件：`src/agent_eval_workbench/analysis/retro_patch.py`（新建）、`src/agent_eval_workbench/mcp_server.py`、`src/agent_eval_workbench/cli/retro.py`（新建）、`tests/test_retro_patch.py`
+- 实现动作：
+  1. 实现 `RetroPatch` / `RetroPatchOp` Schema 与确定性 `validate_retro_patch`：强制写表面白名单（物理拒绝 `src/`/`tests/`/`scripts/`/`examples/`/`docs/specs/`/`.github/`、绝对路径、`..` 与符号链接）、体积/行数预算 $B_{\mathcal{H}}$（超限强制伴随 `remove`/`consolidate`）、唯一锚点匹配与 `SecretRedactor` 零密钥校验；
+  2. 在 `mcp_server.py` 挂载只读工具 `validate_retro_patch`（绝不写盘，仅返回 diff 预览、体积投影与 `system_appendix_preview`）；
+  3. 实现 CLI `agenteval retro validate|apply`：`apply` 强制核验 `validate_retro_patch` + `system_appendix_sha256` 溯源 + 重新执行 `gate --baseline` 为 PASS + 目标文件并发防覆盖，校验全过后原子写入并输出 Law 2 信号保鲜提醒（任一失败退出码 `2` 且零写盘）。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m pytest tests/test_retro_patch.py tests/test_mcp_server.py -q`
+- 预期证据：非白名单/超体积/含密钥/未过门禁/篡改门禁证据全部拦截（退出码 `2` 且零写盘），合法闭环原子晋升通过。
+
+### T-052 — 升级 `agenteval-analyst/SKILL.md` 融合复盘纪律与全仓终验
+
+- 状态：`pending`
+- 前置依赖：`T-051`
+- 涉及文件：`skills/agenteval-analyst/SKILL.md`, `src/agent_eval_workbench/_skills/agenteval-analyst/SKILL.md`, `README.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
+- 实现动作：
+  1. 在 `skills/agenteval-analyst/SKILL.md` 新增精炼“Mode B: Controlled Retrospective Patching”章节（L3/L4/$\kappa_k$ 强制拒修、提议 `RetroPatch`、调 MCP `validate_retro_patch`、交 CLI 走 `eval-dp --system-appendix` + `gate --baseline` + `retro apply`），同步 `_skills/` 镜像并确保总行数 `≤ 200` 行；
+  2. 全仓跑 `ruff`、`format`、`pytest -q`（`< 25 s`）、`test_skill_contract.py` 与独立 Codex CR 终审 `APPROVE`。
+- 验收命令：`/root/anaconda3/envs/agent-learning/bin/python -m ruff check . && /root/anaconda3/envs/agent-learning/bin/python -m ruff format --check . && /root/anaconda3/envs/agent-learning/bin/python -m pytest -q`
+- 预期证据：双 Skill 格局不变、行数与镜像契约全绿，端到端外部 Agent 复盘闭环验收完成。

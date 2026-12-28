@@ -443,6 +443,19 @@ def execute_eval_dp(
         )
 
         verify_input_snapshots(snapshots)
+        from agent_eval_workbench.analysis.baseline_registry import check_calibration_staleness
+
+        label_entries: list[Mapping[str, Any]] | None = None
+        if isinstance(labels, list):
+            label_entries = [r for r in labels if isinstance(r, Mapping)]
+        elif isinstance(labels, Mapping) and isinstance(labels.get("records"), list):
+            label_entries = [r for r in labels["records"] if isinstance(r, Mapping)]
+        for warn in check_calibration_staleness(
+            evaluation,
+            expected_benchmark_sha256=bench.benchmark_sha256,
+            label_records=label_entries,
+        ):
+            typer.echo(f"calibration_staleness: {warn}", err=True)
         payload = evaluation.model_dump(mode="json")
         write_json_file(out_path, payload, redactor=redactor)
         typer.echo(

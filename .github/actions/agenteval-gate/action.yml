@@ -1,0 +1,121 @@
+name: "agenteval Gate"
+description: "Run deterministic agent-eval-workbench quality, latency, and cost regression gate with PR attribution."
+
+inputs:
+  candidate:
+    description: "Path to candidate .eval.json bundle or decision_point_eval JSON."
+    required: true
+  baseline:
+    description: "Optional baseline artifact path for regression diff."
+    required: false
+    default: ""
+  install-spec:
+    description: "Package install spec (local path or PyPI/Git ref)."
+    required: false
+    default: "."
+  k:
+    description: "pass^k reliability order."
+    required: false
+    default: "3"
+  min-pass-hat-k:
+    description: "Minimum pass^k threshold."
+    required: false
+    default: "0.60"
+  max-cost-per-solved:
+    description: "Maximum cost per solved task (USD)."
+    required: false
+    default: "0.05"
+  max-p95-latency-ms:
+    description: "Optional maximum P95 per-trial latency in ms."
+    required: false
+    default: ""
+  max-dp-violation-regression:
+    description: "Maximum allowed DP violation rate increase vs baseline."
+    required: false
+    default: "0.05"
+  post-pr-comment:
+    description: "Attempt to create/update idempotent PR comment (skipped if token is read-only)."
+    required: false
+    default: "true"
+
+outputs:
+  exit-code:
+    description: "Exact exit code returned by agenteval gate (0/1/2)."
+    value: ${{ steps.run-gate.outputs.exit_code }}
+  comment-path:
+    description: "Path to generated GFM PR comment file."
+    value: ${{ steps.run-gate.outputs.comment_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install agent-eval-workbench
+      shell: bash
+      run: pip install --no-build-isolation "${{ inputs.install-spec }}"
+
+    - name: Run agenteval gate
+      id: run-gate
+      shell: bash
+      run: |
+        COMMENT_PATH="${RUNNER_TEMP}/agenteval-pr-comment.md"
+        ARGS=("${{ inputs.candidate }}" "--k" "${{ inputs.k }}" "--min-pass-hat-k" "${{ inputs.min-pass-hat-k }}" "--max-cost-per-solved" "${{ inputs.max-cost-per-solved }}" "--max-dp-violation-regression" "${{ inputs.max-dp-violation-regression }}" "--markdown" "--pr-comment-out" "${COMMENT_PATH}")
+        if [ -n "${{ inputs.baseline }}" ]; then
+          ARGS+=("--baseline" "${{ inputs.baseline }}")
+        fi
+        if [ -n "${{ inputs.max-p95-latency-ms }}" ]; then
+          ARGS+=("--max-p95-latency-ms" "${{ inputs.max-p95-latency-ms }}")
+        fi
+        set +e
+        agenteval gate "${ARGS[@]}"
+        RC=$?
+        set -e
+        echo "exit_code=${RC}" >> "${GITHUB_OUTPUT}"
+        echo "comment_path=${COMMENT_PATH}" >> "${GITHUB_OUTPUT}"
+        if [ -f "${COMMENT_PATH}" ]; then
+          cat "${COMMENT_PATH}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        exit "${RC}"
+
+    - name: Update idempotent PR comment (gracefully skipped on read-only token)
+      if: ${{ always() && inputs.post-pr-comment == 'true' && github.event_name == 'pull_request' }}
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const p = '${{ steps.run-gate.outputs.comment_path }}';
+          if (!p || !fs.existsSync(p)) return;
+          const body = fs.readFileSync(p, 'utf8');
+          const marker = '<!-- agenteval-gate-comment -->';
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              c => c.user && c.user.type === 'Bot' && c.body && c.body.includes(marker)
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+          } catch (err) {
+            core.warning(`Skipping PR comment update (read-only token or restricted permissions): ${err.message}`);
+          }

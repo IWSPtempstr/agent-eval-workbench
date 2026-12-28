@@ -405,9 +405,11 @@ def test_p1_r4_cli_tools_and_assistant_tool_calls_history(
         sys.modules.pop(module_name, None)
     requests = target.REQUESTS
     assert len(requests) >= 2
-    tool_names = [tool["function"]["name"] for tool in requests[0].tools]
+    step0 = next(r for r in requests if r.step_index == 0)
+    step1 = next(r for r in requests if r.step_index == 1 and r.task_id == step0.task_id)
+    tool_names = [tool["function"]["name"] for tool in step0.tools]
     assert "cancel_pending_order" in tool_names
-    history = requests[1].messages
+    history = step1.messages
     assistant = [item for item in history if item.get("role") == "assistant"]
     tool_messages = [item for item in history if item.get("role") == "tool"]
     assert assistant and assistant[0].get("tool_calls")

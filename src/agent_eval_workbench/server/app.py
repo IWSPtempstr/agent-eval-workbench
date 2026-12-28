@@ -1,11 +1,15 @@
-"""Local-only FastAPI viewer server for evaluation bundles and annotations."""
+"""Local-only FastAPI viewer server for evaluation bundles, trends, and blind labeling."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import os
+import socket
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -21,14 +25,33 @@ DEFAULT_HOST = "127.0.0.1"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def validate_loopback_host(host: str) -> str:
-    """Reject any bind host outside the explicit loopback allowlist."""
-
-    if not isinstance(host, str) or host.strip().lower() not in _LOOPBACK_HOSTS:
+def validate_loopback_host(host: str, *, strict_literal_ipv4: bool = False) -> str:
+    """Reject any bind host outside loopback; blind mode requires literal 127.0.0.1."""
+    if not isinstance(host, str):
+        raise ValueError("host must be a string")
+    normalized = host.strip().lower()
+    if strict_literal_ipv4:
+        if normalized != "127.0.0.1":
+            raise ValueError(f"blind labeling mode requires literal host '127.0.0.1', got {host!r}")
+        return normalized
+    if normalized not in _LOOPBACK_HOSTS:
         raise ValueError(
             f"refusing non-loopback host {host!r}; allowed hosts are 127.0.0.1, localhost, ::1"
         )
-    return host.strip().lower()
+    try:
+        infos = socket.getaddrinfo(normalized, None)
+    except OSError as exc:
+        raise ValueError(f"failed to resolve loopback host {normalized!r}: {exc}") from exc
+    if not infos:
+        raise ValueError(f"loopback host {normalized!r} resolved to no addresses")
+    for info in infos:
+        addr = str(info[4][0]).split("%", 1)[0]
+        try:
+            if not ipaddress.ip_address(addr).is_loopback:
+                raise ValueError(f"host {normalized!r} resolved to non-loopback address {addr!r}")
+        except ValueError as exc:
+            raise ValueError(f"invalid resolved address {addr!r} for {normalized!r}") from exc
+    return normalized
 
 
 class AnnotationPayload(BaseModel):
@@ -44,15 +67,20 @@ class AnnotationPayload(BaseModel):
     judge_version: str | None = None
 
 
+class BlindLabelsPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    commit_generation: str = Field(min_length=1)
+    labels: dict[str, bool | None]
+
+
 def _discover_bundle_files(runs_dir: Path) -> list[Path]:
     root = runs_dir.resolve()
     if not root.exists() or not root.is_dir():
         return []
     discovered: list[tuple[str, Path]] = []
     for candidate in root.rglob("*"):
-        if not candidate.is_file():
-            continue
-        if candidate.suffix.lower() != ".json":
+        if not candidate.is_file() or candidate.suffix.lower() != ".json":
             continue
         try:
             resolved = candidate.resolve()
@@ -128,19 +156,171 @@ def _render_report_html(runs_dir: Path, redactor: SecretRedactor) -> str:
         return output.read_text(encoding="utf-8")
 
 
+def _blind_ui_html() -> str:
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>agenteval — Double-Blind Labeling (127.0.0.1)</title>"
+        "<style>body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;"
+        "padding:0 1rem}pre{background:#f5f5f5;padding:.75rem;overflow:auto}"
+        "button{margin-right:.5rem;padding:.4rem .9rem}</style></head><body>"
+        "<h1>Double-Blind Decision-Point Labeling</h1>"
+        "<p>Keys: <b>y</b>=violation, <b>n</b>=clean, <b>s</b>=skip</p>"
+        "<div id='app'>Loading queue...</div>"
+        "<script>"
+        "let Q=null,labels={};"
+        "async function load(){const r=await fetch('/api/blind/queue');Q=await r.json();"
+        "for(const row of Q.rows){labels[row.sample_id]=row.human_violation_present??null;}"
+        "render();}"
+        "function render(){const el=document.getElementById('app');el.textContent='';"
+        "for(const row of Q.rows){const d=document.createElement('div');"
+        "d.style.border='1px solid #ddd';d.style.margin='1rem 0';d.style.padding='1rem';"
+        "const h=document.createElement('h3');"
+        "h.textContent=`#${row.blind_index} ${row.sample_id} (${row.behavior_name})`;"
+        "d.appendChild(h);"
+        "const p=document.createElement('p');"
+        "p.textContent=row.confirmation_criterion||'';d.appendChild(p);"
+        "const pre1=document.createElement('pre');"
+        "pre1.textContent=JSON.stringify(row.context_tail,null,2);d.appendChild(pre1);"
+        "const pre2=document.createElement('pre');"
+        "pre2.textContent=JSON.stringify(row.candidate_response,null,2);d.appendChild(pre2);"
+        "for(const [lbl,val] of [['y: Violation',true],['n: Clean',false],['s: Skip',null]]){"
+        "const b=document.createElement('button');b.textContent=lbl;"
+        "b.onclick=()=>{labels[row.sample_id]=val;render();};"
+        "if(labels[row.sample_id]===val)b.style.fontWeight='bold';d.appendChild(b);}"
+        "el.appendChild(d);}"
+        "const save=document.createElement('button');save.textContent='Save filled JSON';"
+        "save.onclick=async()=>{const r=await fetch('/api/blind/labels',{method:'POST',"
+        "headers:{'Content-Type':'application/json'},"
+        "body:JSON.stringify({commit_generation:Q.commit_generation,labels})});"
+        "alert(r.ok?'Saved':'Save failed: '+await r.text());};el.appendChild(save);}"
+        "load();"
+        "</script></body></html>"
+    )
+
+
+def _atomic_write_0600(path: Path, doc: dict[str, Any], redactor: SecretRedactor) -> None:
+    payload = json.dumps(redactor.redact_obj(doc), indent=2, ensure_ascii=False)
+    redactor.assert_no_secrets(payload, context="blind queue output")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".blind_", suffix=".tmp")
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_name, path)
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def _create_blind_app(
+    blind_queue: Path,
+    blind_out: Path,
+    redactor: SecretRedactor,
+) -> FastAPI:
+    """Physically isolated blind-labeling app: zero dir scans, zero .meta.json access."""
+    if blind_queue.is_symlink() or not blind_queue.is_file():
+        raise ValueError(f"blind queue must be a regular non-symlink file: {blind_queue}")
+    if blind_out.is_symlink() or blind_out.is_dir():
+        raise ValueError(f"blind output must not be a symlink or directory: {blind_out}")
+    q_resolved = blind_queue.resolve()
+    o_resolved = blind_out.resolve(strict=False)
+    if q_resolved == o_resolved:
+        raise ValueError("blind output path must be distinct from blind queue input path")
+    if blind_out.exists():
+        qs, os_st = blind_queue.stat(), blind_out.stat()
+        if qs.st_dev == os_st.st_dev and qs.st_ino == os_st.st_ino:
+            raise ValueError("blind output inode must differ from blind queue input inode")
+
+    queue_doc = json.loads(blind_queue.read_text(encoding="utf-8"))
+    if not isinstance(queue_doc, dict) or queue_doc.get("schema_version") != "1.3.0":
+        raise ValueError("blind queue must be a schema_version 1.3.0 JSON object")
+    rows = queue_doc.get("rows")
+    commit_gen = queue_doc.get("commit_generation")
+    if not isinstance(rows, list) or not isinstance(commit_gen, str) or not commit_gen:
+        raise ValueError("blind queue requires rows list and non-empty commit_generation")
+    expected_ids = {str(r["sample_id"]) for r in rows if isinstance(r, dict) and "sample_id" in r}
+    safe_queue = redactor.redact_obj(queue_doc)
+
+    app = FastAPI(title="Agent Eval Workbench Blind Labeling", docs_url=None, redoc_url=None)
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, str]:
+        return {"status": "ok", "mode": "blind_labeling", "host_policy": "literal_127_0_0_1"}
+
+    @app.get("/", response_class=HTMLResponse)
+    def blind_index() -> HTMLResponse:
+        return HTMLResponse(_blind_ui_html())
+
+    @app.get("/api/blind/queue")
+    def get_blind_queue() -> JSONResponse:
+        return JSONResponse(content=safe_queue)
+
+    @app.post("/api/blind/labels")
+    def save_blind_labels(payload: BlindLabelsPayload, request: Request) -> JSONResponse:
+        origin = request.headers.get("origin")
+        if not origin:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "missing Origin header on blind write"},
+            )
+        parsed = urlsplit(origin)
+        req_host = request.headers.get("host") or request.url.netloc
+        if parsed.scheme != request.url.scheme or parsed.netloc != req_host:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "cross-origin blind write rejected"},
+            )
+        if payload.commit_generation != commit_gen:
+            return JSONResponse(
+                status_code=409,
+                content={"detail": "commit_generation mismatch (stale blind queue)"},
+            )
+        if set(payload.labels.keys()) != expected_ids:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "sample_id set does not match blind queue"},
+            )
+        updated_rows = []
+        for row in rows:
+            copied = dict(row)
+            sid = str(copied["sample_id"])
+            copied["human_violation_present"] = payload.labels[sid]
+            updated_rows.append(copied)
+        filled_doc = {
+            **queue_doc,
+            "rows": updated_rows,
+        }
+        _atomic_write_0600(blind_out, filled_doc, redactor)
+        return JSONResponse(
+            status_code=200,
+            content={"status": "saved", "out": str(blind_out), "count": len(updated_rows)},
+        )
+
+    return app
+
+
 def create_app(
     runs_dir: Path,
     *,
     annotations_out: Path | None = None,
+    blind_queue: Path | None = None,
+    blind_out: Path | None = None,
+    registry: Path | None = None,
     redactor: SecretRedactor | None = None,
 ) -> FastAPI:
-    """Create the loopback-only local viewer FastAPI application."""
+    """Create loopback-only local viewer (or isolated blind-labeling) FastAPI app."""
+    active_redactor = redactor or SecretRedactor()
+    if blind_queue is not None:
+        if blind_out is None:
+            raise ValueError("blind mode (--blind-queue) requires independent --blind-out")
+        return _create_blind_app(Path(blind_queue), Path(blind_out), active_redactor)
 
     root = Path(runs_dir).resolve()
-    active_redactor = redactor or SecretRedactor()
     annotation_path = (
         Path(annotations_out) if annotations_out is not None else root / "annotations.jsonl"
     )
+    reg_path = Path(registry) if registry is not None else None
     app = FastAPI(title="Agent Eval Workbench Local Viewer", docs_url=None, redoc_url=None)
 
     @app.exception_handler(RequestValidationError)
@@ -175,6 +355,22 @@ def create_app(
     def list_bundles() -> dict[str, Any]:
         names = _bundle_names(root)
         return {"bundles": names, "count": len(names)}
+
+    @app.get("/api/trend")
+    def get_trend(
+        artifact_type: str | None = None,
+        branch: str | None = None,
+        model: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        if reg_path is None:
+            return {"rows": [], "count": 0}
+        from agent_eval_workbench.analysis.baseline_registry import query_baseline_trend
+
+        rows = query_baseline_trend(
+            reg_path, artifact_type=artifact_type, git_branch=branch, model=model, limit=limit
+        )
+        return {"rows": rows, "count": len(rows)}
 
     @app.get("/api/bundles/{name:path}")
     def get_bundle(name: str, request: Request) -> JSONResponse:
@@ -217,4 +413,10 @@ def create_app(
     return app
 
 
-__all__ = ["DEFAULT_HOST", "AnnotationPayload", "create_app", "validate_loopback_host"]
+__all__ = [
+    "DEFAULT_HOST",
+    "AnnotationPayload",
+    "BlindLabelsPayload",
+    "create_app",
+    "validate_loopback_host",
+]

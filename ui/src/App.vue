@@ -4,6 +4,7 @@ import AttributionView from './views/AttributionView.vue'
 import CalibrationView from './views/CalibrationView.vue'
 import OverviewView from './views/OverviewView.vue'
 import TrajectoryView from './views/TrajectoryView.vue'
+import TrendView from './views/TrendView.vue'
 import type {
   ActiveTab,
   AttributionData,
@@ -62,6 +63,7 @@ const tabs: { id: ActiveTab; label: string }[] = [
   { id: 'calibration', label: 'Calibration' },
   { id: 'attribution', label: 'Attribution' },
   { id: 'trajectories', label: 'Trajectories' },
+  { id: 'trend', label: 'Trend' },
 ]
 
 const modelOptions = computed(() => {
@@ -312,7 +314,7 @@ const comparabilityLabel = computed(() => payload.value.comparability.status ?? 
         @select-category="onSelectCategory"
       />
       <TrajectoryView
-        v-else
+        v-else-if="activeTab === 'trajectories'"
         :trajectories="filteredTraces"
         :replays="filteredReplays"
         :comparability="payload.comparability"
@@ -320,6 +322,7 @@ const comparabilityLabel = computed(() => payload.value.comparability.status ?? 
         :total-traces="payload.trajectories.length"
         @clear-category="clearCategory"
       />
+      <TrendView v-else />
     </main>
   </div>
 </template>

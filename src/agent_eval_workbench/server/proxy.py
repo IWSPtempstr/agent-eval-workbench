@@ -1,4 +1,9 @@
-"""Zero-code-change OpenAI-compatible recording proxy (`agenteval proxy`)."""
+"""Zero-code-change multi-protocol recording proxy (`agenteval proxy`).
+
+Supports OpenAI `/v1/chat/completions`, Anthropic `/v1/messages`, and
+OpenAI `/v1/responses` (streaming SSE and non-streaming JSON), preserving
+frozen TrajectoryIR v1.2.0 invariants and strict `None` propagation.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +26,6 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from agent_eval_workbench.adapters.base import sanitize_embedded_json_fields
 from agent_eval_workbench.bundle.exporter import export_report_html
 from agent_eval_workbench.metrics.pricing import PricingTable
-from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.schemas.trajectory import (
     AgentMeta,
     EvalBundle,
@@ -35,105 +39,25 @@ from agent_eval_workbench.schemas.trajectory import (
 )
 from agent_eval_workbench.security import SecretRedactor
 from agent_eval_workbench.server.app import DEFAULT_HOST, validate_loopback_host
+from agent_eval_workbench.server.proxy_protocols import (
+    AnthropicSSECollector,
+    ResponsesSSECollector,
+    _compute_cost,
+    _derive_trace_id,
+    _looks_like_tool_error,
+    _parse_json_args,
+    _strip_bearer,
+    _sum_optional_ints,
+    detect_protocol,
+    normalize_anthropic_messages,
+    normalize_responses_input,
+    parse_anthropic_response,
+    parse_responses_payload,
+    resolve_upstream_url,
+)
 from agent_eval_workbench.server.proxy_sse import SSECollector, extract_usage
 
 _DEFAULT_PRICING = Path(__file__).resolve().parents[3] / "configs" / "pricing.v2.yaml"
-
-
-def _strip_bearer(header: str | None) -> str | None:
-    if not header:
-        return None
-    parts = header.strip().split(None, 1)
-    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
-        return parts[1].strip()
-    return None
-
-
-def _normalize_upstream_url(base_url: str) -> str:
-    clean = base_url.strip().rstrip("/")
-    if not clean.startswith(("http://", "https://")):
-        raise ValueError(f"upstream URL must start with http:// or https://, got {base_url!r}")
-    if clean.endswith("/chat/completions"):
-        return clean
-    if clean.endswith("/v1"):
-        return f"{clean}/chat/completions"
-    return f"{clean}/v1/chat/completions"
-
-
-def _parse_json_args(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, Mapping):
-        return dict(raw)
-    if isinstance(raw, str) and raw.strip():
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, Mapping):
-                return dict(parsed)
-        except json.JSONDecodeError:
-            return {"__raw_arguments__": raw}
-    return {}
-
-
-def _compute_cost(
-    model: str, usage: Mapping[str, Any] | None, pricing: PricingTable | None
-) -> float:
-    if not usage or pricing is None:
-        return 0.0
-    entry = pricing.models.get(model)
-    if entry is None:
-        return 0.0
-    inp = int(usage.get("input_tokens") or 0)
-    raw_cached = int(usage.get("cached_input_tokens") or 0)
-    cached = min(raw_cached, inp) if entry.cached_included_in_input else raw_cached
-    non_cached_inp = max(0, inp - cached) if entry.cached_included_in_input else inp
-    out = int(usage.get("output_tokens") or 0)
-    raw_reas = int(usage.get("reasoning_tokens") or 0)
-    reas = min(raw_reas, out) if entry.reasoning_included_in_output else raw_reas
-    non_reas_out = max(0, out - reas) if entry.reasoning_included_in_output else out
-    return (
-        non_cached_inp * entry.input
-        + cached * entry.cached_input
-        + non_reas_out * entry.output
-        + reas * entry.reasoning
-    ) / 1_000_000.0
-
-
-def _derive_trace_id(
-    explicit_header: str | None, model: str, messages: list[Mapping[str, Any]]
-) -> str:
-    if explicit_header and explicit_header.strip():
-        cleaned = "".join(
-            ch for ch in explicit_header.strip() if ch.isalnum() or ch in ("-", "_", ".")
-        )[:64]
-        if cleaned:
-            return cleaned
-    sys_parts = [
-        str(m.get("content") or "")[:512]
-        for m in messages
-        if isinstance(m, Mapping) and m.get("role") == "system"
-    ]
-    first_user = next(
-        (
-            str(m.get("content") or "")[:512]
-            for m in messages
-            if isinstance(m, Mapping) and m.get("role") == "user"
-        ),
-        "",
-    )
-    seed = canonical_json({"model": model, "system": sys_parts, "first_user": first_user})
-    return f"px_{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:20]}"
-
-
-def _looks_like_tool_error(content: Any) -> bool:
-    if isinstance(content, Mapping):
-        return bool(content.get("error")) or content.get("status") in {"error", "tool_error"}
-    if isinstance(content, str) and content.strip().startswith("{"):
-        try:
-            parsed = json.loads(content.strip())
-            if isinstance(parsed, Mapping):
-                return bool(parsed.get("error")) or parsed.get("status") in {"error", "tool_error"}
-        except json.JSONDecodeError:
-            pass
-    return False
 
 
 @dataclass
@@ -153,7 +77,12 @@ class ProxyConfig:
 
     def __post_init__(self) -> None:
         self.host = validate_loopback_host(self.host)
-        self.upstream_url = _normalize_upstream_url(self.upstream_url)
+        clean = self.upstream_url.strip().rstrip("/")
+        if not clean.startswith(("http://", "https://")):
+            raise ValueError(
+                f"upstream URL must start with http:// or https://, got {self.upstream_url!r}"
+            )
+        self.upstream_url = clean
         if self.port < 0 or self.port > 65535:
             raise ValueError(f"invalid port: {self.port}")
         if self.max_budget_usd is not None and self.max_budget_usd <= 0:
@@ -171,12 +100,12 @@ class _TraceBucket:
     tool_index: dict[str, int] = field(default_factory=dict)
     step_timings: dict[str, dict[str, float | None]] = field(default_factory=dict)
     total_cost_usd: float = 0.0
-    has_priced_usage: bool = False
+    all_steps_priced: bool = True
     status: str = "completed"
 
 
 class RecordingProxyState:
-    """Async-safe recorder stitching stateless HTTP turns into TrajectoryIR v1.2.0."""
+    """Async-safe recorder stitching multi-protocol turns into TrajectoryIR v1.2.0."""
 
     def __init__(
         self,
@@ -188,7 +117,11 @@ class RecordingProxyState:
         self.config = config
         self._lock = asyncio.Lock()
         self._traces: dict[str, _TraceBucket] = {}
+        self._reserved_trace_ids: set[str] = set()
+        self._response_to_trace: dict[str, str] = {}
+        self._item_call_map: dict[tuple[str, str], str] = {}
         self.total_spend_usd = 0.0
+        self.has_unknown_cost = False
         self._transport = transport
         self._real_key: str | None = None
         self._seen_secrets: set[str] = set()
@@ -220,6 +153,15 @@ class RecordingProxyState:
         redactor = self._active_redactor()
         return redactor.redact_obj(sanitize_embedded_json_fields(obj, redactor))
 
+    def _find_trace_by_tool_outputs(self, messages: list[Mapping[str, Any]]) -> str | None:
+        for msg in messages:
+            if isinstance(msg, Mapping) and msg.get("role") == "tool" and msg.get("tool_call_id"):
+                cid = str(msg["tool_call_id"])
+                for tid, bucket in self._traces.items():
+                    if cid in bucket.tool_index:
+                        return tid
+        return None
+
     def _stitch_tool_outputs(self, bucket: _TraceBucket, messages: list[Mapping[str, Any]]) -> None:
         for msg in messages:
             if not isinstance(msg, Mapping) or msg.get("role") != "tool":
@@ -234,7 +176,12 @@ class RecordingProxyState:
             if str(call_id) in {o["call_id"] for o in step["tool_outputs"]}:
                 continue
             content = msg.get("content")
-            status = "tool_error" if _looks_like_tool_error(content) else "ok"
+            if msg.get("is_error") is True:
+                status = "tool_error"
+            elif _looks_like_tool_error(content):
+                status = "tool_error"
+            else:
+                status = "ok"
             step["tool_outputs"].append(
                 {
                     "call_id": str(call_id),
@@ -255,10 +202,12 @@ class RecordingProxyState:
         tool_calls: list[Mapping[str, Any]],
         usage: dict[str, Any] | None,
         duration_ms: float,
+        cache_write_tokens: int | None = None,
+        response_id: str | None = None,
         ttft_ms: float | None = None,
         tpot_ms: float | None = None,
         error_message: str | None = None,
-    ) -> float:
+    ) -> float | None:
         sys_text = "\n".join(
             str(m.get("content") or "")
             for m in messages
@@ -270,6 +219,8 @@ class RecordingProxyState:
             bucket = _TraceBucket(trace_id=trace_id, model=model, system_prompt_sha256=sys_sha)
             self._traces[trace_id] = bucket
         self._stitch_tool_outputs(bucket, messages)
+        if response_id:
+            self._response_to_trace[response_id] = trace_id
 
         step_index = len(bucket.steps)
         span_id = hashlib.sha256(f"{trace_id}:{step_index}".encode()).hexdigest()[:16]
@@ -277,6 +228,9 @@ class RecordingProxyState:
         for idx, tc in enumerate(tool_calls):
             fn = tc.get("function") or {}
             cid = str(tc.get("id") or f"call_{step_index}_{idx}")
+            item_id = tc.get("item_id")
+            if isinstance(item_id, str) and item_id:
+                self._item_call_map[(item_id, cid)] = cid
             name = str(fn.get("name") or tc.get("name") or "unknown_tool")
             args = self._sanitize(_parse_json_args(fn.get("arguments")))
             norm_calls.append({"call_id": cid, "tool_name": name, "arguments": args})
@@ -314,11 +268,13 @@ class RecordingProxyState:
         )
         if error_message:
             bucket.status = "infra_error"
-        cost = _compute_cost(model, usage, self._pricing)
-        if usage and self._pricing and model in self._pricing.models:
-            bucket.has_priced_usage = True
-        bucket.total_cost_usd += cost
-        self.total_spend_usd += cost
+        cost = _compute_cost(model, usage, self._pricing, cache_write_tokens=cache_write_tokens)
+        if cost is None:
+            bucket.all_steps_priced = False
+            self.has_unknown_cost = True
+        else:
+            bucket.total_cost_usd += cost
+            self.total_spend_usd += cost
         return cost
 
     def build_bundle(self) -> EvalBundle:
@@ -340,17 +296,31 @@ class RecordingProxyState:
                 )
                 for s in bucket.steps
             ]
-            token_steps = [s.tokens for s in steps if s.tokens is not None]
-            has_tokens = bool(token_steps)
-            usage_ledgers = (
-                UsageLedgers(
+            assistant_steps = [s for s in steps if s.role == "assistant"]
+            has_tokens = bool(assistant_steps) and all(
+                s.tokens is not None
+                and s.tokens.input_tokens is not None
+                and s.tokens.output_tokens is not None
+                for s in assistant_steps
+            )
+            if has_tokens:
+                toks = [s.tokens for s in assistant_steps if s.tokens is not None]
+                usage_ledgers: UsageLedgers | None = UsageLedgers(
                     agent=TokenBreakdown(
-                        input_tokens=sum(t.input_tokens or 0 for t in token_steps),
-                        output_tokens=sum(t.output_tokens or 0 for t in token_steps),
-                        cached_input_tokens=sum(t.cached_input_tokens or 0 for t in token_steps),
-                        reasoning_tokens=sum(t.reasoning_tokens or 0 for t in token_steps),
-                        cached_included_in_input=True,
-                        reasoning_included_in_output=True,
+                        input_tokens=sum(
+                            t.input_tokens for t in toks if t.input_tokens is not None
+                        ),
+                        output_tokens=sum(
+                            t.output_tokens for t in toks if t.output_tokens is not None
+                        ),
+                        cached_input_tokens=_sum_optional_ints(
+                            [t.cached_input_tokens for t in toks]
+                        ),
+                        reasoning_tokens=_sum_optional_ints([t.reasoning_tokens for t in toks]),
+                        cached_included_in_input=all(t.cached_included_in_input for t in toks),
+                        reasoning_included_in_output=all(
+                            t.reasoning_included_in_output for t in toks
+                        ),
                     ),
                     simulator=TokenBreakdown(
                         input_tokens=None,
@@ -361,9 +331,9 @@ class RecordingProxyState:
                         reasoning_included_in_output=True,
                     ),
                 )
-                if has_tokens
-                else None
-            )
+            else:
+                usage_ledgers = None
+            has_cost = bool(assistant_steps) and bucket.all_steps_priced
             pricing_ver = self._pricing.pricing_version if self._pricing else "unpriced"
             cost_snap = (
                 RuntimeCostSnapshot(
@@ -373,7 +343,7 @@ class RecordingProxyState:
                     simulator_cost_usd=None,
                     infra_retry_cost_usd=None,
                 )
-                if bucket.has_priced_usage
+                if has_cost
                 else None
             )
             if bucket.step_timings:
@@ -408,6 +378,20 @@ class RecordingProxyState:
             trajectories.append(
                 TrajectoryIR.model_validate(self._sanitize(traj.model_dump(mode="json")))
             )
+        bundle_spend: float | None
+        if not trajectories:
+            bundle_spend = 0.0
+        elif all(t.runtime_cost_snapshot is not None for t in trajectories):
+            bundle_spend = round(
+                sum(
+                    t.runtime_cost_snapshot.agent_cost_usd
+                    for t in trajectories
+                    if t.runtime_cost_snapshot is not None
+                ),
+                8,
+            )
+        else:
+            bundle_spend = None
         bundle = EvalBundle(
             trajectories=trajectories,
             execution_metadata=self._sanitize(
@@ -415,7 +399,7 @@ class RecordingProxyState:
                     "source": "agenteval_proxy",
                     "auth_mode": "inject" if self._real_key else "passthrough",
                     "pricing_version": self._pricing.pricing_version if self._pricing else None,
-                    "total_spend_usd": round(self.total_spend_usd, 8),
+                    "total_spend_usd": bundle_spend,
                     "step_timings": timings,
                     "redacted": True,
                 }
@@ -450,7 +434,7 @@ class RecordingProxyState:
             "html_out": html_path,
             "traces": len(bundle.trajectories),
             "steps": sum(len(t.steps) for t in bundle.trajectories),
-            "spend_usd": round(self.total_spend_usd, 8),
+            "spend_usd": (None if self.has_unknown_cost else round(self.total_spend_usd, 8)),
         }
 
     def stats(self) -> dict[str, Any]:
@@ -459,9 +443,46 @@ class RecordingProxyState:
             "mode": "inject" if self._real_key else "passthrough",
             "traces": len(self._traces),
             "steps": sum(len(b.steps) for b in self._traces.values()),
-            "spend_usd": round(self.total_spend_usd, 8),
+            "spend_usd": None if self.has_unknown_cost else round(self.total_spend_usd, 8),
             "budget_limit_usd": self.config.max_budget_usd,
         }
+
+
+def _resolve_auth_headers(
+    request: Request,
+    state: RecordingProxyState,
+    config: ProxyConfig,
+    protocol: str,
+) -> tuple[dict[str, str] | None, JSONResponse | None]:
+    bearer = _strip_bearer(request.headers.get("authorization"))
+    x_api_key = request.headers.get("x-api-key")
+    x_key = x_api_key.strip() if isinstance(x_api_key, str) and x_api_key.strip() else None
+    headers = {"Content-Type": "application/json"}
+    if protocol == "messages":
+        headers["anthropic-version"] = request.headers.get("anthropic-version") or "2023-06-01"
+    if state._real_key is not None:
+        if bearer and x_key and bearer != x_key:
+            return None, JSONResponse(
+                status_code=401, content={"error": {"message": "conflicting proxy credentials"}}
+            )
+        token = x_key or bearer
+        if not token or not secrets.compare_digest(token, config.placeholder_token or ""):
+            return None, JSONResponse(
+                status_code=401,
+                content={"error": {"message": "invalid proxy placeholder token"}},
+            )
+        if protocol == "messages":
+            headers["x-api-key"] = state._real_key
+        else:
+            headers["Authorization"] = f"Bearer {state._real_key}"
+    else:
+        state._remember_secret(bearer)
+        state._remember_secret(x_key)
+        if protocol == "messages" and x_key:
+            headers["x-api-key"] = x_key
+        elif bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+    return headers, None
 
 
 def create_proxy_app(
@@ -505,31 +526,34 @@ def create_proxy_app(
             if config.auto_flush:
                 state.flush()
 
-    async def _handle_chat(request: Request) -> Response:
-        if config.max_budget_usd is not None and state.total_spend_usd >= config.max_budget_usd:
-            msg = (
-                f"agenteval proxy budget exceeded "
-                f"(${state.total_spend_usd:.6f} >= ${config.max_budget_usd:.6f})"
+    async def _handle_request(request: Request) -> Response:
+        protocol = detect_protocol(request.url.path)
+        if protocol is None:
+            return JSONResponse(status_code=404, content={"error": {"message": "unknown path"}})
+        try:
+            target_url = resolve_upstream_url(config.upstream_url, protocol)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"error": {"message": str(exc)}})
+        if config.max_budget_usd is not None and (
+            state.has_unknown_cost or state.total_spend_usd >= config.max_budget_usd
+        ):
+            detail = (
+                "unknown prior step cost (fail-closed)"
+                if state.has_unknown_cost
+                else f"${state.total_spend_usd:.6f} >= ${config.max_budget_usd:.6f}"
             )
             return JSONResponse(
-                status_code=429, content={"error": {"message": msg, "type": "budget_exceeded"}}
+                status_code=429,
+                content={
+                    "error": {
+                        "message": f"agenteval proxy budget exceeded ({detail})",
+                        "type": "budget_exceeded",
+                    }
+                },
             )
-
-        incoming_auth = request.headers.get("authorization")
-        incoming_token = _strip_bearer(incoming_auth)
-        if state._real_key is not None:
-            if not incoming_token or not secrets.compare_digest(
-                incoming_token, config.placeholder_token or ""
-            ):
-                return JSONResponse(
-                    status_code=401,
-                    content={"error": {"message": "invalid proxy placeholder token"}},
-                )
-            outbound_auth = f"Bearer {state._real_key}"
-        else:
-            state._remember_secret(incoming_token)
-            outbound_auth = incoming_auth or ""
-
+        headers, auth_err = _resolve_auth_headers(request, state, config, protocol)
+        if auth_err is not None or headers is None:
+            return auth_err  # type: ignore[return-value]
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
@@ -541,21 +565,45 @@ def create_proxy_app(
                 status_code=400,
                 content={"error": {"message": "request body must be a JSON object"}},
             )
-
         outbound_body = dict(body)
         if config.omit_reasoning_effort:
             outbound_body.pop("reasoning_effort", None)
         model = str(outbound_body.get("model") or "unknown")
-        raw_msgs = outbound_body.get("messages")
-        messages_list = (
-            [m for m in raw_msgs if isinstance(m, Mapping)] if isinstance(raw_msgs, list) else []
-        )
-        trace_id = _derive_trace_id(
-            request.headers.get("x-agenteval-trace-id"), model, messages_list
-        )
-        headers = {"Content-Type": "application/json"}
-        if outbound_auth:
-            headers["Authorization"] = outbound_auth
+        if protocol == "messages":
+            messages_list: list[Mapping[str, Any]] = normalize_anthropic_messages(outbound_body)
+        elif protocol == "responses":
+            messages_list = normalize_responses_input(outbound_body)
+        else:
+            raw_msgs = outbound_body.get("messages")
+            messages_list = (
+                [m for m in raw_msgs if isinstance(m, Mapping)]
+                if isinstance(raw_msgs, list)
+                else []
+            )
+        prev_resp_id = outbound_body.get("previous_response_id")
+        explicit_trace_header = request.headers.get("x-agenteval-trace-id")
+        async with state._lock:
+            linked_trace = (
+                state._response_to_trace.get(str(prev_resp_id))
+                if protocol == "responses" and isinstance(prev_resp_id, str) and prev_resp_id
+                else None
+            )
+            if linked_trace is None:
+                linked_trace = state._find_trace_by_tool_outputs(messages_list)
+            if explicit_trace_header:
+                trace_id = _derive_trace_id(explicit_trace_header, model, messages_list)
+            elif linked_trace:
+                trace_id = linked_trace
+            else:
+                known_ids = set(state._traces) | state._reserved_trace_ids
+                trace_id = _derive_trace_id(
+                    None,
+                    model,
+                    messages_list,
+                    existing_ids=known_ids,
+                    has_continuation_link=False,
+                )
+            state._reserved_trace_ids.add(trace_id)
         start_ns = time.perf_counter_ns()
 
         if outbound_body.get("stream") is not True:
@@ -563,36 +611,50 @@ def create_proxy_app(
                 async with httpx.AsyncClient(
                     timeout=config.request_timeout_s, transport=state._transport
                 ) as client:
-                    resp = await client.post(
-                        config.upstream_url, headers=headers, json=outbound_body
-                    )
+                    resp = await client.post(target_url, headers=headers, json=outbound_body)
             except httpx.HTTPError as exc:
                 err_msg = state._active_redactor().redact_text(type(exc).__name__)
                 await _record_error(trace_id, model, messages_list, start_ns, err_msg)
                 return JSONResponse(status_code=502, content={"error": {"message": err_msg}})
-
             total_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
             try:
                 data = resp.json()
             except Exception:  # noqa: BLE001
                 data = None
             if resp.status_code == 200 and isinstance(data, Mapping):
-                choice_msg = ((data.get("choices") or [{}])[0]).get("message") or {}
-                tcs = choice_msg.get("tool_calls") or []
+                if protocol == "messages":
+                    p = parse_anthropic_response(data)
+                elif protocol == "responses":
+                    p = parse_responses_payload(data)
+                else:
+                    choice_msg = ((data.get("choices") or [{}])[0]).get("message") or {}
+                    tcs = choice_msg.get("tool_calls") or []
+                    p = {
+                        "response_id": str(data["id"]) if data.get("id") else None,
+                        "content": choice_msg.get("content")
+                        if isinstance(choice_msg.get("content"), str)
+                        else None,
+                        "reasoning_summary": (
+                            choice_msg.get("reasoning_content") or choice_msg.get("reasoning")
+                        ),
+                        "tool_calls": tcs if isinstance(tcs, list) else [],
+                        "usage": extract_usage(data.get("usage")),
+                        "cache_write_tokens": None,
+                        "completed": True,
+                    }
                 async with state._lock:
                     state._record_step(
                         trace_id=trace_id,
                         model=model,
                         messages=messages_list,
-                        content=choice_msg.get("content")
-                        if isinstance(choice_msg.get("content"), str)
-                        else None,
-                        reasoning_summary=(
-                            choice_msg.get("reasoning_content") or choice_msg.get("reasoning")
-                        ),
-                        tool_calls=tcs if isinstance(tcs, list) else [],
-                        usage=extract_usage(data.get("usage")),
+                        content=p["content"],
+                        reasoning_summary=p["reasoning_summary"],
+                        tool_calls=p["tool_calls"],
+                        usage=p["usage"],
+                        cache_write_tokens=p.get("cache_write_tokens"),
+                        response_id=p.get("response_id"),
                         duration_ms=total_ms,
+                        error_message=None if p.get("completed", True) else "incomplete response",
                     )
                     if config.auto_flush:
                         state.flush()
@@ -607,20 +669,23 @@ def create_proxy_app(
             )
             return JSONResponse(status_code=resp.status_code, content=safe_body)
 
-        # Streaming SSE passthrough (zero blocking accumulation)
-        collector = SSECollector(start_ns)
+        # Streaming SSE passthrough
+        collector: Any
+        if protocol == "messages":
+            collector = AnthropicSSECollector(start_ns)
+        elif protocol == "responses":
+            collector = ResponsesSSECollector(start_ns)
+        else:
+            collector = SSECollector(start_ns)
         client = httpx.AsyncClient(timeout=config.request_timeout_s, transport=state._transport)
         try:
-            req = client.build_request(
-                "POST", config.upstream_url, headers=headers, json=outbound_body
-            )
+            req = client.build_request("POST", target_url, headers=headers, json=outbound_body)
             upstream_resp = await client.send(req, stream=True)
         except httpx.HTTPError as exc:
             await client.aclose()
             err_msg = state._active_redactor().redact_text(type(exc).__name__)
             await _record_error(trace_id, model, messages_list, start_ns, err_msg)
             return JSONResponse(status_code=502, content={"error": {"message": err_msg}})
-
         if upstream_resp.status_code != 200:
             raw_err = await upstream_resp.aread()
             await upstream_resp.aclose()
@@ -642,15 +707,20 @@ def create_proxy_app(
             return JSONResponse(status_code=upstream_resp.status_code, content=content_err)
 
         async def _stream_gen() -> AsyncIterator[bytes]:
+            stream_exc: str | None = None
             try:
                 async for chunk in upstream_resp.aiter_bytes():
                     collector.feed(chunk)
                     yield chunk
+            except Exception as exc:  # noqa: BLE001
+                stream_exc = state._active_redactor().redact_text(type(exc).__name__)
+                raise
             finally:
                 total_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
                 await upstream_resp.aclose()
                 await client.aclose()
                 parsed = collector.finalize(total_ms)
+                err_msg = stream_exc or parsed["error_message"]
                 async with state._lock:
                     state._record_step(
                         trace_id=trace_id,
@@ -660,10 +730,12 @@ def create_proxy_app(
                         reasoning_summary=parsed["reasoning_summary"],
                         tool_calls=parsed["tool_calls"],
                         usage=parsed["usage"],
+                        cache_write_tokens=parsed.get("cache_write_tokens"),
+                        response_id=parsed.get("response_id"),
                         duration_ms=total_ms,
                         ttft_ms=parsed["ttft_ms"],
                         tpot_ms=parsed["tpot_ms"],
-                        error_message=parsed["error_message"],
+                        error_message=err_msg,
                     )
                     if config.auto_flush:
                         state.flush()
@@ -675,8 +747,15 @@ def create_proxy_app(
             headers={"Cache-Control": "no-cache", "X-AgentEval-Trace-Id": trace_id},
         )
 
-    app.add_api_route("/v1/chat/completions", _handle_chat, methods=["POST"])
-    app.add_api_route("/chat/completions", _handle_chat, methods=["POST"])
+    for path in (
+        "/v1/chat/completions",
+        "/chat/completions",
+        "/v1/messages",
+        "/messages",
+        "/v1/responses",
+        "/responses",
+    ):
+        app.add_api_route(path, _handle_request, methods=["POST"])
     return app, state
 
 

@@ -27,6 +27,15 @@ from agent_eval_workbench.cli_cassette import (
 )
 from agent_eval_workbench.cli_common import CLIConfigError, parse_json_document
 from agent_eval_workbench.cli_gate_decision_point import execute_decision_point_gate
+from agent_eval_workbench.cli_gate_v15 import (
+    PR_COMMENT_MARKER,
+    append_bundle_pr_attribution,
+    compute_p95_latency_ms,
+    compute_trial_cohort_diff,
+    render_gate_markdown,
+    render_gate_table,
+    write_pr_comment_file,
+)
 from agent_eval_workbench.cli_run_cassette import _metadata_mismatch
 
 console = Console()
@@ -511,37 +520,82 @@ def execute_gate(
     min_pass_rate: float | None = None,
     max_inconclusive_rate: float | None = None,
     max_ungradable_rate: float | None = None,
+    max_dp_violation_regression: float | None = 0.05,
+    max_p95_latency_ms: float | None = None,
+    pr_comment_out: str | Path | None = None,
+    baseline_branch: str | None = None,
+    registry: str | Path | None = None,
 ) -> int:
     """Run absolute thresholds plus optional baseline regression diff gate."""
 
     del offline  # cassette verification is always deterministic/offline
     if k < 1:
         raise CLIConfigError("--k must be >= 1")
+    if baseline is not None and baseline_branch is not None:
+        raise CLIConfigError("--baseline and --baseline-branch are mutually exclusive")
+    if baseline_branch is not None and registry is None:
+        raise CLIConfigError("--baseline-branch requires --registry")
+    if max_p95_latency_ms is not None and (
+        isinstance(max_p95_latency_ms, bool) or max_p95_latency_ms <= 0
+    ):
+        raise CLIConfigError("--max-p95-latency-ms must be positive")
+    pr_out_path = Path(pr_comment_out) if pr_comment_out is not None else None
     cand_path, cand_doc = load_bundle_document(candidate_bundle)
     from agent_eval_workbench.analysis.formats import detect_metrics_format
 
     candidate_format = detect_metrics_format(cand_doc)
     if candidate_format == "decision_point_eval":
+        base_doc = None
+        if baseline_branch is not None and registry is not None:
+            from agent_eval_workbench.analysis.baseline_registry import resolve_baseline_artifact
+
+            resolved = resolve_baseline_artifact(
+                Path(registry),
+                candidate_path=cand_path,
+                candidate_doc=cand_doc,
+                artifact_type="decision_point_eval",
+                git_branch=baseline_branch,
+                k=k,
+            )
+            _, base_doc = load_bundle_document(resolved)
+        elif baseline is not None:
+            _, base_doc = load_bundle_document(baseline)
         return execute_decision_point_gate(
             cand_doc,
+            baseline_doc=base_doc,
             max_violation_rate=max_violation_rate,
             min_pass_rate=min_pass_rate,
             max_inconclusive_rate=max_inconclusive_rate,
             max_ungradable_rate=max_ungradable_rate,
+            max_dp_violation_regression=max_dp_violation_regression,
             markdown=markdown,
+            pr_comment_out=pr_out_path,
         )
     if candidate_format == "decision_point_benchmark":
         raise CLIConfigError(
             "gate expects decision_point_eval input, received decision_point_benchmark"
         )
     cand_data = extract_bundle_data(cand_path, cand_doc)
+    if baseline_branch is not None and registry is not None:
+        from agent_eval_workbench.analysis.baseline_registry import resolve_baseline_artifact
+
+        baseline = resolve_baseline_artifact(
+            Path(registry),
+            candidate_path=cand_path,
+            candidate_doc=cand_doc,
+            artifact_type="eval_bundle",
+            git_branch=baseline_branch,
+            k=k,
+        )
     baseline_data: BundleData | None = None
+    cohort_diff: dict[str, Any] | None = None
     if baseline is not None:
         base_path, base_doc = load_bundle_document(baseline)
         baseline_data = extract_bundle_data(base_path, base_doc)
         baseline_tasks = sorted({rec.task_id for rec in baseline_data.records})
         cohort = common_cohort_task_ids(baseline_data.records, cand_data.records, k)
         expected_total = len(baseline_tasks)
+        cohort_diff = compute_trial_cohort_diff(baseline_data.records, cand_data.records)
     else:
         cohort = sorted({rec.task_id for rec in cand_data.records})
         expected_total = len(cohort)
@@ -674,6 +728,27 @@ def execute_gate(
                 f"regression={regression_pp:.2f}pp <= {max_regression_pp:.2f}pp",
                 "<=",
             )
+    if max_p95_latency_ms is not None:
+        p95_ms, valid_n, total_n = compute_p95_latency_ms(cand_data.records)
+        if p95_ms is None:
+            add_check(
+                "p95_latency_ms",
+                None,
+                max_p95_latency_ms,
+                False,
+                f"p95_latency_ms unavailable (valid_latency_trials=0/{total_n})",
+                "<=",
+            )
+        else:
+            add_check(
+                "p95_latency_ms",
+                p95_ms,
+                max_p95_latency_ms,
+                p95_ms <= max_p95_latency_ms,
+                f"p95_latency_ms={p95_ms:.2f} <= {max_p95_latency_ms:.2f} "
+                f"(valid_latency_trials={valid_n}/{total_n})",
+                "<=",
+            )
     passed = all(item["status"] == "pass" for item in checks)
     failures = [item for item in checks if item["status"] != "pass"]
     payload = {
@@ -689,12 +764,21 @@ def execute_gate(
             "max_regression_pp": max_regression_pp,
             "max_cost_per_solved": max_cost_per_solved,
             "max_guardrail_violations": max_guardrail_violations,
+            "max_p95_latency_ms": max_p95_latency_ms,
         },
     }
-    if markdown:
-        typer.echo(_gate_markdown(payload))
+    if markdown or pr_out_path is not None:
+        md_text = render_gate_markdown(payload, _fmt)
+        if cohort_diff is not None:
+            md_lines = md_text.splitlines()
+            append_bundle_pr_attribution(md_lines, cohort_diff)
+            md_text = "\n".join(md_lines)
+        if pr_out_path is not None:
+            write_pr_comment_file(pr_out_path, f"{PR_COMMENT_MARKER}\n{md_text}")
+        if markdown:
+            typer.echo(md_text)
     else:
-        console.print(_gate_table(payload))
+        console.print(render_gate_table(payload, _fmt))
         typer.echo("GATE PASS" if passed else "GATE FAIL")
         if failures:
             typer.echo("gate_failure: " + "; ".join(item["detail"] for item in failures), err=True)
@@ -704,38 +788,3 @@ def execute_gate(
             err=True,
         )
     return 0 if passed else 1
-
-
-def _gate_markdown(payload: Mapping[str, Any]) -> str:
-    lines = [
-        f"## Gate Summary (k={payload['k']}, pass^k)",
-        "",
-        "| Check | Value | Threshold | Status | Detail |",
-        "| --- | --- | --- | --- | --- |",
-    ]
-    for item in payload["checks"]:
-        lines.append(
-            f"| {item['name']} | {_fmt(item['value'])} | "
-            f"{item['operator']} {_fmt(item['threshold'])} | "
-            f"{item['status'].upper()} | {item['detail']} |"
-        )
-    lines.extend(["", f"Overall: **{str(payload['status']).upper()}**"])
-    return "\n".join(lines)
-
-
-def _gate_table(payload: Mapping[str, Any]) -> Table:
-    table = Table(title=f"Gate Summary (k={payload['k']})")
-    table.add_column("Check")
-    table.add_column("Value")
-    table.add_column("Threshold")
-    table.add_column("Status")
-    table.add_column("Detail")
-    for item in payload["checks"]:
-        table.add_row(
-            str(item["name"]),
-            _fmt(item["value"]),
-            f"{item['operator']} {_fmt(item['threshold'])}",
-            str(item["status"]).upper(),
-            str(item["detail"]),
-        )
-    return table

@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 
 from agent_eval_workbench import __version__
+from agent_eval_workbench.cli_baseline import baseline_app
 from agent_eval_workbench.cli_bundle_cmd import execute_bundle, execute_view
 from agent_eval_workbench.cli_calibrate import execute_calibrate
 from agent_eval_workbench.cli_common import run_guarded
@@ -319,6 +320,18 @@ def view_cmd(
     annotations_out: Annotated[
         Path | None, typer.Option("--annotations-out", help="Annotations JSONL output path.")
     ] = None,
+    blind_queue: Annotated[
+        Path | None,
+        typer.Option("--blind-queue", help="Enable blind-mode UI reading only this queue JSON."),
+    ] = None,
+    blind_out: Annotated[
+        Path | None,
+        typer.Option("--blind-out", help="Independent filled blind queue JSON output path."),
+    ] = None,
+    registry: Annotated[
+        Path | None,
+        typer.Option("--registry", help="Optional SQLite baseline registry for Trend tab."),
+    ] = None,
     no_browser: Annotated[
         bool, typer.Option("--no-browser", help="Do not open a browser window.")
     ] = False,
@@ -331,6 +344,9 @@ def view_cmd(
             port=port,
             host=host,
             annotations_out=annotations_out,
+            blind_queue=blind_queue,
+            blind_out=blind_out,
+            registry=registry,
             no_browser=no_browser,
         )
 
@@ -386,6 +402,35 @@ def gate_cmd(
         float | None,
         typer.Option("--max-ungradable-rate", help="Decision-point gate: max ungradable rate."),
     ] = None,
+    max_dp_violation_regression: Annotated[
+        float | None,
+        typer.Option(
+            "--max-dp-violation-regression",
+            help="Decision-point gate: max allowed violation rate increase vs baseline.",
+        ),
+    ] = 0.05,
+    max_p95_latency_ms: Annotated[
+        float | None,
+        typer.Option(
+            "--max-p95-latency-ms",
+            help="EvalBundle gate: max per-trial P95 latency in ms.",
+        ),
+    ] = None,
+    pr_comment_out: Annotated[
+        Path | None,
+        typer.Option("--pr-comment-out", help="Write GFM PR comment attribution summary to path."),
+    ] = None,
+    baseline_branch: Annotated[
+        str | None,
+        typer.Option(
+            "--baseline-branch",
+            help="Resolve latest passing baseline on git branch from --registry.",
+        ),
+    ] = None,
+    registry: Annotated[
+        Path | None,
+        typer.Option("--registry", help="SQLite baseline registry DB path."),
+    ] = None,
 ) -> None:
     """Evaluate CI quality and FinOps thresholds, returning exit code 0 or 1."""
 
@@ -407,6 +452,11 @@ def gate_cmd(
             min_pass_rate=min_pass_rate,
             max_inconclusive_rate=max_inconclusive_rate,
             max_ungradable_rate=max_ungradable_rate,
+            max_dp_violation_regression=max_dp_violation_regression,
+            max_p95_latency_ms=max_p95_latency_ms,
+            pr_comment_out=pr_comment_out,
+            baseline_branch=baseline_branch,
+            registry=registry,
         )
 
     run_guarded(action)
@@ -600,10 +650,24 @@ def label_dp_cmd(
     overwrite: Annotated[
         bool, typer.Option("--overwrite", help="Reset existing --out calibration records.")
     ] = False,
+    merge: Annotated[
+        list[Path] | None,
+        typer.Option("--merge", help="Safely merge multiple 1.3.0 calibration label JSON files."),
+    ] = None,
 ) -> None:
     """Double-blind interactive or export/import decision-point calibration labeling."""
 
     def action() -> int:
+        if merge:
+            import json as _json
+
+            from agent_eval_workbench.analysis.baseline_registry import (
+                merge_calibration_label_files,
+            )
+
+            records = merge_calibration_label_files(merge, out)
+            typer.echo(_json.dumps({"out": str(out), "records": len(records)}, sort_keys=True))
+            return 0
         return execute_label_dp(
             benchmark=benchmark,
             eval_paths=eval_paths,
@@ -703,6 +767,7 @@ def proxy_cmd(
 
 app.command("mcp")(mcp_cmd)
 app.add_typer(skills_app, name="skills")
+app.add_typer(baseline_app, name="baseline")
 
 
 def main() -> None:
