@@ -24,6 +24,7 @@ EXPECTED_TOOLS = {
     "get_state_diff",
     "verify_citations",
     "get_decision_point_report",
+    "validate_retro_patch",
 }
 FORBIDDEN_PRIVILEGE_PARAMS = {
     "allow_live",
@@ -143,7 +144,7 @@ def test_real_stdio_mcp_subprocess_round_trip(tmp_path: Path) -> None:
 
         _send_rpc(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-        # 2. list_tools (8 tools, zero privilege-escalation params)
+        # 2. list_tools (9 tools, zero privilege-escalation params)
         _send_rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools_resp = _read_rpc(proc)
         tools = tools_resp["result"]["tools"]

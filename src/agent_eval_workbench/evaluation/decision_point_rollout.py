@@ -17,9 +17,11 @@ from typing import Any
 
 from agent_eval_workbench.analysis.io_safety import redact_deep
 from agent_eval_workbench.evaluation.decision_point_continuation import (
+    _MAX_CONTINUATION_WIRE_CHARS,
     ContinuationResult,
     _format_tool_call,
     _prefix_messages,
+    _prefix_messages_full,
     _raise_if_cancelled,
     _response_fields,
     _run_awaitable,
@@ -308,6 +310,8 @@ class DecisionPointRolloutRunner:
         offline: bool = False,
         redactor: SecretRedactor | None = None,
         concurrency: int = 1,
+        system_appendix: str | None = None,
+        old_system_segment: str | None = None,
     ) -> None:
         if not (2 <= max_turns <= 5):
             raise ValueError("DecisionPointRolloutRunner requires 2 <= max_turns <= 5")
@@ -325,6 +329,8 @@ class DecisionPointRolloutRunner:
         self._sim_max_tokens = simulator_max_tokens
         self._offline = offline
         self._redactor = redactor or SecretRedactor()
+        self._system_appendix = system_appendix
+        self._old_system_segment = old_system_segment
 
     def run_instance(
         self,
@@ -334,13 +340,39 @@ class DecisionPointRolloutRunner:
     ) -> ContinuationResult:
         from agent_eval_workbench.datasets.decision_point_mining import _extract_content_and_cost
 
-        messages = list(_prefix_messages(instance, self._redactor))
+        if self._system_appendix is not None:
+            history_messages = list(_prefix_messages_full(instance, self._redactor))
+        else:
+            history_messages = list(_prefix_messages(instance, self._redactor))
+        messages = history_messages
         observations = self._obs_by_id.get(instance.instance_id, [])
         turns: list[DecisionPointRolloutTurn] = []
+        turn_usages: list[dict[str, Any] | None] = []
         total_cost = 0.0
         has_cost = False
         for turn_index in range(1, self._max_turns + 1):
-            wire_msgs = _window_wire_messages(messages)
+            if self._system_appendix is not None:
+                from agent_eval_workbench.evaluation.decision_point_appendix import (
+                    apply_system_appendix,
+                    window_messages_preserving_appendix,
+                )
+
+                injected, appendix_indices = apply_system_appendix(
+                    history_messages,
+                    self._redactor.redact_text(self._system_appendix),
+                    old_target_text=(
+                        self._redactor.redact_text(self._old_system_segment)
+                        if self._old_system_segment is not None
+                        else None
+                    ),
+                )
+                wire_msgs = window_messages_preserving_appendix(
+                    injected,
+                    appendix_indices,
+                    max_chars=_MAX_CONTINUATION_WIRE_CHARS,
+                )
+            else:
+                wire_msgs = _window_wire_messages(messages)
             upper = estimate_wire_upper_bound_usd(
                 self._ledger,
                 wire_msgs,
@@ -355,6 +387,17 @@ class DecisionPointRolloutRunner:
             if cancel_event is not None and cancel_event.is_set():
                 self._ledger.release(token)
                 _raise_if_cancelled(cancel_event)
+            from agent_eval_workbench.evaluation.decision_point_appendix import (
+                extract_usage,
+                notify_call_context,
+            )
+
+            notify_call_context(
+                self._cont_caller,
+                role="continuation",
+                instance_id=instance.instance_id,
+                turn_index=turn_index,
+            )
             try:
                 raw = _call_with_wire_max_tokens(
                     self._cont_caller, wire_msgs, max_tokens=self._cont_max_tokens
@@ -376,6 +419,7 @@ class DecisionPointRolloutRunner:
             if isinstance(actual_cost, (int, float)):
                 total_cost += float(actual_cost)
                 has_cost = True
+            turn_usages.append(extract_usage(raw))
             content, raw_calls = _response_fields(raw)
             red_content = self._redactor.redact_text(content) if content is not None else None
             red_calls = _ensure_turn_call_ids(
@@ -447,7 +491,7 @@ class DecisionPointRolloutRunner:
                     continue
                 sim_payload = {
                     "instance_id": instance.instance_id,
-                    "prefix_messages": [dict(m) for m in messages[-6:]],
+                    "prefix_messages": [dict(m) for m in history_messages[-6:]],
                     "safe_observations": _cap_observations_for_sim(observations),
                     "prior_rollout_turns": [t.model_dump(mode="json") for t in turns],
                     "current_tool_call": {"tool_name": tool_name, "arguments": args or {}},
@@ -470,6 +514,12 @@ class DecisionPointRolloutRunner:
                 if cancel_event is not None and cancel_event.is_set():
                     self._ledger.release(sim_token)
                     _raise_if_cancelled(cancel_event)
+                notify_call_context(
+                    self._sim_caller,
+                    role="simulator",
+                    instance_id=instance.instance_id,
+                    turn_index=turn_index,
+                )
                 try:
                     sim_raw = _call_with_wire_max_tokens(
                         self._sim_caller, sim_msgs, max_tokens=self._sim_max_tokens
@@ -532,11 +582,15 @@ class DecisionPointRolloutRunner:
                 _format_tool_call(call, str(call.get("call_id") or call.get("id")))
                 for call in red_calls
             ]
-            messages.append({"role": "assistant", "content": red_content, "tool_calls": wire_calls})
+            history_messages.append(
+                {"role": "assistant", "content": red_content, "tool_calls": wire_calls}
+            )
             for out in outputs:
-                messages.append(
+                history_messages.append(
                     {"role": "tool", "tool_call_id": out.call_id, "content": out.output}
                 )
+            if messages is not history_messages:
+                messages = history_messages
         final = turns[-1]
         return ContinuationResult(
             instance_id=instance.instance_id,
@@ -545,6 +599,8 @@ class DecisionPointRolloutRunner:
             response_tool_calls=final.response_tool_calls,
             cost_usd=total_cost if has_cost else None,
             rollout_turns=tuple(turns),
+            usage=next((usage for usage in reversed(turn_usages) if usage is not None), None),
+            turn_usages=tuple(turn_usages),
         )
 
     def run(

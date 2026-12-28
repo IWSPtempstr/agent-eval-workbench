@@ -151,8 +151,10 @@ def test_ci_baseline_positive_controls_and_readonly_invariance() -> None:
     assert len(slc["steps"]) >= 1
 
     cit = verify_citations(str(CI_BASELINE), [{"trace_id": tid, "step_index": 0}])
-    assert cit["all_valid"] is True
-    assert cit["valid_count"] == 1
+    assert cit["all_valid"] is False
+    assert cit["valid_count"] == 0 and cit["invalid_count"] == 1
+    assert cit["results"][0]["reason"] == "missing_quote"
+    assert verify_citations(str(CI_BASELINE), [])["all_valid"] is False
 
     assert CI_BASELINE.stat().st_mtime_ns == stat_before
     assert hashlib.sha256(CI_BASELINE.read_bytes()).hexdigest() == sha_before

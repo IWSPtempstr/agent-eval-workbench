@@ -122,7 +122,7 @@ agenteval view runs/ --host 127.0.0.1 --blind-queue runs/blind.json --blind-out 
 
 ## 4. MCP Note & Security Redlines
 
-- To start the 8-tool pure read-only diagnostic MCP server, run `agenteval mcp` (optionally `--root-dir DIR`). No live execution or budget arguments are exposed.
+- To start the 9-tool pure read-only diagnostic MCP server, run `agenteval mcp` (optionally `--root-dir DIR`). No live execution or budget arguments are exposed.
 - **Never** print, read into prompts, log, hardcode, or commit `.env` contents, `OPENAI_API_KEY`, or `Bearer` tokens.
 - Prefer `--inject-key-env` when running `agenteval proxy` so real credentials never enter the target agent process.
 - Keep `runs/` and raw caches out of Git. Check `git status --short` before committing derived reports.

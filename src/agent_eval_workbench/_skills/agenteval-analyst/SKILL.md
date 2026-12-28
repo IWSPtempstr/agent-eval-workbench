@@ -57,7 +57,23 @@ Follow this order on every analysis:
 - **v1.5 gate & trial attribution**: interpret `ΔCPS` and newly failing trials strictly over the aligned `(task_id, trial_index)` cohort using `benchmark_passed`, quote `First Faulty Step` only from the failing candidate trial (`unknown` if absent), and report any `calibration_staleness` warnings alongside same-metric (`RG` vs `raw`) regression comparisons.
 - **Anchor recall blind spot**: anchor scripts only detect patterns implementable under the restricted AST allowlist; absence of an anchor hit or a low violation rate does not prove the behavior never occurred. State this recall limitation alongside benchmark/evaluation conclusions.
 
-## 3. MCP Tool Reference (8 Pure Read-Only Tools)
+## 2c. Mode B: Controlled Retrospective Patching
+
+Use Mode B only when a cited, trusted failure can be fixed by editing ONE operator-allowlisted instruction file (`SKILL.md`, `CLAUDE.md`, or `prompts/*.md|txt`). The analyst proposes; the protected operator kernel decides.
+
+1. **Bind the same failure first (Law 5)** — pass a non-empty `verified_citations` list (every quote re-verified on the locked bundle bytes) and one trusted `AttributionResult` matching the same `source_bundle_sha256`, `trace_id`, `cut_step_index`, `attribution_fingerprint`, and benchmark instance. Reject `inconclusive` attribution, cross-trace/cross-step stitching, ambiguous candidates, `L3`/`L4` layers, and `knowledge`; L1/L2 `reasoning` / `verification` / `distractor` are the only auto-patchable dimensions. Route rejected cases to a human todo instead of forcing a patch.
+2. **Preview and validate without writing**:
+   - `agenteval retro preview --policy <operator_policy.json> --patch <patch.json>` renders deterministic LF-normalized bytes and a redacted diff (`patch_sha256`, `projected_file_sha256`).
+   - `agenteval retro validate --policy <policy> --patch <patch> --bundle <bundle> --benchmark <benchmark>` enforces Law 3 (absolute line/char caps, net-growth cap, strict reduction on every dimension already `>= 90%` of its cap) and Law 4 (exact relative allowlist, protected-path exclusion, no secrets).
+   - `validate_retro_patch` MCP tool runs the same checks read-only; never write files or bypass the policy.
+3. **Paired verification and issuance**:
+   - `agenteval retro verify --policy <policy> --patch <patch> --benchmark <benchmark> --bundle <bundle> --model <evaluated-model> --out-evidence <evidence.json> --offline --cassette <strict.json>` runs baseline (old target text) and candidate (new target text) arms with faithful `role == "system"` injection only, strict full-request cassette matching, sealed per-turn continuation usage, and `evaluated_model`-only pricing. `eval-dp --system-appendix <file>` exposes the same isolated single-arm intervention without touching simulator or judge inputs.
+   - The paired gate rejects zero-pass arms (`cps_status="unsolved"`), missing/placeholder usage or pricing, coverage regression, baseline-fail-to-ungradable, missing cited fail-to-pass flip, violation/pass-rate regression, and `ΔCPS = cand_cps - base_cps > max_delta_cps`. Only a PASS issues an `issued_evidence` anchor and sealed `PromotionEvidenceBundle`.
+4. **Atomic promotion**:
+   - `agenteval retro apply --policy <policy> --patch <patch> --evidence <evidence.json>` holds `<registry>.lock`, reconciles pending journals first, checks the committed head, re-renders bytes in memory, verifies every issued field and current `policy_sha256`, recomputes the gate, enforces monotonic `target_generation`, then journals `pending` → fsynced `0600` backup → fsynced temp hash check → live `(dev,ino,size,sha256)` recheck → `os.replace` → parent-dir `fsync` → `committed`.
+   - `--allow-stale` relaxes only generation equality and records `stale_override=1`; the new generation is always `current + 1`. Never attempt to apply untrusted evidence, a different patch, a copied/parallel registry, or a revoked policy.
+
+## 3. MCP Tool Reference (9 Pure Read-Only Tools)
 
 | Tool | Public Parameters | Purpose |
 |---|---|---|
@@ -69,6 +85,7 @@ Follow this order on every analysis:
 | `get_state_diff` | `bundle_path`, `trace_id` | `terminal_state_diff`, `guardrail_violated`, state hashes |
 | `verify_citations` | `bundle_path`, `citations` | Strict anti-hallucination check on `trace_id`/`step_index`/`quote` |
 | `get_decision_point_report` | `path` | Read-only redacted decision-point benchmark/evaluation report with dual-axis metrics and calibration |
+| `validate_retro_patch` | `patch_path`, `policy_path`, `bundle_path`, `benchmark_path` | Read-only Law 3/4/5 validation of one single-target `RetroPatch` (never writes) |
 
 ## 4. Recommended Output Structure
 

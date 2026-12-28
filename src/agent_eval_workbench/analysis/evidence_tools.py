@@ -302,7 +302,7 @@ def verify_citations(
         return redact_deep(
             {
                 "status": "ok",
-                "all_valid": True,
+                "all_valid": False,
                 "valid_count": 0,
                 "invalid_count": 0,
                 "results": [],
@@ -336,7 +336,7 @@ def verify_citations(
         elif step_index not in traces[trace_id].steps_by_index:
             valid, reason = False, "step_not_found"
         elif quote is None:
-            reason = "step_exists_quote_omitted"
+            valid, reason = False, "missing_quote"
         elif not isinstance(quote, str):
             valid, reason = False, "invalid_quote"
         else:

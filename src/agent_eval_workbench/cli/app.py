@@ -56,6 +56,7 @@ def _register_commands() -> None:
     )
     from agent_eval_workbench.cli.baseline import baseline_app
     from agent_eval_workbench.cli.mcp import mcp_cmd
+    from agent_eval_workbench.cli.retro import retro_app
     from agent_eval_workbench.cli.skills import skills_app
 
     for module in (ingest, diff, bundle, view, gate, mine, eval_dp, label_dp, proxy):
@@ -63,6 +64,7 @@ def _register_commands() -> None:
     app.command("mcp")(mcp_cmd)
     app.add_typer(skills_app, name="skills")
     app.add_typer(baseline_app, name="baseline")
+    app.add_typer(retro_app, name="retro")
 
 
 _register_commands()

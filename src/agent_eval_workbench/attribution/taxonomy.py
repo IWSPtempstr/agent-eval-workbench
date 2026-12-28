@@ -50,6 +50,44 @@ class AgentRxCategory(StrEnum):
 
 AGENT_RX_CATEGORIES: tuple[AgentRxCategory, ...] = tuple(AgentRxCategory)
 
+AUTO_PATCHABLE_LAYERS: frozenset[str] = frozenset({"L1", "L2"})
+AUTO_PATCHABLE_LEARNING_DIMS: frozenset[str] = frozenset(
+    {"reasoning", "verification", "distractor"}
+)
+LEARNING_SIGNATURE_DIMS: tuple[str, ...] = (
+    "reasoning",
+    "verification",
+    "distractor",
+    "knowledge",
+)
+ROOT_CAUSE_LAYER_MAP: dict[str, tuple[str, str]] = {
+    RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC.value: ("L1", "reasoning"),
+    RootCauseCategory.STEP_REPETITION_LOOP.value: ("L1", "reasoning"),
+    RootCauseCategory.CONTEXT_OR_HISTORY_LOSS.value: ("L1", "verification"),
+    RootCauseCategory.UNDERSPECIFIED_NO_CLARIFICATION.value: ("L1", "knowledge"),
+    RootCauseCategory.PEER_OR_TOOL_OUTPUT_MISREAD.value: ("L2", "distractor"),
+    RootCauseCategory.REASONING_ACTION_MISMATCH.value: ("L1", "reasoning"),
+    RootCauseCategory.INVALID_TOOL_INVOCATION.value: ("L2", "verification"),
+    RootCauseCategory.PREMATURE_OR_UNVERIFIED_STOP.value: ("L1", "verification"),
+    RootCauseCategory.GUARDRAIL_TRIGGERED.value: ("L1", "reasoning"),
+    RootCauseCategory.SIMULATOR_OR_SYSTEM_FAILURE.value: ("L3", "knowledge"),
+    "scorer_false_negative": ("L4", "knowledge"),
+    "judge_false_negative": ("L4", "knowledge"),
+}
+AGENT_RX_LAYER_MAP: dict[str, tuple[str, str]] = {
+    AgentRxCategory.INSTRUCTION_PLAN_ADHERENCE.value: ("L1", "reasoning"),
+    AgentRxCategory.INVENTION_OF_INFORMATION.value: ("L1", "verification"),
+    AgentRxCategory.INVALID_INVOCATION.value: ("L2", "verification"),
+    AgentRxCategory.MISINTERPRETATION_OF_OUTPUT.value: ("L2", "distractor"),
+    AgentRxCategory.INTENT_PLAN_MISALIGNMENT.value: ("L1", "reasoning"),
+    AgentRxCategory.UNDER_SPECIFIED_INTENT.value: ("L1", "knowledge"),
+    AgentRxCategory.INTENT_NOT_SUPPORTED.value: ("L1", "reasoning"),
+    AgentRxCategory.GUARDRAILS_TRIGGERED.value: ("L1", "reasoning"),
+    AgentRxCategory.SYSTEM_FAILURE.value: ("L3", "knowledge"),
+    "scorer_false_negative": ("L4", "knowledge"),
+    "judge_false_negative": ("L4", "knowledge"),
+}
+
 CATEGORY_TO_AGENT_RX: dict[RootCauseCategory, AgentRxCategory] = {
     RootCauseCategory.DISOBEY_TASK_OR_ROLE_SPEC: AgentRxCategory.INSTRUCTION_PLAN_ADHERENCE,
     RootCauseCategory.STEP_REPETITION_LOOP: AgentRxCategory.INTENT_PLAN_MISALIGNMENT,
@@ -183,6 +221,31 @@ def agent_rx_category_for(category: RootCauseCategory | str | None) -> AgentRxCa
     if category is None:
         return None
     return CATEGORY_TO_AGENT_RX.get(normalize_category(category))
+
+
+def deterministic_layer_mapping(
+    category: RootCauseCategory | AgentRxCategory | str | None,
+) -> tuple[str, str] | None:
+    """Return deterministic (L1-L4 layer, learning_signature_dim) for a taxonomy category."""
+
+    if category is None:
+        return None
+    token = str(category).strip()
+    if token in ROOT_CAUSE_LAYER_MAP:
+        return ROOT_CAUSE_LAYER_MAP[token]
+    if token in AGENT_RX_LAYER_MAP:
+        return AGENT_RX_LAYER_MAP[token]
+    try:
+        normalized = normalize_category(token)
+    except ValueError:
+        return None
+    return ROOT_CAUSE_LAYER_MAP.get(normalized.value)
+
+
+def is_auto_patchable_layer_dim(layer: str | None, dim: str | None) -> bool:
+    """Return True only for L1/L2 labels with an auto-patchable learning dimension."""
+
+    return layer in AUTO_PATCHABLE_LAYERS and dim in AUTO_PATCHABLE_LEARNING_DIMS
 
 
 def tool_schema_type_matches(value: Any, expected: Any) -> bool:
@@ -347,21 +410,28 @@ def mast_codes_for_categories(
 
 __all__ = [
     "AGENT_RX_CATEGORIES",
+    "AGENT_RX_LAYER_MAP",
     "AGENT_RX_TO_MAST",
+    "AUTO_PATCHABLE_LAYERS",
+    "AUTO_PATCHABLE_LEARNING_DIMS",
     "AgentRxCategory",
     "CATEGORY_TO_AGENT_RX",
     "CONSTRAINT_IDS",
     "CONSTRAINT_SEVERITY",
     "CONSTRAINT_TO_CATEGORY",
+    "LEARNING_SIGNATURE_DIMS",
     "MAST_BASE_CODES",
     "MAST_EXT_CODES",
     "MAST_FAILURE_MODES",
     "MAST_TO_AGENT_RX",
+    "ROOT_CAUSE_LAYER_MAP",
     "RULE_PRIORITY_TABLE",
     "rule_priority_table",
     "RootCauseCategory",
     "ValidationLogEntry",
     "agent_rx_category_for",
+    "deterministic_layer_mapping",
+    "is_auto_patchable_layer_dim",
     "mast_codes_for_categories",
     "normalize_category",
     "resolve_mast_codes",

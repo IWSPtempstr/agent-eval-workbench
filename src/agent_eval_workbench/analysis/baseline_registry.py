@@ -7,6 +7,7 @@ import json
 import sqlite3
 import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,41 @@ CREATE TABLE IF NOT EXISTS baseline_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_baseline_lookup
     ON baseline_runs(artifact_type, task_set_sha256, model, k, git_branch, gate_passed, created_at);
+CREATE TABLE IF NOT EXISTS issued_evidence (
+    evidence_sha256 TEXT PRIMARY KEY,
+    policy_sha256 TEXT NOT NULL,
+    patch_sha256 TEXT NOT NULL,
+    workspace_root_id TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    target_generation INTEGER NOT NULL,
+    prev_file_sha256 TEXT NOT NULL,
+    projected_file_sha256 TEXT NOT NULL,
+    benchmark_sha256 TEXT NOT NULL,
+    baseline_eval_sha256 TEXT NOT NULL,
+    candidate_eval_sha256 TEXT NOT NULL,
+    labels_sha256 TEXT NOT NULL,
+    evaluated_intervention_sha256 TEXT NOT NULL,
+    issued_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS patch_ledger (
+    ledger_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patch_id TEXT NOT NULL,
+    workspace_root_id TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    target_generation INTEGER NOT NULL,
+    prev_file_sha256 TEXT NOT NULL,
+    new_file_sha256 TEXT NOT NULL,
+    evidence_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','committed','rolled_back')),
+    stale_override INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_patch_committed_generation
+    ON patch_ledger(workspace_root_id, target_path, target_generation)
+    WHERE status = 'committed';
+CREATE INDEX IF NOT EXISTS idx_patch_target_status
+    ON patch_ledger(workspace_root_id, target_path, status, target_generation);
 """
 
 
@@ -423,12 +459,284 @@ def merge_calibration_label_files(sources: Sequence[Path], out_path: Path) -> li
     return result
 
 
+_ISSUED_EVIDENCE_FIELDS = (
+    "evidence_sha256",
+    "policy_sha256",
+    "patch_sha256",
+    "workspace_root_id",
+    "target_path",
+    "target_generation",
+    "prev_file_sha256",
+    "projected_file_sha256",
+    "benchmark_sha256",
+    "baseline_eval_sha256",
+    "candidate_eval_sha256",
+    "labels_sha256",
+    "evaluated_intervention_sha256",
+    "issued_at",
+)
+
+
+def initialize_retro_schema(db_path: Path) -> None:
+    """Create/incrementally upgrade issued_evidence and patch_ledger tables."""
+
+    conn = _connect(db_path)
+    conn.close()
+
+
+def record_issued_evidence(db_path: Path, row: Mapping[str, Any]) -> dict[str, Any]:
+    """Persist one trusted issuance anchor keyed by evidence_sha256."""
+
+    values = {field: row.get(field) for field in _ISSUED_EVIDENCE_FIELDS}
+    missing = [field for field, value in values.items() if value is None or value == ""]
+    if missing:
+        raise CLIConfigError(f"issued_evidence row missing fields: {', '.join(missing)}")
+    for field, value in values.items():
+        if isinstance(value, str):
+            _assert_no_secret_value(value, field)
+    conn = _connect(db_path)
+    try:
+        placeholders = ", ".join(f":{field}" for field in _ISSUED_EVIDENCE_FIELDS)
+        conn.execute(
+            f"INSERT INTO issued_evidence ({', '.join(_ISSUED_EVIDENCE_FIELDS)}) "
+            f"VALUES ({placeholders})",
+            values,
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        raise CLIConfigError(f"issued_evidence conflict: {exc}") from None
+    finally:
+        conn.close()
+    return dict(values)
+
+
+def get_issued_evidence(db_path: Path, evidence_sha256: str) -> dict[str, Any] | None:
+    """Look up one trusted issuance anchor by recomputed evidence digest."""
+
+    if not db_path.is_file():
+        return None
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM issued_evidence WHERE evidence_sha256 = ?", (evidence_sha256,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row is not None else None
+
+
+def get_committed_head(
+    db_path: Path, *, workspace_root_id: str, target_path: str
+) -> dict[str, Any] | None:
+    """Return the newest committed patch_ledger head for one target."""
+
+    if not db_path.is_file():
+        return None
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT * FROM patch_ledger
+            WHERE workspace_root_id = ? AND target_path = ? AND status = 'committed'
+            ORDER BY target_generation DESC, ledger_id DESC LIMIT 1
+            """,
+            (workspace_root_id, target_path),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row is not None else None
+
+
+def get_pending_ledger_rows(
+    db_path: Path, *, workspace_root_id: str, target_path: str
+) -> list[dict[str, Any]]:
+    """Return all unresolved pending journal rows for one target."""
+
+    if not db_path.is_file():
+        return []
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM patch_ledger
+            WHERE workspace_root_id = ? AND target_path = ? AND status = 'pending'
+            ORDER BY ledger_id ASC
+            """,
+            (workspace_root_id, target_path),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
+def patch_id_has_active_row(db_path: Path, patch_id: str) -> bool:
+    """Return True when a pending/committed ledger row already uses patch_id."""
+
+    if not db_path.is_file():
+        return False
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT 1 FROM patch_ledger
+            WHERE patch_id = ? AND status IN ('pending', 'committed') LIMIT 1
+            """,
+            (patch_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row is not None
+
+
+def insert_patch_ledger_row(
+    db_path: Path,
+    *,
+    patch_id: str,
+    workspace_root_id: str,
+    target_path: str,
+    target_generation: int,
+    prev_file_sha256: str,
+    new_file_sha256: str,
+    evidence_sha256: str,
+    status: str,
+    stale_override: int = 0,
+    created_at: str | None = None,
+    updated_at: str | None = None,
+) -> int:
+    """Insert one durable patch_ledger journal/ledger row; returns ledger_id."""
+
+    if status not in ("pending", "committed", "rolled_back"):
+        raise CLIConfigError(f"invalid patch_ledger status: {status}")
+    now = datetime.now(UTC).isoformat()
+    created = created_at or now
+    updated = updated_at or now
+    for field, value in (
+        ("patch_id", patch_id),
+        ("workspace_root_id", workspace_root_id),
+        ("target_path", target_path),
+        ("prev_file_sha256", prev_file_sha256),
+        ("new_file_sha256", new_file_sha256),
+        ("evidence_sha256", evidence_sha256),
+    ):
+        _assert_no_secret_value(value, field)
+    conn = _connect(db_path)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO patch_ledger (
+                patch_id, workspace_root_id, target_path, target_generation,
+                prev_file_sha256, new_file_sha256, evidence_sha256, status,
+                stale_override, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                patch_id,
+                workspace_root_id,
+                target_path,
+                int(target_generation),
+                prev_file_sha256,
+                new_file_sha256,
+                evidence_sha256,
+                status,
+                int(bool(stale_override)),
+                created,
+                updated,
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise CLIConfigError(f"patch_ledger conflict: {exc}") from None
+    finally:
+        conn.close()
+
+
+def update_patch_ledger_status(
+    db_path: Path, ledger_id: int, *, status: str, updated_at: str | None = None
+) -> None:
+    """Update one journal row status durably."""
+
+    if status not in ("pending", "committed", "rolled_back"):
+        raise CLIConfigError(f"invalid patch_ledger status: {status}")
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE patch_ledger SET status = ?, updated_at = ? WHERE ledger_id = ?",
+            (status, updated_at or datetime.now(UTC).isoformat(), int(ledger_id)),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        raise CLIConfigError(f"patch_ledger status update conflict: {exc}") from None
+    finally:
+        conn.close()
+
+
+def get_patch_ledger_rows(
+    db_path: Path, *, workspace_root_id: str, target_path: str
+) -> list[dict[str, Any]]:
+    """Return all ledger rows for a target ordered oldest to newest."""
+
+    if not db_path.is_file():
+        return []
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM patch_ledger
+            WHERE workspace_root_id = ? AND target_path = ?
+            ORDER BY ledger_id ASC
+            """,
+            (workspace_root_id, target_path),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
+@contextmanager
+def registry_exclusive_lock(registry_path: Path):
+    """Hold an exclusive flock on <registry>.lock to serialize all cooperating writers."""
+
+    import fcntl
+    import os
+    import stat
+
+    lock_path = Path(f"{registry_path}.lock")
+    if lock_path.parent and not lock_path.parent.exists():
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        info = os.lstat(lock_path)
+    except OSError:
+        info = None
+    if info is not None and stat.S_ISLNK(info.st_mode):
+        raise CLIConfigError("registry lock path must not be a symlink")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield lock_path
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 __all__ = [
     "check_calibration_staleness",
     "compute_artifact_sha256",
     "compute_task_set_sha256",
+    "get_committed_head",
+    "get_issued_evidence",
+    "get_patch_ledger_rows",
+    "get_pending_ledger_rows",
+    "initialize_retro_schema",
+    "insert_patch_ledger_row",
     "merge_calibration_label_files",
+    "patch_id_has_active_row",
     "query_baseline_trend",
     "record_baseline_run",
+    "record_issued_evidence",
+    "registry_exclusive_lock",
     "resolve_baseline_artifact",
+    "update_patch_ledger_status",
 ]

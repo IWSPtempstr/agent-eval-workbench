@@ -90,7 +90,20 @@ def _normalize_exchange(item: Mapping[str, Any]) -> dict[str, Any] | None:
         }
     if response is None and request is None and digest is None:
         return None
-    return {"request": request, "response": response, "digest": digest}
+    normalized = {"request": request, "response": response, "digest": digest}
+    for meta_key in (
+        "role",
+        "arm",
+        "kind",
+        "call_role",
+        "turn_index",
+        "occurrence_index",
+        "request_sha256",
+        "full_final_request_sha256",
+    ):
+        if meta_key in data:
+            normalized[meta_key] = data[meta_key]
+    return normalized
 
 
 def _is_response_cassette_document(doc: Any) -> bool:

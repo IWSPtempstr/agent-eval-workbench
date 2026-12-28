@@ -9,7 +9,7 @@ same source and are distinguished by their deterministic result fingerprint.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 
@@ -177,6 +177,8 @@ class CostResult(_DerivedModel):
 
 
 class AttributionResult(_DerivedModel):
+    _OMIT_NONE_FIELDS: ClassVar[frozenset[str]] = frozenset({"learning_signature_dim"})
+
     source_trace_id: str = _ID
     attributor_version: str | None = Field(default=None, pattern=r"\S")
     first_faulty_step: int | None = None
@@ -195,6 +197,7 @@ class AttributionResult(_DerivedModel):
     secondary_mast_codes: list[str] = Field(default_factory=list)
     agent_rx_category: str | None = None
     attributor_model_id: str | None = None
+    learning_signature_dim: str | None = None
     validation_log: list[Any] = Field(default_factory=list)
 
     @model_validator(mode="after")

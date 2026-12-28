@@ -652,7 +652,7 @@
 
 ### T-050 — 共享 `RetroPatch` 渲染/策略基础件、`eval-dp --system-appendix` 忠实隔离与 `retro verify` 受信签发
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-049` + 独立复审批准 v2.1 规范
 - 涉及文件：`src/agent_eval_workbench/analysis/{retro_patch,retro_verify,baseline_registry}.py`, `src/agent_eval_workbench/evaluation/decision_point_{continuation,rollout,judge}.py`, `src/agent_eval_workbench/cli/{eval_dp,retro}.py`, `tests/test_retro_patch.py`
 - 实现动作：
@@ -664,7 +664,7 @@
 
 ### T-051 — 同失败 Law 5 绑定、MCP 第 9 只读工具与 `retro apply` 目录 `fsync` 持久事务
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-050`
 - 涉及文件：`src/agent_eval_workbench/analysis/{retro_patch,baseline_registry,evidence_tools}.py`, `src/agent_eval_workbench/attribution/taxonomy.py`, `src/agent_eval_workbench/schemas/results.py`, `src/agent_eval_workbench/mcp_server.py`, `src/agent_eval_workbench/cli/retro.py`, `tests/test_retro_patch.py`, `tests/test_mcp_server.py`, `tests/test_analysis_tools.py`
 - 实现动作：
@@ -676,7 +676,7 @@
 
 ### T-052 — 升级 `agenteval-analyst/SKILL.md`、1 例公开端到端对比实证与全仓终验
 
-- 状态：`pending`
+- 状态：`in_progress`（Mode B Skill、确定性公开失败族端到端实证、文档与全仓校验已落地；独立 Codex CR 终审待审批）
 - 前置依赖：`T-051`
 - 涉及文件：`skills/agenteval-analyst/SKILL.md`, `src/agent_eval_workbench/_skills/agenteval-analyst/SKILL.md`, `docs/EVALUATION_REPORT.md`, `README.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
 - 实现动作：

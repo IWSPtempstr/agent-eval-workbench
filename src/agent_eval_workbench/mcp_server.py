@@ -1,4 +1,4 @@
-"""Stdio MCP diagnostic server exposing 8 pure read-only tools and 2 skill prompts."""
+"""Stdio MCP diagnostic server exposing 9 pure read-only tools and 2 skill prompts."""
 
 from __future__ import annotations
 
@@ -48,6 +48,9 @@ _TOOL_ALLOWED_KEYS: dict[str, frozenset[str]] = {
     "get_state_diff": frozenset({"bundle_path", "trace_id"}),
     "verify_citations": frozenset({"bundle_path", "citations"}),
     "get_decision_point_report": frozenset({"path"}),
+    "validate_retro_patch": frozenset(
+        {"patch_path", "policy_path", "bundle_path", "benchmark_path"}
+    ),
 }
 
 
@@ -189,7 +192,7 @@ def create_mcp_server(
     root_dir: str | Path | None = None,
     redactor: SecretRedactor | None = None,
 ) -> FastMCP:
-    """Build a configured FastMCP server with 8 pure read-only tools and 2 skill prompts."""
+    """Build a configured FastMCP server with 9 pure read-only tools and 2 skill prompts."""
     active_redactor = redactor or SecretRedactor()
     validated_root = validate_root_dir(root_dir)
     ctx = ServerContext(
@@ -279,6 +282,25 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Strictly verify trace_id, step_index, and optional raw-value quotes."""
         return _run_sync(verify_citations, bundle_path, citations)
+
+    @server.tool(name="validate_retro_patch")
+    def tool_validate_retro_patch(
+        patch_path: str,
+        policy_path: str,
+        bundle_path: str,
+        benchmark_path: str,
+    ) -> dict[str, Any]:
+        """Read-only Law 3/4/5 validation of one single-target RetroPatch (never writes)."""
+        from agent_eval_workbench.analysis.retro_patch import validate_retro_patch_tool
+
+        return validate_retro_patch_tool(
+            patch_path,
+            policy_path,
+            bundle_path,
+            benchmark_path,
+            root_dir=ctx.root_dir,
+            redactor=ctx.redactor,
+        )
 
     for skill_name in ALLOWED_SKILLS:
 

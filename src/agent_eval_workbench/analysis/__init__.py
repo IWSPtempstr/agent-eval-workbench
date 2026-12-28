@@ -17,6 +17,13 @@ _LAZY_EXPORTS: dict[str, str] = {
         )
     },
     **{
+        name: "agent_eval_workbench.analysis.retro_patch"
+        for name in (
+            "validate_retro_patch",
+            "validate_retro_patch_tool",
+        )
+    },
+    **{
         name: "agent_eval_workbench.analysis.tools"
         for name in (
             "get_calibration",

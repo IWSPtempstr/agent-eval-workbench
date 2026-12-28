@@ -278,6 +278,8 @@ class ContinuationResult:
     response_tool_calls: tuple[dict[str, Any], ...] = ()
     cost_usd: float | None = None
     rollout_turns: tuple[Any, ...] | None = None
+    usage: dict[str, Any] | None = None
+    turn_usages: tuple[dict[str, Any] | None, ...] = ()
 
 
 def _tool_call_id(item: Mapping[str, Any]) -> str | None:
@@ -308,7 +310,7 @@ def _format_tool_call(call: Mapping[str, Any], call_id: str) -> dict[str, Any]:
     }
 
 
-def _prefix_messages(instance: Any, redactor: SecretRedactor) -> list[dict[str, Any]]:
+def _prefix_messages_full(instance: Any, redactor: SecretRedactor) -> list[dict[str, Any]]:
     prefix = (
         instance.get("prefix_messages", ())
         if isinstance(instance, Mapping)
@@ -374,7 +376,11 @@ def _prefix_messages(instance: Any, redactor: SecretRedactor) -> list[dict[str, 
                 else json.dumps(out_content, ensure_ascii=False)
             )
             messages.append({"role": "tool", "tool_call_id": wire_ids[call_id], "content": out_str})
-    return _window_wire_messages(messages)
+    return messages
+
+
+def _prefix_messages(instance: Any, redactor: SecretRedactor) -> list[dict[str, Any]]:
+    return _window_wire_messages(_prefix_messages_full(instance, redactor))
 
 
 def _response_fields(raw: Any) -> tuple[str | None, tuple[dict[str, Any], ...]]:
@@ -464,6 +470,8 @@ class DecisionPointContinuationRunner:
         gateway_config: Any = None,
         redactor: SecretRedactor | None = None,
         concurrency: int = 1,
+        system_appendix: str | None = None,
+        old_system_segment: str | None = None,
     ) -> None:
         self._caller = caller if caller is not None else llm
         self._evaluated_model = evaluated_model or model
@@ -477,6 +485,8 @@ class DecisionPointContinuationRunner:
         self._gateway_config = gateway_config
         self._redactor = redactor or SecretRedactor()
         self._concurrency = _validate_concurrency(concurrency)
+        self._system_appendix = system_appendix
+        self._old_system_segment = old_system_segment
 
     def _resolve(self) -> tuple[Any, bool, str]:
         caller = self._caller
@@ -538,7 +548,29 @@ class DecisionPointContinuationRunner:
         active_ledger = ledger if ledger is not None else self._ledger
         if active_ledger is None:
             active_ledger = MiningBudgetLedger(self._max_budget_usd)
-        messages = _prefix_messages(instance, self._redactor)
+        base_messages = _prefix_messages_full(instance, self._redactor)
+        if self._system_appendix is not None:
+            from agent_eval_workbench.evaluation.decision_point_appendix import (
+                apply_system_appendix,
+                window_messages_preserving_appendix,
+            )
+
+            injected, appendix_indices = apply_system_appendix(
+                base_messages,
+                self._redactor.redact_text(self._system_appendix),
+                old_target_text=(
+                    self._redactor.redact_text(self._old_system_segment)
+                    if self._old_system_segment is not None
+                    else None
+                ),
+            )
+            messages = window_messages_preserving_appendix(
+                injected,
+                appendix_indices,
+                max_chars=_MAX_CONTINUATION_WIRE_CHARS,
+            )
+        else:
+            messages = _window_wire_messages(base_messages)
         wire_max_tokens: int | None = None
         if offline or self._pricing is None:
             upper_bound = 0.0
@@ -563,6 +595,14 @@ class DecisionPointContinuationRunner:
         if cancel_event is not None and cancel_event.is_set():
             active_ledger.release(token)
             _raise_if_cancelled(cancel_event)
+        from agent_eval_workbench.evaluation.decision_point_appendix import (
+            extract_usage,
+            notify_call_context,
+        )
+
+        notify_call_context(
+            caller, role="continuation", instance_id=instance.instance_id, turn_index=1
+        )
         try:
             raw = _call_caller_sync(caller, messages, max_tokens=wire_max_tokens)
         except BaseException:
@@ -583,12 +623,15 @@ class DecisionPointContinuationRunner:
         redacted_content = self._redactor.redact_text(content) if content is not None else None
         redacted_calls = tuple(dict(self._redactor.redact_obj(dict(call))) for call in tool_calls)
         cost = actual_cost if isinstance(actual_cost, (int, float)) else None
+        captured_usage = extract_usage(raw)
         return ContinuationResult(
             instance_id=instance.instance_id,
             evaluated_model=model or default_model,
             response_content=redacted_content,
             response_tool_calls=redacted_calls,
             cost_usd=float(cost) if cost is not None and cost == cost else None,
+            usage=captured_usage,
+            turn_usages=(captured_usage,),
         )
 
     def run(

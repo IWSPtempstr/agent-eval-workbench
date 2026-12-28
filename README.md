@@ -1,8 +1,8 @@
 # `agent-eval-workbench` (`agenteval`) ⚖️🔬
 
-> **Evolution marker (`v1.5-full -> v2.0`)**: single-trunk B-track product — passive proxy/OTel ingestion, closed-AST decision-point mining/eval/labeling, calibrated CI gates, SQLite baseline registry, and an 8-tool pure read-only MCP server.
+> **Evolution marker (`v1.5-full -> v2.0 -> v2.1`)**: single-trunk B-track product — passive proxy/OTel ingestion, closed-AST decision-point mining/eval/labeling, calibrated CI gates, SQLite baseline registry, an **9-tool** pure read-only MCP server, and a gated controlled retrospective patch loop (`agenteval retro preview|validate|verify|apply`).
 
-[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v2.0-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-468_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
+[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v2.1-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-468_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
 
 🌱 *Framework-agnostic, local-first evaluation, judge calibration, FinOps, failure-attribution, and **trace-to-benchmark** workbench for tool-calling AI agents.*
 
@@ -100,6 +100,7 @@ agenteval mcp --root-dir runs/
 
 ## 2. ✨ What's New
 
+- **v2.1** — Added the governed external-agent retrospective patch loop: shared single-target deterministic `RetroPatch` renderer (exact `add`/`replace`/`remove`/`consolidate` anchors, LF normalization, no-op/duplicate/overlap rejection), operator-locked `operator_policy.json` (exact relative allowlist + hard protected-path exclusions), `eval-dp --system-appendix` faithful `role == "system"` isolation with anti-truncation, strict full-request promotion cassettes, sealed per-turn continuation usage with `evaluated_model`-only pricing, `agenteval retro preview|validate|verify|apply` under `<registry>.lock` with SQLite `issued_evidence`/`patch_ledger` pending-journal + `fsync` durable transaction, Law 1–5 guards (same-failure `AttributionResult` binding, deterministic L1–L4 mapping, `>= 90%` strict reduction, secret/path safety), 9th read-only MCP tool `validate_retro_patch`, and `agenteval-analyst` Mode B discipline. Test suite: **487 passed**.
 - **v2.0** — Single-trunk B-track release: removed the legacy active-run harness, adapters, replay, and redundant full-trace evaluators; added thin `cli/` + shared `utils/` + `storage/` packages, packaged `_configs/pricing.v2.yaml`, OTel GenAI `v0.1.0` JSON-safe span metadata, `agenteval ingest`, 8 pure read-only MCP tools, lazy CLI loading, per-instance `view` cache, exact Decimal `MiningBudgetLedger` with cancellable reservations and `eval-dp --concurrency 1..16` offline determinism, honest `mine --audit-negatives`, and full test runtime `< 25 s`. Test suite: **468 passed**.
 - **v1.4** — Added bounded multi-turn read-only decision-point rollout (`agenteval eval-dp --max-turns 1..5` with `--bundle`, `--simulator-model`, fail-closed static read-only classifier, Pre-Mutation Horizon Tier-1 `$0.0` replay + Tier-2 Trace-Grounded Simulator, online wire `max_tokens` UTF-8 budget guard, and Any-Turn Anti-Wash 3-tier judge precedence), double-blind multi-turn & anti-truncation `label-dp` projection (`c1`/`c2` normalization + per-item HMAC `call_eq_tag`), and MCP `rollout_summary`. Zero hash drift on single-turn artifacts. Test suite: **651 passed** (v1.4 archive).
 - **v1.3** — Added double-blind decision-point calibration (`agenteval label-dp`) mixing historical cut points and model continuations, HMAC opaque `sample_id` queues with `.prev` atomic crash recovery, cross-model `(evaluated_model, response_sha256)` and ordered `judge_models` fail-closed calibration guards (`--allow-judge-mismatch` / `--allow-legacy-labels`), panel-level atomic budget reservation, and tool-call-only canonical JSON `evidence_quote` matching. Test suite: **613 passed**.
@@ -117,7 +118,7 @@ agenteval mcp --root-dir runs/
 # 1. Install editable with dev dependencies (Python 3.12+)
 pip install --no-build-isolation -e ".[dev]"
 
-# 2. Verify CLI and run full offline test suite (468 tests, < 25 s, zero API keys required)
+# 2. Verify CLI and run full offline test suite (487 tests, < 25 s, zero API keys required)
 agenteval --version
 pytest -q
 
@@ -144,7 +145,7 @@ agenteval ingest --adapter passive_messages \
 <details>
 <summary><b>🧪 CLI Subcommands &amp; Exit Codes</b></summary>
 
-- **Subcommands**: `ingest` · `diff` · `bundle` · `view` · `gate` · `mine` · `eval-dp` · `label-dp` · `proxy` · `mcp` · `skills` · `baseline`
+- **Subcommands**: `ingest` · `diff` · `bundle` · `view` · `gate` · `mine` · `eval-dp` · `label-dp` · `proxy` · `mcp` · `skills` · `baseline` · `retro` (`preview|validate|verify|apply`)
 - **Exit codes**: `0` pass/ok · `1` regression / reject / threshold fail / `cassette_mismatch` / budget error · `2` CLI/config/schema/safety error · `3` unreachable gateway with no cache.
 - **`eval-dp --concurrency 1..16`**: online runs overlap workers under the shared fail-closed `MiningBudgetLedger`; offline cassette replay auto-serializes to keep output bytes and `evaluation_sha256` identical to `--concurrency 1`.
 - **`mine --audit-negatives N`**: deterministically samples up to `N` anchor-negative complete traces and reports `negative_sample_miss_rate` (with `audited_negative_ungradable_count` excluded from the denominator).
@@ -170,6 +171,7 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 | **v1.2 Decision-Point Mining & Dual-Axis Eval (`tau2-bench`, `T-030`)** | Live 3-round Anchor Synthesis Loop built **6/6** `claim` instances (`v12_dp_benchmark.json`); both `deepseek-v4.1-flash` & `gpt-6-luna` scored `0/6` pass / `6/6` violation (`uncalibrated` honestly reported) | \$0.0201 |
 | **v1.3 Double-Blind Calibration (`agenteval label-dp`, 10 real error cut points / 20 blind samples, `T-034`)** | Cross-family blind pre-screen (`16/20`, `κ=0.600`) + human adjudication (`4` rulings): `calibrated` (`calibration_n=16`, `ungradable=0`, `inconclusive=3`), **`κ=0.871`**, `P=1.000`, `R=0.900`, `RG=0.0% [0.0%, 0.0%]` (`valid_bootstrap_ratio=1.0`), `agenteval gate` **PASS** | \$0.00 *(offline cassette)* |
 | **v1.4 Bounded Multi-Turn Read-Only Rollout (`--max-turns 3`, same 10 cut points, `T-038`)** | `3/10` probes advanced `2–3` turns (`6` Tier-1 historical hits + `7` `Gemini Neon (XHigh)` Tier-2 calls); `calibrated` (`calibration_n=14`, `pass=5`, `inconclusive=5`, `ungradable=0`), **`κ=0.8511`**, `P=1.0000`, `R=0.8889`, `RG=0.0% [0.0%, 0.0%]`, `agenteval gate` **PASS** | \$0.00 *(offline cassette)* |
+| **v2.1 Public Family Retro Patch Loop (`unverified_completion_claim`, `T-052`)** | Deterministic offline strict-cassette replay: baseline `1/2` pass (`50.0%`, raw violation `0.5`) → patched `2/2` pass (`100.0%`, violation `0.0`), repaired `trace-retro-0001@step1`, **`CPS 0.00007280 → 0.00003640` (`ΔCPS -0.00003640 <= 0.001`)**, promotion gate **PASS**, atomic `target_generation 1` apply | \$0.00 *(offline fixture/cassette; 0 live tokens)* |
 
 | Overview (Light — OKLCH `seed-188`) | Judge Calibration (Raw vs Hybrid) |
 |---|---|
@@ -192,7 +194,8 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 
 ## 6. 🤖 MCP Server & Built-in Skills
 
-- **`agenteval mcp`** (`stdio` FastMCP server): exposes **8 pure read-only diagnostic tools** (`get_metrics`, `get_calibration`, `list_failures`, `get_trace_slice`, `get_violations`, `get_state_diff`, `verify_citations`, `get_decision_point_report`) + **2 Skill Prompts**. Never exposes dynamic code synthesis, live execution, or online mining.
+- **`agenteval mcp`** (`stdio` FastMCP server): exposes **9 pure read-only diagnostic tools** (`get_metrics`, `get_calibration`, `list_failures`, `get_trace_slice`, `get_violations`, `get_state_diff`, `verify_citations`, `get_decision_point_report`, `validate_retro_patch`) + **2 Skill Prompts**. Never exposes dynamic code synthesis, write paths, live execution, or online mining. `validate_retro_patch` enforces Law 3/4/5 read-only without writing disk.
+- **Controlled retrospective patch loop (`agenteval retro`)** — proposal separated from operator authority: `RetroPatch` is single-target and allowlisted; `agenteval retro preview|validate|verify|apply` locks `<registry>.lock`, binds sealed `issued_evidence` + strict full-request cassettes + `evaluated_model`-only CPS, recomputes the paired gate (coverage non-regression, cited fail→pass flip, `ΔCPS <= max_delta_cps`, zero-pass `unsolved` reject), and commits through `pending` journal → fsynced `0600` backup/temp hash check → live identity recheck → `os.replace` → parent-dir `fsync`. See `docs/EVALUATION_REPORT.md` §12 and `skills/agenteval-analyst/SKILL.md` Mode B for the reproducible deterministic public-family case (`scripts/run_v21_retro_e2e.py`).
 - **`agenteval-run`** & **`agenteval-analyst`**: single-source-of-truth Markdown skills in `skills/` mirrored into `_skills/` inside the wheel (`agenteval skills path|install`), driving both CLI execution and citation-verified 4-layer RCA.
 
 ---

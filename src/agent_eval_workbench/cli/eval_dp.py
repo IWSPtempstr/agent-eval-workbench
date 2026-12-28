@@ -80,6 +80,13 @@ def eval_dp_cmd(
     concurrency: Annotated[
         int, typer.Option("--concurrency", min=1, max=16, help="Concurrent workers (1..16).")
     ] = 1,
+    system_appendix: Annotated[
+        Path | None,
+        typer.Option(
+            "--system-appendix",
+            help="Optional system appendix injected only into continuation requests.",
+        ),
+    ] = None,
 ) -> None:
     """Evaluate single- or multi-turn decision-point continuations with dual-axis scoring."""
 
@@ -104,6 +111,7 @@ def eval_dp_cmd(
             allow_same_simulator_model=allow_same_simulator_model,
             pricing_path=pricing,
             concurrency=concurrency,
+            system_appendix=system_appendix,
         )
 
     from agent_eval_workbench.cli.common import run_guarded

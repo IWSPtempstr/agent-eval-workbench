@@ -362,6 +362,7 @@ def execute_eval_dp(
     allow_same_simulator_model: bool = False,
     pricing_path: str | Path | None = None,
     concurrency: int = 1,
+    system_appendix: str | Path | None = None,
 ) -> int:
     """Evaluate single- or multi-turn decision-point continuations and write artifact."""
 
@@ -393,6 +394,18 @@ def execute_eval_dp(
         guard_inputs.append(Path(calibration_labels))
     snapshots = snapshot_input_paths(guard_inputs)
     assert_output_path_safe(out_path, snapshots)
+    appendix_text: str | None = None
+    if system_appendix is not None:
+        from agent_eval_workbench.analysis.retro_policy import read_system_appendix
+
+        appendix_text = read_system_appendix(
+            system_appendix,
+            workspace_root=Path.cwd().resolve(),
+            alias_paths=[benchmark_path, out_path, *bundle_paths]
+            + ([Path(calibration_labels)] if calibration_labels is not None else []),
+        )
+        if not appendix_text.strip():
+            raise CLIConfigError("--system-appendix must be non-empty")
     document = parse_json_document(benchmark_path)
     try:
         bench = DecisionPointBenchmark.model_validate(document)
@@ -496,6 +509,7 @@ def execute_eval_dp(
                 offline=offline,
                 redactor=redactor,
                 concurrency=effective_concurrency,
+                system_appendix=appendix_text,
             )
         else:
             runner = DecisionPointContinuationRunner(
@@ -506,6 +520,7 @@ def execute_eval_dp(
                 offline=offline,
                 redactor=redactor,
                 concurrency=effective_concurrency,
+                system_appendix=appendix_text,
             )
         judge = DualAxisDecisionPointJudge(
             judges=[(name, callers[f"judge-{index}"]) for index, name in enumerate(judge_names)],

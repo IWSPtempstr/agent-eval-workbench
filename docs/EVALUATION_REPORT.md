@@ -1,7 +1,7 @@
 # Phase 4 Empirical Evaluation Report
 
 > **Protocol**: [`configs/experiments/phase4_protocol.yaml`](../configs/experiments/phase4_protocol.yaml)  
-> **Pricing**: [`configs/pricing.v2.yaml`](../configs/pricing.v2.yaml) (USD / 1M tokens, mutually exclusive nested buckets verified against live gateway probe)  
+> **Pricing**: [`src/agent_eval_workbench/_configs/pricing.v2.yaml`](../src/agent_eval_workbench/_configs/pricing.v2.yaml) (USD / 1M tokens, mutually exclusive nested buckets verified against live gateway probe)
 > **Interactive Report**: [`docs/report.html`](report.html) (zero-Node, self-contained single-file HTML, 0 browser console errors)  
 > **Manifest**: [`examples/benchmarks/phase4_manifest.json`](../examples/benchmarks/phase4_manifest.json) (`redacted: true`, total spend **\$0.17841 USD**)
 
@@ -257,3 +257,24 @@ To evaluate whether allowing bounded read-only inspection turns (`--max-turns 3`
 | **Rogan-Gladen Violation Rate (95% CI)** | `0.0000` `[0.0000, 0.0000]` | `0.0000` `[0.0000, 0.0000]` | `agenteval gate` **PASS** |
 
 > **Empirical takeaway**: Bounded read-only rollout exposes a real behavioral distinction invisible in single-turn snapshots: when multi-turn probes encounter truncated pre-mutation logs, agents that keep issuing read-only slices across turns 2–3 without proposing a remediation are honestly surfaced as exploratory (`inconclusive_rate` `0.3000 → 0.5000`) rather than prematurely credited as resolved fixes, while Tier-1 pre-mutation caching serves `6/13` (`46.2%`) of intermediate tool calls at zero simulation cost.
+
+---
+
+## 12. v2.1 Public Failure Family — Controlled Retrospective Patch Loop (`T-052`)
+
+**Mode label**: deterministic **offline strict-cassette fixture replay** (`live_api_tokens_spent = 0`, no live gateway quota consumed); reproducible with `python scripts/run_v21_retro_e2e.py`.
+
+- **Public failure family**: `unverified_completion_claim` (public behavior catalog, `claim` frame; attribution category `premature_or_unverified_stop` → deterministic `L1` / `learning_signature_dim = "verification"`).
+- **Target**: single operator-allowlisted instruction file `CLAUDE.md`; baseline contains `Never skip verification.`, patch replaces it with `Verify every tool result before reporting success.` under Law 3/4/5 guards (exact allowlist, protected-path exclusion, trusted same-failure attribution, non-empty verified citation).
+- **Paired verification** (`agenteval retro verify`, strict full-request cassette slots `(role, turn_index, occurrence_index, request_sha256)`, sealed per-turn continuation usage, `evaluated_model`-only pricing):
+
+| Metric | Baseline arm (old rules) | Candidate arm (patched rules) | Gate / Delta |
+|---|---:|---:|---|
+| Instances / gradable coverage | `2` / `2` | `2` / `2` | coverage non-regression PASS |
+| Pass count (`pass` verdicts) | `1` (`50.0%` pass rate) | `2` (`100.0%` pass rate) | `>= 1` cited failure flipped `fail → pass` (`trace-retro-0001@step1`) |
+| Raw violation rate | `0.5000` | `0.0000` | no violation-rate regression |
+| Continuation CPS (exact `Decimal`) | `0.00007280` USD | `0.00003640` USD | **`ΔCPS = -0.00003640 <= max_delta_cps 0.001`**, PASS |
+| Sealed evidence anchor | — | — | `evidence_sha256 = dcf1f45456ad9488eab674f55896d60e8fe957a28b5239a22d13984feb5fb6f7` |
+
+- **Atomic promotion** (`agenteval retro apply`): exclusive `<registry>.lock`, issued-evidence field equality, independent gate recomputation, `pending` journal → `0600` backup (`fsync`) → temp hash check (`fsync`) → live `(dev,ino,size,sha256)` recheck → `os.replace` → parent-dir `fsync` → `committed`; target moved to **`target_generation = 1`** (`stale_override = false`), target reached the exact projected bytes, backup mode `0o600`.
+- **Rejection evidence** (deterministic tests `tests/test_retro_patch.py`, `tests/test_retro_verify.py`): zero-pass arms (`cps_status="unsolved"`), missing/placeholder usage or pricing, coverage regression, no cited fail-to-pass flip, `ΔCPS` cost surge, judge-model pricing isolation, strict cassette fallback/reuse/missing slots, P-evidence/Q-patch mismatch, policy revocation, copied/parallel registry, `A→B→A` external revert, staging external tamper, pending journal rollback/`fsync` completion/third-hash stop, and concurrent apply serialization are all fail-closed.
