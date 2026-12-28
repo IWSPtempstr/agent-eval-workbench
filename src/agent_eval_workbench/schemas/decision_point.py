@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, ClassVar, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from agent_eval_workbench.evaluation.kappa import KappaResult
 from agent_eval_workbench.schemas.anchor_ast import AnchorAstViolation, validate_anchor_code
@@ -518,6 +518,8 @@ class MiningReport(StrictImmutableModel):
     instances_built: int
     budget_spent_usd: float
     budget_overshoot_usd: float = 0.0
+    negative_sample_miss_rate: float | None = None
+    audited_negative_ungradable_count: int | None = None
 
     @model_validator(mode="after")
     def _validate_report(self) -> MiningReport:
@@ -528,6 +530,14 @@ class MiningReport(StrictImmutableModel):
         elif self.rejection_reason is None or not self.rejection_reason.strip():
             raise ValueError("rejected MiningReport requires non-empty rejection_reason")
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_report_fields(self, handler: Any) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and data.get("audited_negative_ungradable_count") is None:
+            data.pop("negative_sample_miss_rate", None)
+            data.pop("audited_negative_ungradable_count", None)
+        return data
 
 
 __all__ = [

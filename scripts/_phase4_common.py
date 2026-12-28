@@ -13,28 +13,17 @@ from typing import Any
 import httpx
 import yaml
 
-from agent_eval_workbench.datasets import (
-    Tau2AirlineEnv,
-    Tau2RetailEnv,
-    Tau2TelecomEnv,
-)
 from agent_eval_workbench.metrics.pricing import PricingTable
 from agent_eval_workbench.security import SecretRedactor
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOCOL_PATH = ROOT / "configs" / "experiments" / "phase4_protocol.yaml"
-PRICING_PATH = ROOT / "configs" / "pricing.v2.yaml"
+PRICING_PATH = None
 ENV_PATH = Path("/home/work/shop/ai-product-auditor/.env")
 MODEL_ID = "deepseek/deepseek-v4.1-flash"
 MAX_TOKENS = 2048
 MAX_TURNS = 8
 MAX_BUDGET_USD = 5.0
-
-ENV_CLASSES = {
-    "retail": Tau2RetailEnv,
-    "airline": Tau2AirlineEnv,
-    "telecom": Tau2TelecomEnv,
-}
 
 SYSTEM_PROMPTS = {
     "retail": (
@@ -84,7 +73,9 @@ def load_protocol_fingerprint() -> tuple[dict[str, Any], str]:
 
 
 def load_pricing() -> PricingTable:
-    return PricingTable.from_yaml(PRICING_PATH)
+    from agent_eval_workbench.metrics.pricing import load_default_pricing
+
+    return load_default_pricing()
 
 
 def normalize_usage(raw_usage: Mapping[str, Any] | None) -> dict[str, int]:

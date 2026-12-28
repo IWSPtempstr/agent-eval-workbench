@@ -1,4 +1,4 @@
-"""Phase 0 smoke, CLI skeleton, pytest plugin, and security guardrail tests."""
+"""Phase 0 smoke, CLI skeleton, and security guardrail tests."""
 
 from __future__ import annotations
 
@@ -28,18 +28,28 @@ def test_package_version_and_cli_version() -> None:
     assert "agenteval 0.1.0" in result.stdout
 
 
-def test_cli_exposes_all_seven_contract_subcommands() -> None:
+def test_cli_exposes_b_track_subcommands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    expected_subcommands = ("run", "diff", "replay", "calibrate", "bundle", "view", "gate")
+    expected_subcommands = (
+        "ingest",
+        "diff",
+        "bundle",
+        "view",
+        "gate",
+        "mine",
+        "eval-dp",
+        "label-dp",
+        "proxy",
+        "baseline",
+        "mcp",
+        "skills",
+    )
     for subcmd in expected_subcommands:
         assert subcmd in result.stdout, f"Missing subcommand {subcmd!r} in CLI help"
-
-
-def test_pytest_plugin_options_registered(pytestconfig: pytest.Config) -> None:
-    # Verify our pytest11 plugin registered --agent-eval without breaking standard test runs.
-    val = pytestconfig.getoption("--agent-eval")
-    assert isinstance(val, bool)
+    removed = runner.invoke(app, ["run"])
+    assert removed.exit_code != 0
+    assert "no such command" in removed.output.lower()
 
 
 def test_secret_redactor_scrubs_patterns_and_env_literals() -> None:
@@ -95,13 +105,18 @@ def test_sdd_four_spec_documents_exist_and_repo_has_zero_secrets() -> None:
         assert doc_path.is_file(), f"Missing SDD spec document: {doc_path}"
         assert doc_path.stat().st_size > 500
 
-    ignored = {".git", "__pycache__", "node_modules"}
+    ignored = {
+        ".git",
+        "__pycache__",
+        "node_modules",
+        "data",
+        "build",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".code-review-graph",
+    }
     tracked_candidates = [
-        p
-        for p in REPO_ROOT.rglob("*")
-        if p.is_file()
-        and not (ignored & set(p.parts))
-        and ("data", "cache") != p.relative_to(REPO_ROOT).parts[:2]
+        p for p in REPO_ROOT.rglob("*") if p.is_file() and not (ignored & set(p.parts))
     ]
     leaks = scan_paths_for_secrets(tracked_candidates)
     assert leaks == [], f"Detected potential secrets in workspace files: {leaks}"

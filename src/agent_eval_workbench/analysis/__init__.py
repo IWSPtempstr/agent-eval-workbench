@@ -1,39 +1,44 @@
-"""Deterministic read-only analysis tools and controlled replay facade."""
+"""Deterministic read-only analysis tools (lazy exports)."""
 
-from agent_eval_workbench.analysis.io_safety import (
-    AnalysisError,
-    redact_deep,
-    resolve_and_read_json,
-    validate_root_dir,
-)
-from agent_eval_workbench.analysis.tools import (
-    ReplayPolicy,
-    SharedBudgetLedger,
-    get_calibration,
-    get_decision_point_report,
-    get_metrics,
-    get_state_diff,
-    get_trace_slice,
-    get_violations,
-    list_failures,
-    run_counterfactual_replay,
-    verify_citations,
-)
+from __future__ import annotations
 
-__all__ = [
-    "AnalysisError",
-    "ReplayPolicy",
-    "SharedBudgetLedger",
-    "get_calibration",
-    "get_decision_point_report",
-    "get_metrics",
-    "get_state_diff",
-    "get_trace_slice",
-    "get_violations",
-    "list_failures",
-    "redact_deep",
-    "resolve_and_read_json",
-    "run_counterfactual_replay",
-    "validate_root_dir",
-    "verify_citations",
-]
+from importlib import import_module
+
+_LAZY_EXPORTS: dict[str, str] = {
+    **{
+        name: "agent_eval_workbench.analysis.io_safety"
+        for name in (
+            "AnalysisError",
+            "is_sensitive_filename",
+            "is_sensitive_path",
+            "redact_deep",
+            "resolve_and_read_json",
+            "validate_root_dir",
+        )
+    },
+    **{
+        name: "agent_eval_workbench.analysis.tools"
+        for name in (
+            "get_calibration",
+            "get_decision_point_report",
+            "get_metrics",
+            "get_state_diff",
+            "get_trace_slice",
+            "get_violations",
+            "list_failures",
+            "verify_citations",
+        )
+    },
+}
+
+
+def __getattr__(name: str):
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+__all__ = sorted(_LAZY_EXPORTS)

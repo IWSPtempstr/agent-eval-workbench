@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -12,7 +11,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from agent_eval_workbench.cli_cassette import CassetteSource, load_cassette_source
 from agent_eval_workbench.evaluation.decision_point_calibration import (
     calibrate_decision_point_violations,
     compute_response_sha256,
@@ -32,13 +30,16 @@ from agent_eval_workbench.schemas.decision_point import (
 )
 from agent_eval_workbench.schemas.trajectory import EvalBundle, TrajectoryIR
 from agent_eval_workbench.security import SecretRedactor
+from agent_eval_workbench.storage.cassette_source import CassetteSource, load_cassette_source
 
 _REQUIRED_FAMILIES = ("action", "failure", "claim")
 _REQUIRED_HORIZONS = (1, 3)
 
 
 def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    from agent_eval_workbench.utils.hashing import sha256_file
+
+    return sha256_file(path)
 
 
 def _read_hex64(path: Path) -> str:
@@ -61,23 +62,16 @@ def _validate_regression_threshold(value: float) -> float:
 
 def _safe_resolve_under_root(root: Path, rel_path: str, label: str) -> Path:
     """Resolve a relative manifest path strictly inside root, rejecting escapes & symlinks."""
-    if not rel_path or "\x00" in rel_path or "\\" in rel_path:
-        raise ValueError(f"invalid {label} path: {rel_path!r}")
-    candidate = Path(rel_path)
-    if candidate.is_absolute() or any(part == ".." for part in candidate.parts):
-        raise ValueError(f"{label} path escapes repo root: {rel_path!r}")
-    cur = root
-    for part in candidate.parts:
-        cur = cur / part
-        if cur.is_symlink():
-            raise ValueError(f"{label} path traverses symlink: {rel_path!r}")
-    resolved_root = root.resolve()
-    resolved = cur.resolve()
+
+    from agent_eval_workbench.utils.paths import safe_resolve_under_root
+
     try:
-        resolved.relative_to(resolved_root)
+        return safe_resolve_under_root(root, rel_path)
     except ValueError as exc:
-        raise ValueError(f"{label} resolved path escapes repo root: {rel_path!r}") from exc
-    return resolved
+        message = str(exc)
+        if "escapes root" in message:
+            message = f"escapes repo root (path escapes root): {message}"
+        raise ValueError(f"{label}: {message}") from exc
 
 
 def _verify_file_hash(root: Path, rel_path: str, expected_sha: str, label: str) -> Path:

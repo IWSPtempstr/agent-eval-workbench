@@ -7,6 +7,7 @@ import inspect
 import json
 import threading
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,66 @@ from agent_eval_workbench.security import SecretRedactor
 
 if TYPE_CHECKING:
     from agent_eval_workbench.schemas.decision_point import DecisionPointInstance
+
+
+def _validate_concurrency(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= 16):
+        raise ValueError("concurrency must be an integer between 1 and 16")
+    return value
+
+
+def run_parallel_tasks(
+    items: Sequence[Any],
+    worker: Any,
+    *,
+    concurrency: int,
+    cancel_event: threading.Event | None = None,
+) -> list[Any]:
+    """Run worker(item, cancel_event) preserving input order with fail-fast cancellation."""
+
+    workers = _validate_concurrency(concurrency)
+    if workers == 1 or len(items) <= 1:
+        return [worker(item, cancel_event) for item in items]
+    event = cancel_event if cancel_event is not None else threading.Event()
+    results: list[Any] = [None] * len(items)
+    if not items:
+        return results
+    executor = ThreadPoolExecutor(max_workers=min(workers, len(items)))
+    futures: dict[Any, int] = {}
+    try:
+        for index, item in enumerate(items):
+            futures[executor.submit(worker, item, event)] = index
+        first_error: BaseException | None = None
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                results[index] = future.result()
+            except BaseException as exc:  # noqa: BLE001 - propagate after draining
+                if first_error is None:
+                    first_error = exc
+                event.set()
+                for pending in futures:
+                    if pending is not future:
+                        pending.cancel()
+        if first_error is not None:
+            # Drain every in-flight worker so reservations settle/release exactly once.
+            for future in futures:
+                if future.cancelled() or future.done():
+                    try:
+                        future.result()
+                    except BaseException:  # noqa: BLE001
+                        pass
+            raise first_error
+        return results
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        from agent_eval_workbench.datasets.decision_point import BudgetExceededError
+
+        raise BudgetExceededError("budget_cancelled: worker cancelled before dispatch")
 
 
 _MAX_CONTINUATION_WIRE_CHARS = 240_000
@@ -402,6 +463,7 @@ class DecisionPointContinuationRunner:
         gateway_client: Any = None,
         gateway_config: Any = None,
         redactor: SecretRedactor | None = None,
+        concurrency: int = 1,
     ) -> None:
         self._caller = caller if caller is not None else llm
         self._evaluated_model = evaluated_model or model
@@ -414,6 +476,7 @@ class DecisionPointContinuationRunner:
         self._gateway_client = gateway_client
         self._gateway_config = gateway_config
         self._redactor = redactor or SecretRedactor()
+        self._concurrency = _validate_concurrency(concurrency)
 
     def _resolve(self) -> tuple[Any, bool, str]:
         caller = self._caller
@@ -461,7 +524,12 @@ class DecisionPointContinuationRunner:
         return caller, bool(offline), str(model_name)
 
     def run_instance(
-        self, instance: DecisionPointInstance, *, model: str | None = None, ledger: Any = None
+        self,
+        instance: DecisionPointInstance,
+        *,
+        model: str | None = None,
+        ledger: Any = None,
+        cancel_event: threading.Event | None = None,
     ) -> ContinuationResult:
         from agent_eval_workbench.datasets.decision_point import MiningBudgetLedger
         from agent_eval_workbench.datasets.decision_point_mining import _extract_content_and_cost
@@ -488,19 +556,29 @@ class DecisionPointContinuationRunner:
                 offline=False,
             )
             wire_max_tokens = resolved_max
-        active_ledger.reserve(upper_bound)
+        if cancel_event is not None:
+            token = active_ledger.reserve_or_wait(upper_bound, cancel_event)
+        else:
+            token = active_ledger.reserve(upper_bound)
+        if cancel_event is not None and cancel_event.is_set():
+            active_ledger.release(token)
+            _raise_if_cancelled(cancel_event)
         try:
             raw = _call_caller_sync(caller, messages, max_tokens=wire_max_tokens)
         except BaseException:
             try:
-                active_ledger.settle(upper_bound, 0.0 if offline else None)
+                active_ledger.settle(token, 0.0 if offline else None)
             except BaseException:
                 pass
             raise
         _content, actual_cost = _extract_content_and_cost(
             raw, offline=offline, pricing=self._pricing
         )
-        active_ledger.settle(upper_bound, actual_cost)
+        settled_cost = active_ledger.settle(token, actual_cost)
+        if not offline and self._pricing is not None and settled_cost is None:
+            from agent_eval_workbench.datasets.decision_point import BudgetExceededError
+
+            raise BudgetExceededError("budget_unknown_cost: continuation response cost missing")
         content, tool_calls = _response_fields(raw)
         redacted_content = self._redactor.redact_text(content) if content is not None else None
         redacted_calls = tuple(dict(self._redactor.redact_obj(dict(call))) for call in tool_calls)
@@ -513,7 +591,15 @@ class DecisionPointContinuationRunner:
             cost_usd=float(cost) if cost is not None and cost == cost else None,
         )
 
-    def run(self, target: Any, *, model: str | None = None, ledger: Any = None) -> Any:
+    def run(
+        self,
+        target: Any,
+        *,
+        model: str | None = None,
+        ledger: Any = None,
+        concurrency: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Any:
         instances = None
         if isinstance(target, Mapping):
             instances = target.get("instances")
@@ -528,7 +614,20 @@ class DecisionPointContinuationRunner:
             return self.run_instance(target, model=model, ledger=ledger)
         if instances is None:
             raise TypeError("run requires a DecisionPointInstance or benchmark with instances")
-        return [self.run_instance(item, model=model, ledger=ledger) for item in instances]
+        workers = self._concurrency if concurrency is None else _validate_concurrency(concurrency)
+        if workers > 1 and len(instances) > 1:
+            return run_parallel_tasks(
+                list(instances),
+                lambda item, event: self.run_instance(
+                    item, model=model, ledger=ledger, cancel_event=event
+                ),
+                concurrency=workers,
+                cancel_event=cancel_event,
+            )
+        return [
+            self.run_instance(item, model=model, ledger=ledger, cancel_event=cancel_event)
+            for item in instances
+        ]
 
     generate = run_instance
     complete = run_instance

@@ -31,7 +31,7 @@ from agent_eval_workbench.metrics.finops import ParetoCandidate
 from agent_eval_workbench.metrics.safety_latency import LatencyObservation
 from agent_eval_workbench.schemas import MetricsResult, TokenBreakdown
 
-PRICING_PATH = Path(__file__).resolve().parent.parent / "configs" / "pricing.v1.yaml"
+PRICING_PATH = Path(__file__).resolve().parent / "fixtures" / "pricing.v1.yaml"
 
 
 def _outcome(

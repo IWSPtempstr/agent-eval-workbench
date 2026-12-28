@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from agent_eval_workbench.cli_gate_decision_point import execute_decision_point_gate
+from agent_eval_workbench.analysis.gate_decision_point import execute_decision_point_gate
 from agent_eval_workbench.evaluation.decision_point_calibration import (
     calibrate_decision_point_violations,
     compute_response_sha256,

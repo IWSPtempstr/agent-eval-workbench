@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 from pydantic import Field
 
-from agent_eval_workbench.evaluation.evidence import field_of
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel
+from agent_eval_workbench.utils.records import field_of
 
 PASS, FAIL, UNGRADABLE = "pass", "fail", "ungradable"
 _LABELS = (PASS, FAIL, UNGRADABLE)

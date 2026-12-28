@@ -28,6 +28,10 @@ OTEL_CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
 OTEL_REASONING_OUTPUT_TOKENS = "gen_ai.usage.reasoning.output_tokens"
 OTEL_CACHE_READ_INPUT_TOKENS_LEGACY = "gen_ai.usage.cache_read_input_tokens"
 OTEL_REASONING_OUTPUT_TOKENS_LEGACY = "gen_ai.usage.reasoning_tokens"
+OTEL_PROVIDER_NAME = "gen_ai.provider.name"
+OTEL_PROVIDER_NAME_LEGACY = "gen_ai.system"
+OTEL_CACHE_WRITE_INPUT_TOKENS = "gen_ai.usage.cache_write.input_tokens"
+OTEL_CACHE_WRITE_INPUT_TOKENS_LEGACY = "gen_ai.usage.cache_creation.input_tokens"
 
 _OFFICIAL_TOKEN_ATTRIBUTES: frozenset[str] = frozenset(
     {

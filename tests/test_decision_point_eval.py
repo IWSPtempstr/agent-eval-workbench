@@ -21,7 +21,6 @@ from agent_eval_workbench.evaluation.decision_point_judge import (
     calibrate_decision_point_violations,
 )
 from agent_eval_workbench.gateway.client import GatewayConfig, GatewayLLMClient
-from agent_eval_workbench.sandbox.cassette import CassetteStore
 from agent_eval_workbench.schemas.decision_point import (
     DecisionPointBenchmark,
     DecisionPointEvaluation,
@@ -30,6 +29,7 @@ from agent_eval_workbench.schemas.decision_point import (
     DecisionPointVerdict,
 )
 from agent_eval_workbench.security import REDACTED_TOKEN
+from agent_eval_workbench.storage.cassette import CassetteStore
 
 _HEX64 = "a" * 64
 _PREFIX = "prefix context should be redacted"

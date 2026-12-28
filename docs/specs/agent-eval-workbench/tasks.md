@@ -585,7 +585,7 @@
 
 ### T-045 — 共享依赖先抽离、CI/Pages 迁移与 A 轨/旧评分器移除
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-044` + 独立复审批准 v2.0 规范
 - 涉及文件：`src/agent_eval_workbench/{security,otel/ingest,attribution/_match}.py`, `src/agent_eval_workbench/{harness,adapters,replay}/`（删除）, `sandbox/{state_machine,user_simulator,fault_injector,corruption,usage_aggregation}.py`（删除）, `datasets/tau2*.py`（删除）, `evaluation/{milestone_dag,dag_events,trajectory_match,judge,evidence,pairwise}.py`（删除）, `{cli_run*,cli_replay,cli_calibrate,pytest_plugin}.py`（删除）, `analysis/replay_tool.py`（删除）, `mcp_server.py`, `.github/workflows/ci.yml`, `pyproject.toml`, `tests/test_ci_workflow.py`
 - 实现动作：
@@ -598,7 +598,7 @@
 
 ### T-046 — 包边界重构（`cli/` + `utils/` + `storage/` 含 worker）、OTel `v0.1.0` 与标定告警
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-045`
 - 涉及文件：`src/agent_eval_workbench/utils/`（新建）, `src/agent_eval_workbench/cli/`（新建）, `src/agent_eval_workbench/storage/`（含 `cassette*`、`anchor_sandbox.py` 与 `anchor_runner_worker.py`）, `src/agent_eval_workbench/otel/{attributes,importer,exporter}.py`, `src/agent_eval_workbench/analysis/baseline_registry.py`, `scripts/verify_v15_public_eval.py`, `AGENTS.md`, `tests/`
 - 实现动作：
@@ -611,7 +611,7 @@
 
 ### T-047 — 真实 CLI 入口懒加载（`< 300 ms`）、`view` 实例缓存与 `SecretRedactor` 差分等价
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-046`
 - 涉及文件：`src/agent_eval_workbench/cli/**`, `src/agent_eval_workbench/{analysis,evaluation,server}/__init__.py`, `src/agent_eval_workbench/server/app.py`, `src/agent_eval_workbench/security.py`, `tests/test_performance_v2.py`
 - 实现动作：
@@ -623,7 +623,7 @@
 
 ### T-048 — `eval-dp --concurrency` 确定性并发、负样本漏检抽查与测试提速（`< 25 s`）
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-047`
 - 涉及文件：`src/agent_eval_workbench/evaluation/decision_point_{continuation,rollout,judge}.py`, `src/agent_eval_workbench/datasets/decision_point_behavior_miner.py`, `src/agent_eval_workbench/cli/{eval_dp,mine}.py`, `tests/test_performance_v2.py`, `tests/`
 - 实现动作：
@@ -635,7 +635,7 @@
 
 ### T-049 — `v2.0` 文档、双 Skill 同步与全仓 CI 终验
 
-- 状态：`pending`
+- 状态：`done`
 - 前置依赖：`T-048`
 - 涉及文件：`README.md`, `AGENTS.md`, `skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `src/agent_eval_workbench/_skills/{agenteval-run,agenteval-analyst}/SKILL.md`, `docs/specs/agent-eval-workbench/{tasks,acceptance}.md`
 - 实现动作：

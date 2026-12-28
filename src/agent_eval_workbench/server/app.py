@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import socket
 import tempfile
 from pathlib import Path
@@ -16,8 +15,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent_eval_workbench.analysis.bundles import expand_document_for_report
 from agent_eval_workbench.bundle import ReportPayloadBuilder, export_report_html
-from agent_eval_workbench.cli_bundles import expand_document_for_report
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
 
@@ -156,6 +155,103 @@ def _render_report_html(runs_dir: Path, redactor: SecretRedactor) -> str:
         return output.read_text(encoding="utf-8")
 
 
+class _ViewCache:
+    """Per-instance view cache keyed by root, redactor policy, and file identity tuple."""
+
+    def __init__(self, root: Path, redactor: SecretRedactor) -> None:
+        self.root = root
+        self.redactor = redactor
+        self._identity_key: tuple[Any, ...] | None = None
+        self._files: list[tuple[str, Path, tuple[int, int, int, int, int]]] = []
+        self._documents: dict[str, Any] = {}
+        self._parse_errors: set[str] = set()
+        self._report_html_value: str | None = None
+
+    def _snapshot(
+        self,
+    ) -> tuple[tuple[Any, ...], list[tuple[str, Path, tuple[int, int, int, int, int]]]]:
+        files: list[tuple[str, Path, tuple[int, int, int, int, int]]] = []
+        for path in _discover_bundle_files(self.root):
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            rel = path.relative_to(self.root).as_posix()
+            files.append(
+                (
+                    rel,
+                    path,
+                    (
+                        st.st_dev,
+                        st.st_ino,
+                        st.st_mtime_ns,
+                        st.st_ctime_ns,
+                        st.st_size,
+                    ),
+                )
+            )
+        files.sort(key=lambda item: item[0])
+        identity = tuple((rel, *info) for rel, _path, info in files)
+        policy_key = (tuple(self.redactor._literals),)
+        return (str(self.root), policy_key, identity), files
+
+    def refresh(self) -> None:
+        key, files = self._snapshot()
+        if key == self._identity_key:
+            return
+        old_infos = {rel: info for rel, _path, info in self._files}
+        old_docs = self._documents
+        documents: dict[str, Any] = {}
+        parse_errors: set[str] = set()
+        for rel, path, info in files:
+            if old_infos.get(rel) == info and rel in old_docs:
+                documents[rel] = old_docs[rel]
+                continue
+            try:
+                documents[rel] = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                parse_errors.add(rel)
+        self._identity_key = key
+        self._files = files
+        self._documents = documents
+        self._parse_errors = parse_errors
+        self._report_html_value = None
+
+    def bundle_names(self) -> list[str]:
+        self.refresh()
+        return [rel for rel, _path, _info in self._files]
+
+    def get_document(self, rel: str) -> tuple[str, Any]:
+        self.refresh()
+        if rel in self._documents:
+            return "ok", self._documents[rel]
+        if rel in self._parse_errors:
+            return "invalid", None
+        if any(candidate == rel for candidate, _p, _i in self._files):
+            return "invalid", None
+        return "missing", None
+
+    def report_html(self) -> str:
+        self.refresh()
+        if self._report_html_value is not None:
+            return self._report_html_value
+        payloads: list[Any] = []
+        for rel, _path, _info in self._files:
+            if rel in self._parse_errors:
+                continue
+            for part in expand_document_for_report(self._documents[rel]):
+                try:
+                    ReportPayloadBuilder().add_runs(part)
+                except Exception:  # noqa: BLE001 - non-report JSON files are ignored
+                    continue
+                payloads.append(part)
+        with tempfile.TemporaryDirectory(prefix="agenteval-view-") as tmp:
+            output = export_report_html(payloads, Path(tmp) / "report.html", redactor=self.redactor)
+            html = output.read_text(encoding="utf-8")
+        self._report_html_value = html
+        return html
+
+
 def _blind_ui_html() -> str:
     return (
         "<!doctype html><html><head><meta charset='utf-8'>"
@@ -199,18 +295,9 @@ def _blind_ui_html() -> str:
 
 
 def _atomic_write_0600(path: Path, doc: dict[str, Any], redactor: SecretRedactor) -> None:
-    payload = json.dumps(redactor.redact_obj(doc), indent=2, ensure_ascii=False)
-    redactor.assert_no_secrets(payload, context="blind queue output")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".blind_", suffix=".tmp")
-    try:
-        os.chmod(tmp_name, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.replace(tmp_name, path)
-    except Exception:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
+    from agent_eval_workbench.utils.atomic import atomic_write_json_0600
+
+    atomic_write_json_0600(path, redactor.redact_obj(doc), redactor=redactor)
 
 
 def _create_blind_app(
@@ -321,6 +408,7 @@ def create_app(
         Path(annotations_out) if annotations_out is not None else root / "annotations.jsonl"
     )
     reg_path = Path(registry) if registry is not None else None
+    cache = _ViewCache(root, active_redactor)
     app = FastAPI(title="Agent Eval Workbench Local Viewer", docs_url=None, redoc_url=None)
 
     @app.exception_handler(RequestValidationError)
@@ -349,11 +437,11 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
-        return HTMLResponse(_render_report_html(root, active_redactor))
+        return HTMLResponse(cache.report_html())
 
     @app.get("/api/bundles")
     def list_bundles() -> dict[str, Any]:
-        names = _bundle_names(root)
+        names = cache.bundle_names()
         return {"bundles": names, "count": len(names)}
 
     @app.get("/api/trend")
@@ -392,9 +480,11 @@ def create_app(
             return JSONResponse(status_code=404, content={"detail": "bundle not found"})
         if target.suffix.lower() != ".json":
             return JSONResponse(status_code=400, content={"detail": "only JSON bundles are served"})
-        try:
-            document = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        rel = target.relative_to(root).as_posix()
+        status, document = cache.get_document(rel)
+        if status == "missing":
+            return JSONResponse(status_code=404, content={"detail": "bundle not found"})
+        if status == "invalid":
             return JSONResponse(status_code=400, content={"detail": "invalid JSON bundle"})
         return JSONResponse(content=active_redactor.redact_obj(document))
 

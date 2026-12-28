@@ -11,13 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from agent_eval_workbench.cli import app
-from agent_eval_workbench.cli_common import CLIConfigError
-from agent_eval_workbench.cli_label_dp import execute_label_dp
-from agent_eval_workbench.cli_label_dp_io import (
-    atomic_write_blind_pair,
-    project_blind_context,
-    recover_blind_pair,
-)
+from agent_eval_workbench.cli.common import CLIConfigError
 from agent_eval_workbench.datasets.behavior_catalog import get_catalog_spec
 from agent_eval_workbench.datasets.decision_point import BudgetExceededError, MiningBudgetLedger
 from agent_eval_workbench.evaluation.decision_point_calibration import (
@@ -29,6 +23,7 @@ from agent_eval_workbench.evaluation.decision_point_judge import (
     DualAxisDecisionPointJudge,
     _canonical_tool_calls_text,
 )
+from agent_eval_workbench.evaluation.label_dp_command import execute_label_dp
 from agent_eval_workbench.schemas.decision_point import (
     DecisionPointBenchmark,
     DecisionPointEvaluation,
@@ -38,6 +33,11 @@ from agent_eval_workbench.schemas.decision_point import (
 )
 from agent_eval_workbench.schemas.trajectory import EvalBundle
 from agent_eval_workbench.security import REDACTED_TOKEN, SecretRedactor
+from agent_eval_workbench.storage.blind_queue import (
+    atomic_write_blind_pair,
+    project_blind_context,
+    recover_blind_pair,
+)
 
 _HEX64 = "a" * 64
 _runner = CliRunner()
@@ -578,7 +578,10 @@ def test_label_dp_interactive_resume_context_projection_and_budget_barrier(tmp_p
         )
 
     # Panel barrier rejects before sending any member when total budget is insufficient
-    from agent_eval_workbench.cli_label_dp import _BudgetedJudgeCaller, _reserve_panel_barrier
+    from agent_eval_workbench.evaluation.label_dp_command import (
+        _BudgetedJudgeCaller,
+        _reserve_panel_barrier,
+    )
 
     ledger = MiningBudgetLedger(0.0001)
     dispatched: list[str] = []

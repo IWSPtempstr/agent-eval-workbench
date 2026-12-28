@@ -8,10 +8,10 @@ import json
 import math
 import os
 import stat
-import tempfile
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -48,18 +48,111 @@ def _valid_number(value: Any) -> bool:
     return math.isfinite(number) and number >= 0.0
 
 
+_RESERVATION_QUANTUM = Decimal("0.00000001")
+
+
+class _UsdDecimal(Decimal):
+    """Exact Decimal USD value that also compares cleanly with float/pytest.approx."""
+
+    def __new__(cls, value: Any) -> _UsdDecimal:
+        if isinstance(value, Decimal):
+            return super().__new__(cls, value)
+        return super().__new__(cls, str(value))
+
+    def __float__(self) -> float:
+        return float(Decimal.__float__(self))
+
+    def __sub__(self, other: Any) -> Any:
+        if isinstance(other, float):
+            return float(self) - other
+        return super().__sub__(other)
+
+    def __rsub__(self, other: Any) -> Any:
+        if isinstance(other, float):
+            return other - float(self)
+        return super().__rsub__(other)
+
+    def __add__(self, other: Any) -> Any:
+        if isinstance(other, float):
+            return float(self) + other
+        return super().__add__(other)
+
+    def __radd__(self, other: Any) -> Any:
+        if isinstance(other, float):
+            return other + float(self)
+        return super().__radd__(other)
+
+
+@dataclass(frozen=True)
+class ReservationToken:
+    """Opaque unique handle identifying one active budget reservation."""
+
+    token_id: int
+
+
+def _to_decimal(value: Any, *, label: str = "amount") -> Decimal:
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"{label} must be a finite non-negative number")
+    if isinstance(value, Decimal):
+        number = value
+    else:
+        try:
+            number = Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError) as exc:
+            raise ValueError(f"{label} must be a finite non-negative number") from exc
+    if not number.is_finite() or number < 0:
+        raise ValueError(f"{label} must be a finite non-negative number")
+    return number
+
+
+def _decimal_or_none(value: Any) -> Decimal | None:
+    try:
+        return _to_decimal(value)
+    except (ValueError, InvalidOperation, TypeError):
+        return None
+
+
+def _reservation_amount(value: Any) -> Decimal:
+    amount = _to_decimal(value, label="reservation amount")
+    return amount.quantize(_RESERVATION_QUANTUM, rounding=ROUND_CEILING)
+
+
 class MiningBudgetLedger:
     """Thread-safe hard budget ledger with atomic reservation and fail-closed settlement."""
 
     def __init__(self, max_budget_usd: float) -> None:
-        if not _valid_number(max_budget_usd):
-            raise ValueError("max_budget_usd must be a finite non-negative number")
-        self.max_budget_usd = float(max_budget_usd)
-        self.spent_usd = 0.0
-        self.reserved_usd = 0.0
+        try:
+            self._max_budget = _to_decimal(max_budget_usd, label="max_budget_usd")
+        except ValueError as exc:
+            raise ValueError("max_budget_usd must be a finite non-negative number") from exc
+        self._spent = Decimal("0")
+        self._reserved = Decimal("0")
+        self._overshoot = Decimal("0")
         self.exhausted = False
-        self.overshoot_usd = 0.0
-        self._lock = threading.Lock()
+        self._active: dict[ReservationToken, Decimal] = {}
+        self._next_token_id = 1
+        self._cond = threading.Condition(threading.RLock())
+
+    @property
+    def max_budget_usd(self) -> Decimal:
+        return _UsdDecimal(self._max_budget)
+
+    @property
+    def spent_usd(self) -> Decimal:
+        return _UsdDecimal(self._spent)
+
+    @property
+    def reserved_usd(self) -> Decimal:
+        return _UsdDecimal(self._reserved)
+
+    @property
+    def overshoot_usd(self) -> Decimal:
+        return _UsdDecimal(self._overshoot)
+
+    @property
+    def active_reservations(self) -> dict[ReservationToken, Decimal]:
+        with self._cond:
+            return dict(self._active)
 
     @staticmethod
     def estimate_upper_bound_usd(
@@ -71,60 +164,134 @@ class MiningBudgetLedger:
         """Explicitly estimate the worst-case dispatch cost; reject missing/invalid pricing."""
 
         values = (input_tokens, max_tokens, input_price_per_token, output_price_per_token)
-        if not all(_valid_number(value) for value in values):
-            raise BudgetExceededError(
-                "budget_rejected: missing or non-finite pricing/estimate inputs"
-            )
-        estimate = float(input_tokens) * float(input_price_per_token) + float(max_tokens) * float(
-            output_price_per_token
-        )
-        if not math.isfinite(estimate):
+        parsed: list[Decimal] = []
+        for value in values:
+            try:
+                parsed.append(_to_decimal(value, label="pricing/estimate input"))
+            except ValueError:
+                raise BudgetExceededError(
+                    "budget_rejected: missing or non-finite pricing/estimate inputs"
+                ) from None
+        estimate = parsed[0] * parsed[2] + parsed[1] * parsed[3]
+        if not estimate.is_finite():
             raise BudgetExceededError("budget_rejected: non-finite upper-bound estimate")
-        return estimate
+        return float(estimate)
 
     @property
-    def remaining_usd(self) -> float:
-        return max(0.0, self.max_budget_usd - self.spent_usd - self.reserved_usd)
+    def remaining_usd(self) -> Decimal:
+        with self._cond:
+            remaining = self._max_budget - self._spent - self._reserved
+        return _UsdDecimal(remaining if remaining > 0 else Decimal("0"))
 
-    def reserve(self, upper_bound_usd: Any) -> float:
-        if not _valid_number(upper_bound_usd):
-            raise BudgetExceededError("budget_rejected: non-finite reservation amount")
-        amount = float(upper_bound_usd)
-        with self._lock:
+    def _new_token_locked(self, amount: Decimal) -> ReservationToken:
+        token = ReservationToken(self._next_token_id)
+        self._next_token_id += 1
+        self._active[token] = amount
+        self._reserved += amount
+        return token
+
+    def _resolve_token_locked(self, ref: Any) -> tuple[ReservationToken, Decimal]:
+        if isinstance(ref, ReservationToken):
+            if ref not in self._active:
+                raise BudgetExceededError("budget_rejected: unknown reservation token")
+            amount = self._active.pop(ref)
+            self._reserved = max(Decimal("0"), self._reserved - amount)
+            return ref, amount
+        try:
+            raw_amount = _to_decimal(ref, label="reserved amount")
+        except ValueError:
+            raise BudgetExceededError("budget_rejected: non-finite reserved amount") from None
+        wanted = raw_amount.quantize(_RESERVATION_QUANTUM, rounding=ROUND_CEILING)
+        for token, amount in self._active.items():
+            if amount == wanted:
+                popped = self._active.pop(token)
+                self._reserved = max(Decimal("0"), self._reserved - popped)
+                return token, popped
+        raise BudgetExceededError("budget_rejected: unknown reservation")
+
+    def reserve(self, upper_bound_usd: Any) -> ReservationToken:
+        try:
+            amount = _reservation_amount(upper_bound_usd)
+        except ValueError:
+            raise BudgetExceededError("budget_rejected: non-finite reservation amount") from None
+        with self._cond:
             if self.exhausted:
                 raise BudgetExceededError("budget_exhausted: ledger is fail-closed")
-            if self.spent_usd + self.reserved_usd + amount > self.max_budget_usd:
+            if self._spent + self._reserved + amount > self._max_budget:
                 raise BudgetExceededError("budget_exceeded: reservation exceeds max_budget_usd")
-            self.reserved_usd += amount
-        return amount
+            token = self._new_token_locked(amount)
+            return token
 
-    def settle(self, reserved_usd: Any, actual_usd: Any) -> float | None:
-        if not _valid_number(reserved_usd):
-            raise BudgetExceededError("budget_rejected: non-finite reserved amount")
-        reserved = float(reserved_usd)
-        with self._lock:
-            self.reserved_usd = max(0.0, self.reserved_usd - reserved)
-            if not _valid_number(actual_usd):
-                self.spent_usd += reserved
+    def reserve_or_wait(
+        self, upper_bound_usd: Any, cancel_event: threading.Event | None = None
+    ) -> ReservationToken:
+        try:
+            amount = _reservation_amount(upper_bound_usd)
+        except ValueError:
+            raise BudgetExceededError("budget_rejected: non-finite reservation amount") from None
+        with self._cond:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise BudgetExceededError("budget_cancelled: reservation cancelled")
+                if self.exhausted:
+                    raise BudgetExceededError("budget_exhausted: ledger is fail-closed")
+                if self._spent + self._reserved + amount <= self._max_budget:
+                    return self._new_token_locked(amount)
+                if self._spent + amount > self._max_budget:
+                    raise BudgetExceededError("budget_exceeded: reservation exceeds max_budget_usd")
+                if not self._active:
+                    raise BudgetExceededError("budget_exceeded: reservation exceeds max_budget_usd")
+                self._cond.wait(timeout=0.02)
+
+    def reserve_group(self, member_bounds: Sequence[Any]) -> tuple[ReservationToken, ...]:
+        amounts: list[Decimal] = []
+        for bound in member_bounds:
+            try:
+                amounts.append(_reservation_amount(bound))
+            except ValueError:
+                raise BudgetExceededError(
+                    "budget_rejected: non-finite reservation amount"
+                ) from None
+        total = sum(amounts, Decimal("0"))
+        with self._cond:
+            if self.exhausted:
+                raise BudgetExceededError("budget_exhausted: ledger is fail-closed")
+            if self._spent + self._reserved + total > self._max_budget:
+                raise BudgetExceededError("budget_exceeded: reservation exceeds max_budget_usd")
+            return tuple(self._new_token_locked(amount) for amount in amounts)
+
+    def settle(self, reserved_ref: Any, actual_usd: Any) -> Decimal | None:
+        with self._cond:
+            _token, reserved = self._resolve_token_locked(reserved_ref)
+            actual = _decimal_or_none(actual_usd)
+            if actual is None:
+                self._spent += reserved
                 self.exhausted = True
+                self._cond.notify_all()
                 return None
-            actual = float(actual_usd)
-            self.spent_usd += actual
-            if self.spent_usd > self.max_budget_usd:
+            self._spent += actual
+            if self._spent > self._max_budget:
                 self.exhausted = True
-                self.overshoot_usd = self.spent_usd - self.max_budget_usd
+                self._overshoot = self._spent - self._max_budget
+                self._cond.notify_all()
                 raise BudgetOvershootError(
-                    f"budget_overshoot: spent {self.spent_usd:.6f} > max {self.max_budget_usd:.6f}"
+                    f"budget_overshoot: spent {self._spent:.6f} > max {self._max_budget:.6f}"
                 )
-            return actual
+            self._cond.notify_all()
+            return _UsdDecimal(actual)
 
-    def release(self, reserved_usd: Any) -> float:
-        if not _valid_number(reserved_usd):
-            raise BudgetExceededError("budget_rejected: non-finite release amount")
-        amount = float(reserved_usd)
-        with self._lock:
-            self.reserved_usd = max(0.0, self.reserved_usd - amount)
-        return amount
+    def release(self, reserved_ref: Any) -> Decimal:
+        with self._cond:
+            _token, amount = self._resolve_token_locked(reserved_ref)
+            self._cond.notify_all()
+            return _UsdDecimal(amount)
+
+    def cancel(self) -> None:
+        """Fail-closed ledger cancellation: unblock waiters and reject new reservations."""
+
+        with self._cond:
+            self.exhausted = True
+            self._cond.notify_all()
 
 
 def estimate_upper_bound_usd(
@@ -217,21 +384,9 @@ def assert_output_path_safe(
 def atomic_write_text(out_path: str | os.PathLike[str], text: str) -> Path:
     """Atomically replace out_path with UTF-8 text via same-directory temp file + fsync."""
 
-    target = Path(out_path)
-    if target.is_symlink():
-        raise ValueError("out_path must not be a symlink")
-    parent = target.parent if str(target.parent) else Path(".")
-    fd, tmp_name = tempfile.mkstemp(dir=str(parent), prefix=f".{target.name[:12]}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-    return target
+    from agent_eval_workbench.utils.atomic import atomic_write_text as _atomic
+
+    return _atomic(out_path, text, mode=0o600, fsync=True)
 
 
 def _to_plain(value: Any) -> Any:
@@ -521,6 +676,7 @@ __all__ = [
     "CorpusTrace",
     "FileFingerprint",
     "MiningBudgetLedger",
+    "ReservationToken",
     "SourceMutationError",
     "assert_output_path_safe",
     "atomic_write_text",

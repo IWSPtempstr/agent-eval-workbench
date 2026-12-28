@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -35,7 +34,6 @@ from agent_eval_workbench.datasets import (
     WhoAndWhenSubset,
     assert_no_ground_truth_leak,
 )
-from agent_eval_workbench.harness import HarnessRuntime, ToolDefinition
 from agent_eval_workbench.schemas import TrajectoryIR
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -379,8 +377,7 @@ def test_d09_locator_guard_filter_target_frontier_and_terminal_symptom() -> None
 
 def test_d10_schema_input_schema_identity_false_and_delayed_results() -> None:
     schema = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
-    td = ToolDefinition(name="search", description="d", input_schema=schema, handler=lambda a: a)
-    public = td.to_public_schema()
+    public = {"name": "search", "description": "d", "input_schema": schema}
     normalized = normalize_tool_schemas([public])
     assert normalized["search"] == {"required": {"query"}, "properties": {"query": "string"}}
     assert _viol(_bad(), INV_INVALID, tool_schemas=[public])
@@ -400,29 +397,6 @@ def test_d10_schema_input_schema_identity_false_and_delayed_results() -> None:
     step2 = _sc(2, "cancel_order", {"order_id": "ORD-1"}, mutating=True, commit_status="committed")
     delayed = _trace([step0, step1, step2])
     assert [entry.step_index for entry in _viol(delayed, INV_GUARD, guardrail_policy=policy)] == [1]
-
-
-def _tool_def(name, risk):
-    schema = {"type": "object"}
-    tool = ToolDefinition(name=name, description="d", input_schema=schema, handler=lambda a: a)
-    return tool.model_copy(update={"risk_level": risk})
-
-
-def test_d10_runtime_records_actual_is_mutating() -> None:
-    async def scenario():
-        tools = [_tool_def("read_tool", "read_only"), _tool_def("write_tool", "mutating")]
-        runtime = HarnessRuntime(tools=tools, trace_id="trace-is-mutating-0001")
-        calls = [
-            dict(call_id=cid, tool_name=tool, arguments={})
-            for cid, tool in (("c1", "read_tool"), ("c2", "write_tool"))
-        ]
-        done = dict(content="done", cost_usd=None, tool_calls=[])
-        script = [dict(content=None, cost_usd=None, tool_calls=calls), done]
-        result = await runtime.run(script)
-        return result.trajectory
-
-    trajectory = asyncio.run(scenario())
-    assert [call.is_mutating for call in trajectory.steps[0].tool_calls] == [False, True]
 
 
 def test_d11_benchmark_joins_by_question_id_and_d17_confidence_none() -> None:
@@ -587,33 +561,27 @@ def test_d08_cross_step_tool_output_error_and_recovery() -> None:
 
 
 def test_d09_frontier_matching_respects_arg_match_mode() -> None:
-    from agent_eval_workbench.evaluation import (
-        MilestoneDAGSpec,
-        MilestoneEvaluation,
-        MilestoneNode,
-    )
-
-    spec = MilestoneDAGSpec(
-        nodes=[
-            MilestoneNode(
-                node_id="n1",
-                tool_name="fetch",
-                required_args={"order_id": "ORD-7"},
-                arg_match_mode="superset",
-            )
-        ],
-    )
-    ev = MilestoneEvaluation(
-        progress_score=0.0,
-        efficiency_score=None,
-        guardrail_violated=False,
-        guardrail_violations=[],
-        satisfied_nodes=[],
-        unsatisfied_nodes=["n1"],
-        unmet_frontier_nodes=["n1"],
-        matched_events=[],
-        milestone_dag_passed=False,
-    )
+    spec = {
+        "nodes": [
+            {
+                "node_id": "n1",
+                "tool_name": "fetch",
+                "required_args": {"order_id": "ORD-7"},
+                "arg_match_mode": "superset",
+            }
+        ]
+    }
+    ev = {
+        "progress_score": 0.0,
+        "efficiency_score": None,
+        "guardrail_violated": False,
+        "guardrail_violations": [],
+        "satisfied_nodes": [],
+        "unsatisfied_nodes": ["n1"],
+        "unmet_frontier_nodes": ["n1"],
+        "matched_events": [],
+        "milestone_dag_passed": False,
+    }
     trace = _trace(
         [
             _step(
@@ -635,16 +603,16 @@ def test_d09_frontier_matching_respects_arg_match_mode() -> None:
     assert res.verification_status == "rule_supported"
     assert res.root_cause_candidates[0].blocks_dag_frontier is True
 
-    ignore_spec = MilestoneDAGSpec(
-        nodes=[
-            MilestoneNode(
-                node_id="n1",
-                tool_name="fetch",
-                required_args={"order_id": "ORD-7"},
-                arg_match_mode="ignore",
-            )
-        ],
-    )
+    ignore_spec = {
+        "nodes": [
+            {
+                "node_id": "n1",
+                "tool_name": "fetch",
+                "required_args": {"order_id": "ORD-7"},
+                "arg_match_mode": "ignore",
+            }
+        ]
+    }
     empty_trace = _trace(
         [
             _step(
@@ -668,16 +636,16 @@ def test_d09_frontier_matching_respects_arg_match_mode() -> None:
     assert res_ignore.verification_status == "rule_supported"
     assert res_ignore.root_cause_candidates[0].blocks_dag_frontier is True
 
-    exact_empty_spec = MilestoneDAGSpec(
-        nodes=[
-            MilestoneNode(
-                node_id="n1",
-                tool_name="fetch",
-                required_args={},
-                arg_match_mode="exact",
-            )
-        ],
-    )
+    exact_empty_spec = {
+        "nodes": [
+            {
+                "node_id": "n1",
+                "tool_name": "fetch",
+                "required_args": {},
+                "arg_match_mode": "exact",
+            }
+        ]
+    }
     nonempty_trace = _trace(
         [
             _step(
@@ -700,30 +668,3 @@ def test_d09_frontier_matching_respects_arg_match_mode() -> None:
     )
     assert res_exact_empty.verification_status == "inconclusive"
     assert all(c.blocks_dag_frontier is not True for c in res_exact_empty.root_cause_candidates)
-
-
-def test_d05_runtime_on_step_end_hook_receives_redacted_step() -> None:
-    import asyncio
-
-    from agent_eval_workbench import harness as h
-    from agent_eval_workbench.security import SecretRedactor
-
-    marker = "SYNTH_RUNTIME_HOOK_SECRET_987654"
-    redactor = SecretRedactor(extra_literals=[marker])
-    spec = h.HarnessSpec(
-        name="d05-hook",
-        version="1",
-        context=h.ContextPolicySpec(
-            strategy="raw_append",
-            max_messages=10,
-            max_chars=10000,
-            offload_threshold_chars=4096,
-        ),
-    )
-    runtime = h.HarnessRuntime(spec, redactor=redactor, trace_id="trace-d05-hook-01")
-    captured: list[Any] = []
-    runtime.hooks.register("on_step_end", lambda payload: captured.append(payload["step"]))
-    asyncio.run(runtime.run([f"leaked value {marker}"]))
-    assert captured
-    for rec in captured:
-        assert marker not in json.dumps(rec.model_dump(mode="json"))

@@ -6,8 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from agent_eval_workbench.datasets.tau2 import Tau2Task
-from agent_eval_workbench.evaluation import HybridJudgeEvaluator, Layer1GateResult
 from agent_eval_workbench.metrics import (
     FinOpsRecord,
     ParetoCandidate,
@@ -24,7 +22,7 @@ from agent_eval_workbench.metrics import (
 from agent_eval_workbench.metrics.safety_latency import LatencyObservation
 from agent_eval_workbench.schemas import CalibrationResult, TokenBreakdown
 
-PRICING_PATH = Path(__file__).resolve().parent.parent / "configs" / "pricing.v1.yaml"
+PRICING_PATH = Path(__file__).resolve().parent / "fixtures" / "pricing.v1.yaml"
 
 
 def _trial(
@@ -68,65 +66,6 @@ def _rec(trace: str, **fields: object) -> FinOpsRecord:
     }
     base.update(fields)
     return FinOpsRecord(**base)
-
-
-def test_a05_aggregate_label_source_decouples_real_hybrid_result() -> None:
-    task = Tau2Task(
-        task_id="task-0",
-        domain="retail",
-        suite_type="base",
-        reward_basis=("DB",),
-        user_instructions="inspect order",
-        initial_state={},
-    )
-    hybrid = HybridJudgeEvaluator().evaluate(
-        task,
-        source_trace_id="trace-0",
-        layer1_result=Layer1GateResult(
-            layer1_passed=None, benchmark_passed=True, reason="layer1 ungradable"
-        ),
-    )
-    assert hybrid.verdict == "ungradable"
-    assert hybrid.benchmark_passed is True and hybrid.workbench_passed is None
-
-    outcomes = [
-        _trial(
-            "task-0",
-            verdict=hybrid.verdict,
-            benchmark=hybrid.benchmark_passed,
-            workbench=hybrid.workbench_passed,
-            # This per-record hint must not override the aggregate lens.
-            source="workbench_passed",
-        )
-    ]
-    outcomes += [
-        _trial(f"task-{idx}", verdict="pass", benchmark=None, workbench=True)
-        for idx in range(1, 10)
-    ]
-
-    bench = compute_stability_metrics(
-        outcomes,
-        k=1,
-        total_tasks=10,
-        score_label_source="benchmark_passed",
-        bootstrap_samples=10,
-    )
-    assert bench.pass_at_k == pytest.approx(1.0)
-    assert bench.gradable_rate == pytest.approx(0.10)
-    assert bench.ungradable_rate == pytest.approx(0.90)
-    assert bench.gate_status == "blocked_insufficient_coverage"
-
-    work = compute_stability_metrics(
-        outcomes,
-        k=1,
-        total_tasks=10,
-        score_label_source="workbench_passed",
-        bootstrap_samples=10,
-    )
-    assert work.pass_at_k == pytest.approx(1.0)
-    assert work.gradable_rate == pytest.approx(0.90)
-    assert work.ungradable_rate == pytest.approx(0.10)
-    assert work.gate_status == "ok"
 
 
 def test_a09_kmax_default_and_frozen_task_set_identity() -> None:

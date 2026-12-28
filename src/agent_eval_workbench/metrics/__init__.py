@@ -14,6 +14,10 @@ from agent_eval_workbench.metrics.finops import (
     compute_token_cost_usd,
     normalize_token_buckets,
 )
+from agent_eval_workbench.metrics.pricing import (
+    default_pricing_path,
+    load_default_pricing,
+)
 from agent_eval_workbench.metrics.safety_latency import (
     GroundTruth,
     LatencyComponentSummary,
@@ -44,6 +48,8 @@ from agent_eval_workbench.metrics.stability import (
 )
 
 __all__ = [
+    "default_pricing_path",
+    "load_default_pricing",
     "DEFAULT_BOOTSTRAP_SAMPLES",
     "DEFAULT_BOOTSTRAP_SEED",
     "DEFAULT_METRIC_VERSION",

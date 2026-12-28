@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_eval_workbench.cli_common import CLIConfigError
-from agent_eval_workbench.cli_skills import (
+from agent_eval_workbench.cli.common import CLIConfigError
+from agent_eval_workbench.cli.skills_io import (
     ALLOWED_SKILLS,
     install_skills,
     read_skill_markdown,

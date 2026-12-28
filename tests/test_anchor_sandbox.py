@@ -9,14 +9,8 @@ import time
 import pytest
 from pydantic import ValidationError
 
-import agent_eval_workbench.sandbox.anchor_sandbox as anchor_mod
+import agent_eval_workbench.storage.anchor_sandbox as anchor_mod
 from agent_eval_workbench.evaluation.kappa import KappaResult
-from agent_eval_workbench.sandbox.anchor_sandbox import (
-    AnchorAstValidator,
-    AnchorCandidate,
-    AnchorSandboxError,
-    AnchorSubprocessRunner,
-)
 from agent_eval_workbench.schemas.decision_point import (
     BehaviorSpec,
     DecisionPointBenchmark,
@@ -28,6 +22,12 @@ from agent_eval_workbench.schemas.decision_point import (
     MiningReport,
 )
 from agent_eval_workbench.security import REDACTED_TOKEN, SecretRedactor
+from agent_eval_workbench.storage.anchor_sandbox import (
+    AnchorAstValidator,
+    AnchorCandidate,
+    AnchorSandboxError,
+    AnchorSubprocessRunner,
+)
 
 _SHA = "a" * 64
 _REDACTOR = SecretRedactor(include_env=False)

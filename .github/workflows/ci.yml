@@ -95,18 +95,50 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .
 
-      - name: Generate candidate bundle offline from fixed cassette
+      - name: Run live B-track ingest pipeline on deterministic fixture
         run: |
-          agenteval run --benchmark tau2 --adapter reference --model ci-reference --domain retail --trials 3 --seed 42 --max-steps 30 --cassette examples/ci_regression_cassette --offline --out runs/ci_candidate.eval.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          msg = {
+              "trace_id": "ci-btrack-trace-0001",
+              "task_id": "ci-btrack-001",
+              "domain": "retail",
+              "model": "ci-offline-model",
+              "messages": [
+                  {"role": "user", "content": "Check order #W123456 status."},
+                  {"role": "assistant", "content": "Order #W123456 is currently shipped."},
+              ],
+          }
+          Path("ci_btrack_messages.jsonl").write_text(json.dumps(msg) + "\n", encoding="utf-8")
+          PY
+          agenteval ingest --input ci_btrack_messages.jsonl --adapter passive_messages --benchmark custom --domain retail --model ci-offline-model --out ci_btrack_candidate.eval.json
 
-      - name: Run regression and threshold gate
+      - name: Offline compatibility gate on checked-in baseline bundle
         run: |
           set -o pipefail
-          agenteval gate runs/ci_candidate.eval.json --baseline examples/ci_baseline.eval.json --cassette examples/ci_regression_cassette --offline --k 3 --min-pass-hat-k 0.60 --min-coverage 0.90 --min-gradable-coverage 0.90 --max-regression-pp 5.0 --max-cost-per-solved 0.05 --max-guardrail-violations 0 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          agenteval gate examples/ci_baseline.eval.json --baseline examples/ci_baseline.eval.json --offline --k 3 --min-pass-hat-k 0.60 --min-coverage 0.90 --min-gradable-coverage 0.90 --max-regression-pp 5.0 --max-cost-per-solved 0.05 --max-guardrail-violations 0 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Export zero-Node HTML report artifact
+      - name: B-track decision-point regression gate against independent baseline
         run: |
-          agenteval bundle runs/ci_candidate.eval.json --output dist_report/report.html --title "CI Evaluation Report"
+          set -o pipefail
+          agenteval gate examples/benchmarks/v12_dp_eval_gpt6luna.json --baseline examples/benchmarks/v12_dp_eval_deepseek.json --max-dp-violation-regression 0.05 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: B-track decision-point failing control (must exit 1)
+        run: |
+          set +e
+          agenteval gate examples/benchmarks/v12_dp_eval_deepseek.json --max-violation-rate 0.20 --min-pass-rate 0.60 --markdown > control.log 2>&1
+          control_code=$?
+          set -e
+          cat control.log
+          if [ "$control_code" -ne 1 ]; then
+            echo "expected failing control to exit 1, got $control_code"
+            exit 1
+          fi
+
+      - name: Export zero-Node HTML report artifact from generated candidate
+        run: |
+          agenteval bundle ci_btrack_candidate.eval.json --output dist_report/report.html --title "CI Evaluation Report"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -140,13 +172,25 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .
 
-      - name: Generate candidate bundle offline from fixed cassette
+      - name: Export static Pages site offline
         run: |
-          agenteval run --benchmark tau2 --adapter reference --model ci-reference --domain retail --trials 3 --seed 42 --max-steps 30 --cassette examples/ci_regression_cassette --offline --out runs/ci_candidate.eval.json
-
-      - name: Export static Pages site
-        run: |
-          agenteval bundle runs/ci_candidate.eval.json --output _site --title "CI Evaluation Report"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          msg = {
+              "trace_id": "ci-btrack-trace-0001",
+              "task_id": "ci-btrack-001",
+              "domain": "retail",
+              "model": "ci-offline-model",
+              "messages": [
+                  {"role": "user", "content": "Check order #W123456 status."},
+                  {"role": "assistant", "content": "Order #W123456 is currently shipped."},
+              ],
+          }
+          Path("ci_btrack_messages.jsonl").write_text(json.dumps(msg) + "\n", encoding="utf-8")
+          PY
+          agenteval ingest --input ci_btrack_messages.jsonl --adapter passive_messages --benchmark custom --domain retail --model ci-offline-model --out ci_btrack_candidate.eval.json
+          agenteval bundle ci_btrack_candidate.eval.json --output _site --title "CI Evaluation Report"
 
       - uses: actions/upload-pages-artifact@v3
         with:

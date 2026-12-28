@@ -17,7 +17,9 @@ from _support import (
     _passive_trajectory,
     _simple_payload,
 )
-from agent_eval_workbench.sandbox import (
+from agent_eval_workbench.schemas import EvalBundle, canonical_json
+from agent_eval_workbench.security import REDACTED_TOKEN, SecretRedactor
+from agent_eval_workbench.storage import (
     CassetteImmutableError,
     CassetteIntegrityError,
     CassetteNotFoundError,
@@ -25,8 +27,6 @@ from agent_eval_workbench.sandbox import (
     CassetteStore,
     compute_cassette_id,
 )
-from agent_eval_workbench.schemas import EvalBundle, canonical_json
-from agent_eval_workbench.security import REDACTED_TOKEN, SecretRedactor
 
 
 def test_json_cassette_put_get_list_and_immutability(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from agent_eval_workbench import cli_bundles as _cb
+from agent_eval_workbench.analysis import bundles as _cb
 from agent_eval_workbench.analysis import formats as _fmt
 from agent_eval_workbench.analysis.evidence_tools import (
     get_state_diff,
@@ -21,12 +21,7 @@ from agent_eval_workbench.analysis.io_safety import (
     redact_deep,
     resolve_and_read_json,
 )
-from agent_eval_workbench.analysis.replay_tool import (
-    ReplayPolicy,
-    SharedBudgetLedger,
-    run_counterfactual_replay,
-)
-from agent_eval_workbench.cli_bundle_model import BundleData, RunRecord, extract_bundle_data
+from agent_eval_workbench.bundle.model import BundleData, RunRecord, extract_bundle_data
 from agent_eval_workbench.metrics.stability import compute_stability_curve
 from agent_eval_workbench.security import SecretRedactor
 
@@ -610,8 +605,6 @@ def get_decision_point_report(
 
 
 __all__ = [
-    "ReplayPolicy",
-    "SharedBudgetLedger",
     "get_calibration",
     "get_decision_point_report",
     "get_metrics",
@@ -619,6 +612,5 @@ __all__ = [
     "get_trace_slice",
     "get_violations",
     "list_failures",
-    "run_counterfactual_replay",
     "verify_citations",
 ]

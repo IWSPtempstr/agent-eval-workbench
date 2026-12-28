@@ -326,7 +326,7 @@ def test_dry_run_limit_and_export_imports_as_valid_eval_bundle(tmp_path):
             sys.executable,
             "-m",
             "agent_eval_workbench.cli",
-            "run",
+            "ingest",
             "--benchmark",
             "custom",
             "--adapter",

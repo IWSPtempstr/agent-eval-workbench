@@ -17,7 +17,7 @@ from agent_eval_workbench.analysis.baseline_registry import (
     resolve_baseline_artifact,
 )
 from agent_eval_workbench.cli import app
-from agent_eval_workbench.cli_common import CLIConfigError
+from agent_eval_workbench.cli.common import CLIConfigError
 from agent_eval_workbench.schemas.decision_point import (
     DecisionPointCalibrationSummary,
     DecisionPointEvaluation,

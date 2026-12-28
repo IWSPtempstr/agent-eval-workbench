@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import json
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -19,9 +20,12 @@ from agent_eval_workbench.evaluation.decision_point_continuation import (
     ContinuationResult,
     _format_tool_call,
     _prefix_messages,
+    _raise_if_cancelled,
     _response_fields,
     _run_awaitable,
+    _validate_concurrency,
     _window_wire_messages,
+    run_parallel_tasks,
 )
 from agent_eval_workbench.evaluation.decision_point_readonly import (
     PreMutationObservation,
@@ -303,9 +307,11 @@ class DecisionPointRolloutRunner:
         simulator_max_tokens: int = DEFAULT_SIMULATOR_MAX_TOKENS,
         offline: bool = False,
         redactor: SecretRedactor | None = None,
+        concurrency: int = 1,
     ) -> None:
         if not (2 <= max_turns <= 5):
             raise ValueError("DecisionPointRolloutRunner requires 2 <= max_turns <= 5")
+        self._concurrency = _validate_concurrency(concurrency)
         self._cont_caller = continuation_caller
         self._sim_caller = simulator_caller
         self._evaluated_model = evaluated_model
@@ -320,7 +326,12 @@ class DecisionPointRolloutRunner:
         self._offline = offline
         self._redactor = redactor or SecretRedactor()
 
-    def run_instance(self, instance: DecisionPointInstance) -> ContinuationResult:
+    def run_instance(
+        self,
+        instance: DecisionPointInstance,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> ContinuationResult:
         from agent_eval_workbench.datasets.decision_point_mining import _extract_content_and_cost
 
         messages = list(_prefix_messages(instance, self._redactor))
@@ -337,21 +348,27 @@ class DecisionPointRolloutRunner:
                 pricing=self._cont_pricing,
                 offline=self._offline,
             )
-            self._ledger.reserve(upper)
+            if cancel_event is not None:
+                token = self._ledger.reserve_or_wait(upper, cancel_event)
+            else:
+                token = self._ledger.reserve(upper)
+            if cancel_event is not None and cancel_event.is_set():
+                self._ledger.release(token)
+                _raise_if_cancelled(cancel_event)
             try:
                 raw = _call_with_wire_max_tokens(
                     self._cont_caller, wire_msgs, max_tokens=self._cont_max_tokens
                 )
             except BaseException:
                 try:
-                    self._ledger.settle(upper, 0.0 if self._offline else None)
+                    self._ledger.settle(token, 0.0 if self._offline else None)
                 except BaseException:
                     pass
                 raise
             _c, actual_cost = _extract_content_and_cost(
                 raw, offline=self._offline, pricing=self._cont_pricing
             )
-            settled_cost = self._ledger.settle(upper, actual_cost)
+            settled_cost = self._ledger.settle(token, actual_cost)
             if not self._offline and settled_cost is None:
                 from agent_eval_workbench.datasets.decision_point import BudgetExceededError
 
@@ -446,14 +463,20 @@ class DecisionPointRolloutRunner:
                     pricing=self._sim_pricing,
                     offline=self._offline,
                 )
-                self._ledger.reserve(sim_upper)
+                if cancel_event is not None:
+                    sim_token = self._ledger.reserve_or_wait(sim_upper, cancel_event)
+                else:
+                    sim_token = self._ledger.reserve(sim_upper)
+                if cancel_event is not None and cancel_event.is_set():
+                    self._ledger.release(sim_token)
+                    _raise_if_cancelled(cancel_event)
                 try:
                     sim_raw = _call_with_wire_max_tokens(
                         self._sim_caller, sim_msgs, max_tokens=self._sim_max_tokens
                     )
                 except BaseException:
                     try:
-                        self._ledger.settle(sim_upper, 0.0 if self._offline else None)
+                        self._ledger.settle(sim_token, 0.0 if self._offline else None)
                     except BaseException:
                         pass
                     raise
@@ -461,7 +484,7 @@ class DecisionPointRolloutRunner:
                     sim_raw, offline=self._offline, pricing=self._sim_pricing
                 )
                 # Priority 1: settle budget BEFORE parsing simulator JSON
-                settled_sim = self._ledger.settle(sim_upper, sim_cost)
+                settled_sim = self._ledger.settle(sim_token, sim_cost)
                 if not self._offline and settled_sim is None:
                     from agent_eval_workbench.datasets.decision_point import BudgetExceededError
 
@@ -524,8 +547,25 @@ class DecisionPointRolloutRunner:
             rollout_turns=tuple(turns),
         )
 
-    def run(self, benchmark: Any) -> list[ContinuationResult]:
-        return [self.run_instance(inst) for inst in benchmark.instances]
+    def run(
+        self,
+        benchmark: Any,
+        *,
+        concurrency: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> list[ContinuationResult]:
+        instances = list(benchmark.instances)
+        workers = self._concurrency if concurrency is None else _validate_concurrency(concurrency)
+        if self._offline:
+            workers = 1
+        if workers > 1 and len(instances) > 1:
+            return run_parallel_tasks(
+                instances,
+                lambda item, event: self.run_instance(item, cancel_event=event),
+                concurrency=workers,
+                cancel_event=cancel_event,
+            )
+        return [self.run_instance(inst, cancel_event=cancel_event) for inst in instances]
 
 
 __all__ = [

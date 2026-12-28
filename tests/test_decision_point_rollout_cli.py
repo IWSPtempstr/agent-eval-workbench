@@ -11,7 +11,6 @@ from typer.testing import CliRunner
 
 from agent_eval_workbench.analysis.tools import get_decision_point_report
 from agent_eval_workbench.cli import app
-from agent_eval_workbench.cli_label_dp_io import project_blind_pair
 from agent_eval_workbench.evaluation.decision_point_calibration import (
     calibrate_decision_point_violations,
     compute_response_sha256,
@@ -32,6 +31,7 @@ from agent_eval_workbench.schemas.decision_point import (
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.schemas.trajectory import EvalBundle
 from agent_eval_workbench.security import SecretRedactor
+from agent_eval_workbench.storage.blind_queue import project_blind_pair
 
 _runner = CliRunner()
 

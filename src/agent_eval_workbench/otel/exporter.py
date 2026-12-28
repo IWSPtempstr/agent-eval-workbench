@@ -24,8 +24,10 @@ from agent_eval_workbench.otel.attributes import (
     ATTR_TRACE_STEP_IDS,
     ATTR_TRIAL_INDEX,
     OTEL_CACHE_READ_INPUT_TOKENS,
+    OTEL_CACHE_WRITE_INPUT_TOKENS,
     OTEL_INPUT_TOKENS,
     OTEL_OUTPUT_TOKENS,
+    OTEL_PROVIDER_NAME,
     OTEL_REASONING_OUTPUT_TOKENS,
     _active_redactor,
     _stable_hex,
@@ -88,8 +90,25 @@ def _span_record(
     step: Mapping[str, Any],
     *,
     include_trace_metadata: bool,
+    span_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     attrs = _span_attributes(step)
+    if isinstance(span_metadata, Mapping):
+        trace_id = trace_data.get("trace_id")
+        span_id = step.get("span_id")
+        entry = None
+        trace_bucket = span_metadata.get(trace_id) if isinstance(trace_id, str) else None
+        if isinstance(trace_bucket, Mapping) and isinstance(span_id, str):
+            entry = trace_bucket.get(span_id)
+        if not isinstance(entry, Mapping) and isinstance(span_id, str):
+            entry = span_metadata.get(span_id)
+        if isinstance(entry, Mapping):
+            provider_name = entry.get("provider_name")
+            if isinstance(provider_name, str) and provider_name.strip():
+                attrs[OTEL_PROVIDER_NAME] = provider_name
+            cache_write = entry.get("cache_write_input_tokens")
+            if cache_write is not None and not isinstance(cache_write, bool):
+                attrs[OTEL_CACHE_WRITE_INPUT_TOKENS] = cache_write
     agent_meta = trace_data.get("agent_meta")
     if not isinstance(agent_meta, Mapping):
         agent_meta = {}
@@ -130,6 +149,7 @@ def trajectory_to_otel_jsonl(
     *,
     redactor: SecretRedactor | None = None,
     extra_literals: Iterable[str] = (),
+    span_metadata: Mapping[str, Any] | None = None,
 ) -> str:
     """Serialize a TrajectoryIR as redacted OTel GenAI span JSONL (one span/step)."""
     active_redactor = _active_redactor(redactor, extra_literals)
@@ -152,6 +172,7 @@ def trajectory_to_otel_jsonl(
                     trace_data,
                     step,
                     include_trace_metadata=position == 0,
+                    span_metadata=span_metadata,
                 )
             )
     else:

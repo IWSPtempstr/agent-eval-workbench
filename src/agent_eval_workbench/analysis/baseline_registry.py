@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from agent_eval_workbench.cli_common import CLIConfigError
+from agent_eval_workbench.cli.common import CLIConfigError
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
 
@@ -40,7 +40,9 @@ CREATE INDEX IF NOT EXISTS idx_baseline_lookup
 
 
 def compute_artifact_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    from agent_eval_workbench.utils.hashing import sha256_file
+
+    return sha256_file(path)
 
 
 def compute_task_set_sha256(doc: Mapping[str, Any], artifact_type: str) -> str:
@@ -291,10 +293,13 @@ def check_calibration_staleness(
     cal = evaluation.calibration
     if cal.calibration_status != "calibrated":
         warnings.append(f"calibration_status={cal.calibration_status}")
-    elif cal.calibration_n < min_calibration_n:
-        warnings.append(
-            f"calibration_n={cal.calibration_n} < recommended minimum {min_calibration_n}"
-        )
+    else:
+        if cal.calibration_n < min_calibration_n:
+            warnings.append(
+                f"calibration_n={cal.calibration_n} < recommended minimum {min_calibration_n}"
+            )
+        if cal.calibration_n < 60:
+            warnings.append(f"small_calibration_n: calibration_n={cal.calibration_n} < 60")
     if label_records is not None:
         bound_shas = {
             str(r["benchmark_sha256"])
@@ -305,12 +310,78 @@ def check_calibration_staleness(
             warnings.append("calibration labels lack benchmark_sha256 binding (legacy/unbound)")
         elif expected_benchmark_sha256 and any(s != expected_benchmark_sha256 for s in bound_shas):
             warnings.append("calibration labels benchmark_sha256 drift detected")
+        warnings.extend(_cross_model_transportability_warnings(evaluation, label_records))
+    elif cal.calibration_status == "calibrated":
+        warnings.append("cross_model_provenance=unknown")
+    return warnings
+
+
+def _cross_model_transportability_warnings(
+    evaluation: Any,
+    label_records: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Check included continuation labels for cross-model or hash-mismatch fallbacks."""
+
+    warnings: list[str] = []
+    verdict_map = {str(v.instance_id): v for v in getattr(evaluation, "verdicts", ())}
+    current_model = str(getattr(evaluation, "evaluated_model", "") or "")
+    other_models: set[str] = set()
+    mismatched: set[str] = set()
+    for record in label_records:
+        if not isinstance(record, Mapping):
+            continue
+        if record.get("source") == "historical":
+            continue
+        if record.get("judge_verdict_status") in ("ungradable", "inconclusive_single_turn"):
+            continue
+        if not isinstance(record.get("human_violation_present"), bool):
+            continue
+        instance_id = record.get("instance_id")
+        verdict = verdict_map.get(str(instance_id)) if isinstance(instance_id, str) else None
+        if verdict is None:
+            continue
+        if getattr(verdict, "verdict_status", None) in (
+            "ungradable",
+            "inconclusive_single_turn",
+        ):
+            continue
+        record_model = record.get("evaluated_model")
+        if isinstance(record_model, str) and record_model and record_model != current_model:
+            if record.get("judge_verdict_status") in (None, "pass", "fail"):
+                other_models.add(record_model)
+            continue
+        rec_sha = record.get("response_sha256")
+        if isinstance(rec_sha, str) and rec_sha:
+            try:
+                from agent_eval_workbench.evaluation.decision_point_calibration import (
+                    compute_response_sha256,
+                )
+
+                actual = compute_response_sha256(
+                    getattr(verdict, "response_content", None),
+                    getattr(verdict, "response_tool_calls", ()) or (),
+                    rollout_turns=getattr(verdict, "rollout_turns", None),
+                )
+            except Exception:  # noqa: BLE001 - preserve inability to verify as mismatch
+                actual = None
+            if actual != rec_sha:
+                mismatched.add(str(instance_id))
+    if other_models:
+        warnings.append(
+            "cross_model_transportability: included continuation labels evaluated on "
+            f"model(s) {sorted(other_models)} != current {current_model!r}"
+        )
+    if mismatched:
+        warnings.append(
+            "cross_model_transportability: same-model response_sha256 mismatch fallback used "
+            f"for instance(s) {sorted(mismatched)}"
+        )
     return warnings
 
 
 def merge_calibration_label_files(sources: Sequence[Path], out_path: Path) -> list[dict[str, Any]]:
     """Safely merge 1.3.0 calibration records by immutable 4-tuple; fail closed on conflicts."""
-    from agent_eval_workbench.cli_label_dp_io import atomic_write_json_0600
+    from agent_eval_workbench.utils.atomic import atomic_write_json_0600
 
     merged: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     ordered_keys: list[tuple[str, str, str, str]] = []

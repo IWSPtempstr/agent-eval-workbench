@@ -17,13 +17,23 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_eval_workbench.analysis.io_safety import redact_deep
-from agent_eval_workbench.datasets.tau2_airline import MUTATING_TOOLS as AIRLINE_MUTATING
-from agent_eval_workbench.datasets.tau2_retail import MUTATING_TOOLS as RETAIL_MUTATING
-from agent_eval_workbench.datasets.tau2_telecom import MUTATING_TOOLS as TELECOM_MUTATING
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
 
-_ALL_TAU2_MUTATING = frozenset(RETAIL_MUTATING | AIRLINE_MUTATING | TELECOM_MUTATING)
+_ALL_TAU2_MUTATING = frozenset(
+    {
+        "cancel_pending_order",
+        "modify_pending_order_address",
+        "return_delivered_order_items",
+        "cancel_reservation",
+        "update_reservation_flights",
+        "update_reservation_baggages",
+        "toggle_data_roaming",
+        "restore_mobile_data",
+        "set_network_speed_tier",
+        "refuel_data",
+    }
+)
 _EXPLICIT_MUTATING_TOOLS = frozenset(
     {
         "Edit",

@@ -10,7 +10,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from agent_eval_workbench.cli import app
-from agent_eval_workbench.cli_skills import ALLOWED_SKILLS
+from agent_eval_workbench.cli.skills_io import ALLOWED_SKILLS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_BASELINE = REPO_ROOT / "examples" / "ci_baseline.eval.json"
@@ -23,7 +23,6 @@ EXPECTED_TOOLS = {
     "get_violations",
     "get_state_diff",
     "verify_citations",
-    "run_counterfactual_replay",
     "get_decision_point_report",
 }
 FORBIDDEN_PRIVILEGE_PARAMS = {
@@ -202,12 +201,9 @@ def test_real_stdio_mcp_subprocess_round_trip(tmp_path: Path) -> None:
                 "id": 11,
                 "method": "tools/call",
                 "params": {
-                    "name": "run_counterfactual_replay",
+                    "name": "get_metrics",
                     "arguments": {
                         "bundle_path": str(baseline),
-                        "trace_id": "t0",
-                        "from_step": 0,
-                        "intervention": {"inject_hint": fake_secret},
                         "allow_live": True,
                     },
                 },
@@ -310,17 +306,13 @@ def test_real_stdio_mcp_subprocess_round_trip(tmp_path: Path) -> None:
 def test_mcp_and_skills_cli_wiring(tmp_path: Path) -> None:
     runner = CliRunner()
 
-    # mcp --allow-live missing --max-budget-usd -> exit 2 (registered, NOT unknown command!).
+    # Pure read-only MCP surface: --allow-live is no longer exposed.
     r1 = runner.invoke(app, ["mcp", "--allow-live"])
-    assert r1.exit_code == 2
-    assert "No such command" not in r1.output
-    assert "max-budget-usd" in r1.output.lower()
-
-    # mcp --allow-live with budget still refused cleanly until CLI responder exists.
-    r2 = runner.invoke(app, ["mcp", "--allow-live", "--max-budget-usd", "1.0"])
-    assert r2.exit_code == 2
-    assert "No such command" not in r2.output
-    assert "responder" in r2.output.lower()
+    assert r1.exit_code != 0
+    assert "allow-live" in r1.output.lower() or "no such option" in r1.output.lower()
+    r2 = runner.invoke(app, ["mcp", "--help"])
+    assert r2.exit_code == 0
+    assert "--allow-live" not in r2.output
 
     # skills path
     r3 = runner.invoke(app, ["skills", "path"])

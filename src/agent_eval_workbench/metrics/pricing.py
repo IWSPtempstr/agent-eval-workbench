@@ -148,10 +148,27 @@ def compute_token_cost_usd(
     return None if result is None else float(result["total_cost_usd"])
 
 
+def default_pricing_path() -> Path:
+    """Return the packaged default pricing table path (importlib.resources based)."""
+
+    from importlib import resources
+
+    resource = resources.files("agent_eval_workbench").joinpath("_configs", "pricing.v2.yaml")
+    return Path(str(resource))
+
+
+def load_default_pricing() -> PricingTable:
+    """Load the packaged default pricing table from package resources."""
+
+    return PricingTable.from_yaml(default_pricing_path())
+
+
 __all__ = [
     "ModelPricing",
     "PricingTable",
     "compute_token_cost_breakdown",
     "compute_token_cost_usd",
+    "default_pricing_path",
+    "load_default_pricing",
     "normalize_token_buckets",
 ]

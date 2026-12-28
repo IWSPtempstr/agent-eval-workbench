@@ -57,14 +57,16 @@ dev = [
 [project.scripts]
 agenteval = "agent_eval_workbench.cli:main"
 
-[project.entry-points.pytest11]
-agent_eval = "agent_eval_workbench.pytest_plugin"
-
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-agent_eval_workbench = ["py.typed", "_web_assets/*.html", "_skills/*/SKILL.md"]
+agent_eval_workbench = [
+  "py.typed",
+  "_web_assets/*.html",
+  "_skills/*/SKILL.md",
+  "_configs/*.yaml",
+]
 
 [tool.ruff]
 target-version = "py312"

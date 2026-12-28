@@ -1,13 +1,9 @@
-"""T-017 tests: Rich CLI subcommands, FastAPI viewer, and pytest plugin gates."""
+"""B-track CLI regression tests: ingest, diff, gate, bundle, viewer, and annotations."""
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +11,6 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from agent_eval_workbench import harness as h
 from agent_eval_workbench.cli import app
 from agent_eval_workbench.otel import trajectory_to_otel_jsonl
 from agent_eval_workbench.schemas import TrajectoryIR
@@ -192,7 +187,7 @@ def test_version_option_works() -> None:
     assert "agenteval 0.1.0" in result.output
 
 
-def test_run_passive_otel_and_messages_emit_redacted_bundles(tmp_path: Path) -> None:
+def test_ingest_passive_otel_and_messages_emit_redacted_bundles(tmp_path: Path) -> None:
     secret = _fake_sk()
     for adapter, input_file in (
         ("passive_otel", _otel_input(tmp_path / "spans.jsonl")),
@@ -201,7 +196,7 @@ def test_run_passive_otel_and_messages_emit_redacted_bundles(tmp_path: Path) -> 
         output = tmp_path / f"{adapter}.eval.json"
         result = _invoke(
             [
-                "run",
+                "ingest",
                 "--benchmark",
                 "custom",
                 "--adapter",
@@ -223,13 +218,48 @@ def test_run_passive_otel_and_messages_emit_redacted_bundles(tmp_path: Path) -> 
         assert data["trajectories"][0]["steps"][0]["content"]
 
 
-def test_run_offline_cassette_match_and_mismatch(tmp_path: Path) -> None:
+def test_ingest_multitrace_otel_jsonl(tmp_path: Path) -> None:
+    spans = [
+        {
+            "trace_id": "a" * 32,
+            "span_id": "1" * 16,
+            "name": "chat",
+            "attributes": {"gen_ai.operation.name": "chat", "gen_ai.agent.id": "agent-a"},
+        },
+        {
+            "trace_id": "b" * 32,
+            "span_id": "2" * 16,
+            "name": "chat",
+            "attributes": {"gen_ai.operation.name": "chat", "gen_ai.agent.id": "agent-b"},
+        },
+    ]
+    input_file = tmp_path / "multi.jsonl"
+    input_file.write_text("\n".join(json.dumps(item) for item in spans), encoding="utf-8")
+    out = tmp_path / "multi.eval.json"
+    result = _invoke(
+        [
+            "ingest",
+            "--adapter",
+            "passive_otel",
+            "--input",
+            str(input_file),
+            "--out",
+            str(out),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert len(data["trajectories"]) == 2
+    assert {traj["trace_id"] for traj in data["trajectories"]} == {"a" * 32, "b" * 32}
+
+
+def test_ingest_offline_cassette_match_and_mismatch(tmp_path: Path) -> None:
     input_file = _messages_jsonl(tmp_path / "messages.jsonl", "first recorded answer")
     cassette = tmp_path / "cassette"
     first_out = tmp_path / "recorded.eval.json"
     record = _invoke(
         [
-            "run",
+            "ingest",
             "--benchmark",
             "custom",
             "--adapter",
@@ -250,7 +280,7 @@ def test_run_offline_cassette_match_and_mismatch(tmp_path: Path) -> None:
     replay_out = tmp_path / "replayed.eval.json"
     replay = _invoke(
         [
-            "run",
+            "ingest",
             "--benchmark",
             "custom",
             "--adapter",
@@ -272,7 +302,7 @@ def test_run_offline_cassette_match_and_mismatch(tmp_path: Path) -> None:
     _messages_jsonl(tmp_path / "messages.jsonl", "changed input answer")
     mismatch = _invoke(
         [
-            "run",
+            "ingest",
             "--benchmark",
             "custom",
             "--adapter",
@@ -290,103 +320,6 @@ def test_run_offline_cassette_match_and_mismatch(tmp_path: Path) -> None:
     )
     assert mismatch.exit_code == 1
     assert "cassette_mismatch" in mismatch.output
-
-
-def test_run_reference_http_cassette_offline_match_and_mismatch(tmp_path: Path) -> None:
-    cassette = _write_json(
-        tmp_path / "cassette.json",
-        {
-            "exchanges": [
-                {
-                    "request": {
-                        "model": "mock-model",
-                        "messages": [{"role": "user", "content": "hello"}],
-                    },
-                    "response": {"content": "recorded reply"},
-                }
-            ]
-        },
-    )
-    input_file = _messages_jsonl(tmp_path / "prompt.jsonl", "unused")
-    matched = _invoke(
-        [
-            "run",
-            "--benchmark",
-            "custom",
-            "--adapter",
-            "reference",
-            "--model",
-            "mock-model",
-            "--input",
-            str(input_file),
-            "--trials",
-            "1",
-            "--cassette",
-            str(cassette),
-            "--offline",
-            "--out",
-            str(tmp_path / "ref.eval.json"),
-        ]
-    )
-    assert matched.exit_code == 0, matched.output
-    assert (
-        json.loads((tmp_path / "ref.eval.json").read_text())["trajectories"][0]["steps"][0][
-            "content"
-        ]
-        == "recorded reply"
-    )
-
-    (tmp_path / "prompt.jsonl").write_text(
-        json.dumps({"role": "user", "content": "different prompt"}), encoding="utf-8"
-    )
-    mismatch = _invoke(
-        [
-            "run",
-            "--benchmark",
-            "custom",
-            "--adapter",
-            "reference",
-            "--model",
-            "mock-model",
-            "--input",
-            str(tmp_path / "prompt.jsonl"),
-            "--trials",
-            "1",
-            "--cassette",
-            str(cassette),
-            "--offline",
-            "--out",
-            str(tmp_path / "ref2.eval.json"),
-        ]
-    )
-    assert mismatch.exit_code == 1
-    assert "cassette_mismatch" in mismatch.output
-
-
-def test_run_missing_gateway_credentials_exits_3_without_secrets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    secret = "env-secret-" + "Z9Y8X7W6V5U4T3S2R1"
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("AGENTEVAL_TEST_API_KEY", secret)
-    result = _invoke(
-        [
-            "run",
-            "--benchmark",
-            "custom",
-            "--adapter",
-            "reference",
-            "--model",
-            "mock-model",
-            "--trials",
-            "1",
-            "--out",
-            str(tmp_path / "missing.eval.json"),
-        ]
-    )
-    assert result.exit_code == 3
-    assert secret not in result.output
-    assert not (tmp_path / "missing.eval.json").exists()
 
 
 def test_diff_table_json_markdown_and_fail_on_regression(tmp_path: Path) -> None:
@@ -497,155 +430,6 @@ def test_gate_fails_threshold_regression_coverage_and_cassette(tmp_path: Path) -
     assert matching.exit_code == 0, matching.output
 
 
-def _replay_bundle_file(tmp_path: Path) -> Path:
-    spec = h.HarnessSpec(
-        name="cli-replay-harness",
-        version="1.0.0",
-        context=h.ContextPolicySpec(
-            strategy="raw_append",
-            max_messages=20,
-            max_chars=4096,
-            offload_threshold_chars=2048,
-        ),
-    )
-
-    async def run_once() -> dict[str, Any]:
-        runtime = h.HarnessRuntime(
-            spec,
-            system_prompt="sys",
-            tool_schema={},
-            trace_id="replay-trace-000001",
-            task_id="task-replay",
-        )
-        result = await runtime.run([{"content": "first"}])
-        return result.bundle.model_dump(mode="json")
-
-    return _write_json(tmp_path / "source.eval.json", asyncio.run(run_once()))
-
-
-def test_replay_single_trace_defaults_and_invalid_step(tmp_path: Path) -> None:
-    bundle_path = _replay_bundle_file(tmp_path)
-    default = _invoke(["replay", str(bundle_path), "--from-step", "0"])
-    assert default.exit_code == 0, default.output
-    default_out = tmp_path / "source.eval.replay.json"
-    assert default_out.is_file()
-    payload = json.loads(default_out.read_text(encoding="utf-8"))
-    assert payload["replay_mode"] == "exact_replay"
-    assert payload["passed"] is True
-
-    explicit_out = tmp_path / "explicit.replay.json"
-    explicit = _invoke(
-        [
-            "replay",
-            str(bundle_path),
-            "--trace-id",
-            "replay-trace-000001",
-            "--from-step",
-            "0",
-            "--out",
-            str(explicit_out),
-        ]
-    )
-    assert explicit.exit_code == 0, explicit.output
-    assert explicit_out.is_file()
-
-    invalid = _invoke(["replay", str(bundle_path), "--from-step", "99"])
-    assert invalid.exit_code == 2
-
-    counterfactual = _invoke(
-        [
-            "replay",
-            str(bundle_path),
-            "--from-step",
-            "0",
-            "--mode",
-            "counterfactual_replay",
-            "--inject-hint",
-            "verify before answering",
-            "--patch-memory",
-            '{"slot": 1}',
-            "--override-context-policy",
-            "sliding_window",
-            "--trials",
-            "1",
-            "--out",
-            str(tmp_path / "cf.json"),
-        ]
-    )
-    assert counterfactual.exit_code == 0, counterfactual.output
-
-
-def test_calibrate_writes_redacted_json_report(tmp_path: Path) -> None:
-    secret = _fake_sk()
-    samples = []
-    for index in range(30):
-        human = "pass" if index < 15 else "fail"
-        raw = "pass" if index < 13 or 20 <= index < 24 else "fail"
-        hybrid = "pass" if index < 15 or index in (20,) else "fail"
-        samples.append(
-            {
-                "sample_id": f"sample-{index}",
-                "expected_verdict": human,
-                "raw_judge_verdict": raw,
-                "hybrid_judge_verdict": hybrid,
-                "note": f"rationale {secret}" if index == 0 else "ok",
-            }
-        )
-    dataset = _write_json(
-        tmp_path / "calibration.json",
-        {"calibration_dataset_id": "cal-v1", "judge_version": "judge-v1", "samples": samples},
-    )
-    eval_bundle = _write_json(
-        tmp_path / "eval_bundle.json",
-        {
-            "trajectories": [],
-            "evaluations": [
-                {
-                    "source_trace_id": f"trace-{index}",
-                    "evaluator_version": "eval-v1",
-                    "verdict": "pass" if index < 15 else "fail",
-                }
-                for index in range(30)
-            ],
-        },
-    )
-    out = tmp_path / "calibration_report.json"
-    result = _invoke(
-        [
-            "calibrate",
-            "--dataset",
-            str(dataset),
-            "--eval-bundle",
-            str(eval_bundle),
-            "--bootstrap-samples",
-            "200",
-            "--out",
-            str(out),
-        ]
-    )
-    assert result.exit_code == 0, result.output
-    text = out.read_text(encoding="utf-8")
-    assert secret not in text
-    assert REDACTED_TOKEN in text
-    report = json.loads(text)
-    for key in (
-        "confusion_matrix",
-        "raw_judge_confusion_matrix",
-        "hybrid_judge_confusion_matrix",
-        "precision",
-        "tpr",
-        "fpr",
-        "youden_j",
-        "valid_bootstrap_ratio",
-        "theta_rg",
-        "ci_lower",
-        "ci_upper",
-        "raw_vs_hybrid",
-    ):
-        assert key in report
-    assert report["theta_rg"] is not None
-
-
 def test_bundle_exports_self_contained_html_and_directory(tmp_path: Path) -> None:
     secret = _fake_sk()
     doc = _bundle_doc()
@@ -743,50 +527,3 @@ def test_fastapi_viewer_endpoints_traversal_and_annotations(tmp_path: Path) -> N
 
     invalid = client.post("/api/annotations", json={"trace_id": "trace-2", "label": "bogus"})
     assert invalid.status_code == 422
-
-
-def test_pytest_plugin_marker_gating(tmp_path: Path) -> None:
-    test_file = tmp_path / "test_markers.py"
-    test_file.write_text(
-        """
-import pytest
-
-@pytest.mark.agent_eval
-def test_offline_marker(agent_eval_bundle_path, agent_eval_live_enabled):
-    assert agent_eval_live_enabled is False
-    assert agent_eval_bundle_path is None or agent_eval_bundle_path.exists()
-
-@pytest.mark.agent_eval_live
-def test_live_marker(agent_eval_live_enabled):
-    assert agent_eval_live_enabled is True
-""".strip()
-        + "\n",
-        encoding="utf-8",
-    )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
-    bundle_path = _write_json(tmp_path / "bundle.eval.json", {"trajectories": []})
-
-    def run_pytest(extra: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", str(test_file), *extra],
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-            env=env,
-            timeout=60,
-            check=False,
-        )
-
-    default_run = run_pytest([])
-    assert default_run.returncode == 0, default_run.stdout
-    assert "2 skipped" in default_run.stdout
-
-    offline_run = run_pytest(["--agent-eval", "--agent-eval-bundle", str(bundle_path)])
-    assert offline_run.returncode == 0, offline_run.stdout
-    assert "1 passed, 1 skipped" in offline_run.stdout
-    assert "live agent_eval" in offline_run.stdout or "1 skipped" in offline_run.stdout
-
-    live_run = run_pytest(["--agent-eval-live"])
-    assert live_run.returncode == 0, live_run.stdout
-    assert "1 passed, 1 skipped" in live_run.stdout

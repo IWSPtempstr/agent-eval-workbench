@@ -23,9 +23,8 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from agent_eval_workbench.adapters.base import sanitize_embedded_json_fields
 from agent_eval_workbench.bundle.exporter import export_report_html
-from agent_eval_workbench.metrics.pricing import PricingTable
+from agent_eval_workbench.metrics.pricing import PricingTable, default_pricing_path
 from agent_eval_workbench.schemas.trajectory import (
     AgentMeta,
     EvalBundle,
@@ -37,7 +36,7 @@ from agent_eval_workbench.schemas.trajectory import (
     TrajectoryIR,
     UsageLedgers,
 )
-from agent_eval_workbench.security import SecretRedactor
+from agent_eval_workbench.security import SecretRedactor, sanitize_embedded_json_fields
 from agent_eval_workbench.server.app import DEFAULT_HOST, validate_loopback_host
 from agent_eval_workbench.server.proxy_protocols import (
     AnthropicSSECollector,
@@ -56,8 +55,6 @@ from agent_eval_workbench.server.proxy_protocols import (
     resolve_upstream_url,
 )
 from agent_eval_workbench.server.proxy_sse import SSECollector, extract_usage
-
-_DEFAULT_PRICING = Path(__file__).resolve().parents[3] / "configs" / "pricing.v2.yaml"
 
 
 @dataclass
@@ -134,9 +131,7 @@ class RecordingProxyState:
             self._real_key = val
             self._seen_secrets.add(val)
         self._base_redactor = redactor or SecretRedactor()
-        pricing_path = config.pricing_path or (
-            _DEFAULT_PRICING if _DEFAULT_PRICING.exists() else None
-        )
+        pricing_path = config.pricing_path or default_pricing_path()
         self._pricing = (
             PricingTable.from_yaml(pricing_path) if pricing_path and pricing_path.exists() else None
         )

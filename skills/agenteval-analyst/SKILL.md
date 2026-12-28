@@ -1,13 +1,13 @@
 ---
 name: agenteval-analyst
-description: "Diagnose agent evaluation failures and attribute root causes using deterministic agenteval MCP tools: comparability checks, Pareto coding, 4-layer RCA (including scorer false negatives), citation verification, and counterfactual replay."
+description: "Diagnose agent evaluation failures and attribute root causes using deterministic read-only agenteval MCP tools: comparability checks, failure Pareto, 4-layer RCA (including scorer false negatives), and citation verification."
 ---
 
 # `agenteval-analyst` — Failure Diagnosis & Root-Cause Attribution
 
-Use this skill when inspecting `.eval.json` bundles, Track A benchmarks, or calibration JSON files via `agenteval mcp` tools. Never read multi-megabyte raw bundles into context when summary/slice tools exist.
+Use this skill when inspecting `.eval.json` bundles or decision-point artifacts via `agenteval mcp` tools. Never read multi-megabyte raw bundles into context when summary/slice tools exist.
 
-## 1. Mandatory 6-Step Diagnostic Workflow
+## 1. Mandatory 5-Step Diagnostic Workflow
 
 Follow this order on every analysis:
 
@@ -17,7 +17,7 @@ Follow this order on every analysis:
    - If `source_format` is `track_a_summary`, report per-framework numbers; do not invent a single overall score.
 2. **Open Coding → Axial Coding → Pareto** (`list_failures`)
    - Start with aggregated failure counts and shares (`total_failures` is pre-truncation).
-   - Keep `excluded_counts` (`infra_error`, `simulator_fault`) and `ungradable_count` (e.g. `proxy` traces with both labels `None`) **strictly separate** from Agent failures.
+   - Keep `excluded_counts` (`infra_error`, `simulator_fault`) and `ungradable_count` (e.g. proxy traces with both labels `None`) **strictly separate** from Agent failures.
    - Focus first on the top 1–3 failure categories driving the largest share.
    - If `list_failures` returns `total_failures == 0` and you still need to inspect a trace, read `trace_id` values from `get_metrics.sample_traces` (never guess `trace_id`s).
 3. **Inspect Evidence Slices** (`get_trace_slice`, `get_violations`, `get_state_diff`, `get_calibration`)
@@ -34,19 +34,13 @@ Follow this order on every analysis:
    - Pass every `{trace_id, step_index, quote}` you plan to cite.
    - Every cited item **must** return `valid: true`. Drop or fix any invalid citation; never paraphrase a synthetic quote inside quotation marks.
    - Never treat Stage 1 rule `note`s as verbatim raw step quotes.
-6. **Check Causal Verification Status** (`run_counterfactual_replay`)
-   - Only run when the server enabled live replay and the bundle has `supports_replay=True` with actual target snapshot present.
-   - Report status honestly:
-     - `replay_supported` — paired counterfactual control vs treatment verified the hypothesis.
-     - `inconclusive` — replay ran, but `paired_gradable_count == 0` or no decisive signal.
-     - `live_disabled` / `not_applicable` / `budget_exceeded` — state the hypothesis as **`unverified_hypothesis`**; if the tool returned a `suggested_cli` command, include it honestly.
 
 ## 2. Hard Anti-Hallucination & Safety Rules
 
 - **No mental math**: Never compute `pass^k`, `pass@k`, `CPS`, confidence intervals, or confusion-matrix rates in your head. Quote exact numbers returned by `get_metrics` / `get_calibration`.
 - **No fake zeros**: Unknown, missing, or inapplicable metrics must stay `n/a` / `None`.
 - **No secret echo**: Never print API keys, tokens, `.env` contents, or try to bypass `[REDACTED_SECRET]`.
-- **No privilege escalation**: `allow_live`, `max_budget_usd`, `out_path`, and `root_dir` are server-side policy only; never invent or pass undeclared arguments.
+- **No privilege escalation**: `allow_live`, `max_budget_usd`, `out_path`, and `root_dir` are server-side policy only; never invent or pass undeclared arguments. The MCP surface is strictly read-only.
 - **No silent denominator mixing**: Keep `raw` vs `hybrid` calibration denominators distinct; never copy paired `valid_bootstrap_ratio` onto a single-judge Rogan-Gladen estimate.
 
 ## 2b. Decision-Point Reports (`get_decision_point_report`)
@@ -59,26 +53,26 @@ Follow this order on every analysis:
   - Explain `inconclusive_single_turn` separately from `ungradable`: exploratory-only single-turn replies are inconclusive, not pass/fail. Quote fixed-denominator rates exactly as returned; do not recompute them.
 - **Multi-turn rollout reports** (non-blind analysis only): when `max_turns` is present, report `max_turns`, `simulator_model`, and `rollout_summary` (`multi_turn_instance_count`, `historical_output_hits`, `simulated_output_calls`, `stop_reason_counts`). Never feed `get_decision_point_report` output into double-blind human labeling queues.
 - **Calibration honesty**: when `calibration.calibration_status == "uncalibrated"` (or a rejected status), say so explicitly and label `raw_violation_rate` as raw/uncalibrated; never present Rogan-Gladen fields as available when they are `None`. Check `ci_status` and `valid_bootstrap_ratio` before trusting debiased intervals.
+- **Staleness & provenance honesty**: report `small_calibration_n` (`calibration_n < 60`) and `cross_model_provenance=unknown` / `cross_model_transportability` warnings alongside any calibrated metric; never hide cross-model reuse or response-hash fallback warnings.
 - **v1.5 gate & trial attribution**: interpret `ΔCPS` and newly failing trials strictly over the aligned `(task_id, trial_index)` cohort using `benchmark_passed`, quote `First Faulty Step` only from the failing candidate trial (`unknown` if absent), and report any `calibration_staleness` warnings alongside same-metric (`RG` vs `raw`) regression comparisons.
 - **Anchor recall blind spot**: anchor scripts only detect patterns implementable under the restricted AST allowlist; absence of an anchor hit or a low violation rate does not prove the behavior never occurred. State this recall limitation alongside benchmark/evaluation conclusions.
 
-## 3. MCP Tool Reference (9 Tools)
+## 3. MCP Tool Reference (8 Pure Read-Only Tools)
 
 | Tool | Public Parameters | Purpose |
 |---|---|---|
-| `get_metrics` | `bundle_path`, `baseline_path?`, `k=3` | Fixed-cohort metrics, Track A dispatch, strict common-cohort diff |
+| `get_metrics` | `bundle_path`, `baseline_path?`, `k=3` | Fixed-cohort metrics, legacy artifact dispatch, strict common-cohort diff |
 | `get_calibration` | `calibration_path` | Raw vs Hybrid confusion matrix, RG estimate, paired Bootstrap & McNemar |
 | `list_failures` | `bundle_path`, `domain?`, `category?`, `limit=20` | Failure Pareto summary + separated `excluded_counts`/`ungradable_count` |
 | `get_trace_slice` | `bundle_path`, `trace_id`, `start_step=0`, `end_step=10` | Redacted closed-interval step slice (`truncated` flag) |
 | `get_violations` | `bundle_path`, `trace_id` | Violated constraints only (`violated=True`) with MAST codes & recovery |
 | `get_state_diff` | `bundle_path`, `trace_id` | `terminal_state_diff`, `guardrail_violated`, state hashes |
 | `verify_citations` | `bundle_path`, `citations` | Strict anti-hallucination check on `trace_id`/`step_index`/`quote` |
-| `run_counterfactual_replay` | `bundle_path`, `trace_id`, `from_step`, `intervention`, `trials=1` | Policy-gated counterfactual replay (4 patch keys by value only) |
 | `get_decision_point_report` | `path` | Read-only redacted decision-point benchmark/evaluation report with dual-axis metrics and calibration |
 
 ## 4. Recommended Output Structure
 
 1. **Verdict & Comparability**: `source_format`, cohort size, coverage, exclusions, and key deltas from `get_metrics`.
 2. **Failure Pareto**: top failure categories with counts/shares over pre-truncation `total_failures` (plus `ungradable` / `excluded` counts).
-3. **4-Layer RCA Findings**: each finding cites verified `trace_id`/`step_index`, layer (`L1`–`L4`), evidence, and verification label (`replay_supported` vs `unverified_hypothesis`).
+3. **4-Layer RCA Findings**: each finding cites verified `trace_id`/`step_index`, layer (`L1`–`L4`), and evidence; state unverified hypotheses explicitly as `unverified_hypothesis`.
 4. **Actionable Next Steps**: concrete prompt/tool/scorer fixes, regression task candidates, and exact `agenteval` CLI commands (run via `agenteval-run`).

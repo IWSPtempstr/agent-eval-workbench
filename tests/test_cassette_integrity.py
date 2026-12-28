@@ -9,14 +9,14 @@ from pathlib import Path
 import pytest
 
 from _support import _active_trajectory, _simple_payload
-from agent_eval_workbench.sandbox import (
+from agent_eval_workbench.schemas import EvalBundle
+from agent_eval_workbench.storage import (
     CassetteIntegrityError,
     CassetteReadOnlyError,
     CassetteStore,
 )
-from agent_eval_workbench.sandbox.cassette_common import canonical_text, sha256_text
-from agent_eval_workbench.sandbox.cassette_sqlite import _connect_readonly
-from agent_eval_workbench.schemas import EvalBundle
+from agent_eval_workbench.storage.cassette_common import canonical_text, sha256_text
+from agent_eval_workbench.storage.cassette_sqlite import _connect_readonly
 
 
 def test_sqlite_read_only_store_never_writes_and_uses_ro_connection(tmp_path: Path) -> None:

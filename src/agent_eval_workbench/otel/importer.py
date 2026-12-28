@@ -21,6 +21,10 @@ from agent_eval_workbench.otel.attributes import (
     ATTR_TASK_ID,
     ATTR_TRACE_JSON,
     ATTR_TRIAL_INDEX,
+    OTEL_CACHE_WRITE_INPUT_TOKENS,
+    OTEL_CACHE_WRITE_INPUT_TOKENS_LEGACY,
+    OTEL_PROVIDER_NAME,
+    OTEL_PROVIDER_NAME_LEGACY,
     _aggregate_usage,
     _embedded_tokens,
     _has_agent_usage,
@@ -35,6 +39,7 @@ from agent_eval_workbench.otel.common import (
     _STATUSES,
     _as_float,
     _as_int,
+    _as_nonnegative_int,
     _is_nonblank_str,
     _iter_raw_spans,
     _loads_if_json,
@@ -358,3 +363,68 @@ def otel_jsonl_to_trajectory(
             "status": resolved_status,
         }
     )
+
+
+def extract_otel_span_metadata(payload: Any) -> dict[str, dict[str, dict[str, Any]]]:
+    """Collect JSON-safe OTel GenAI v0.1.0 companion span metadata from span payloads.
+
+    Returns ``{trace_id: {span_id: {"provider_name": str | None,
+    "cache_write_input_tokens": int | None}}}``. Spans without either a provider
+    name or cache-write attribute are omitted so legacy bundles remain unchanged.
+    """
+
+    raw_spans = _iter_raw_spans(payload)
+    metadata: dict[str, dict[str, dict[str, Any]]] = {}
+    for position, raw_span in enumerate(raw_spans):
+        attrs = _normalize_attributes(raw_span.get("attributes"))
+        provider_present = OTEL_PROVIDER_NAME in attrs or OTEL_PROVIDER_NAME_LEGACY in attrs
+        write_present = (
+            OTEL_CACHE_WRITE_INPUT_TOKENS in attrs or OTEL_CACHE_WRITE_INPUT_TOKENS_LEGACY in attrs
+        )
+        if not provider_present and not write_present:
+            continue
+        raw_step = _loads_if_json(attrs.get(ATTR_STEP_JSON))
+        base: dict[str, Any] = dict(raw_step) if isinstance(raw_step, Mapping) else {}
+        trace_metadata = _loads_if_json(attrs.get(ATTR_TRACE_JSON))
+        if isinstance(trace_metadata, Mapping) and _is_nonblank_str(trace_metadata.get("trace_id")):
+            trace_id = str(trace_metadata["trace_id"])
+        else:
+            trace_id = None
+            for key in ("trace_id", "traceId"):
+                value = raw_span.get(key)
+                if _is_nonblank_str(value):
+                    trace_id = value
+                    break
+            if trace_id is None and _is_nonblank_str(attrs.get("trace.id")):
+                trace_id = attrs.get("trace.id")
+        if not trace_id:
+            trace_id = _stable_hex(raw_span.get("trace_id") or raw_span.get("traceId"), "trace")
+        span_id = str(
+            raw_span.get("span_id") or raw_span.get("spanId") or base.get("span_id") or ""
+        )
+        if len(span_id) < 8:
+            span_id = _stable_hex(
+                raw_span.get("trace_id") or raw_span.get("traceId"), position, span_id
+            )
+        provider_name: str | None = None
+        if OTEL_PROVIDER_NAME in attrs:
+            raw_provider = attrs.get(OTEL_PROVIDER_NAME)
+            provider_name = raw_provider if _is_nonblank_str(raw_provider) else None
+        elif OTEL_PROVIDER_NAME_LEGACY in attrs:
+            raw_provider = attrs.get(OTEL_PROVIDER_NAME_LEGACY)
+            provider_name = raw_provider if _is_nonblank_str(raw_provider) else None
+        cache_write: int | None = None
+        if OTEL_CACHE_WRITE_INPUT_TOKENS in attrs:
+            cache_write = _as_nonnegative_int(attrs.get(OTEL_CACHE_WRITE_INPUT_TOKENS))
+        elif OTEL_CACHE_WRITE_INPUT_TOKENS_LEGACY in attrs:
+            cache_write = _as_nonnegative_int(attrs.get(OTEL_CACHE_WRITE_INPUT_TOKENS_LEGACY))
+        trace_bucket = metadata.setdefault(str(trace_id), {})
+        if span_id in trace_bucket:
+            raise ValueError(
+                f"duplicate OTel span metadata for trace_id={trace_id!r}, span_id={span_id!r}"
+            )
+        trace_bucket[span_id] = {
+            "provider_name": provider_name,
+            "cache_write_input_tokens": cache_write,
+        }
+    return metadata

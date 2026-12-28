@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from agent_eval_workbench.attribution._match import arguments_match
 from agent_eval_workbench.attribution.invariants import GuardCheckedConstraintEngine
 from agent_eval_workbench.attribution.taxonomy import (
     CONSTRAINT_TO_CATEGORY,
@@ -15,7 +16,6 @@ from agent_eval_workbench.attribution.taxonomy import (
     resolve_mast_codes,
 )
 from agent_eval_workbench.attribution.taxonomy import RootCauseCategory as Category
-from agent_eval_workbench.evaluation.trajectory_match import arguments_match
 from agent_eval_workbench.schemas.results import (
     AttributionResult,
     EvidenceReference,

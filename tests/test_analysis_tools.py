@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import os
@@ -13,8 +12,6 @@ import pytest
 
 from agent_eval_workbench.analysis import (
     AnalysisError,
-    ReplayPolicy,
-    SharedBudgetLedger,
     get_calibration,
     get_decision_point_report,
     get_metrics,
@@ -24,7 +21,6 @@ from agent_eval_workbench.analysis import (
     list_failures,
     redact_deep,
     resolve_and_read_json,
-    run_counterfactual_replay,
     verify_citations,
 )
 from agent_eval_workbench.security import REDACTED_TOKEN, SecretRedactor
@@ -462,66 +458,6 @@ def test_io_safety_guards_and_nested_redact_deep(tmp_path: Path) -> None:
     assert "yes" in dumped
 
 
-def test_run_counterfactual_replay_priority_and_budget_ledger(tmp_path: Path) -> None:
-    calls = 0
-
-    def counting_responder(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        nonlocal calls
-        calls += 1
-        return {"role": "assistant", "content": "done"}
-
-    # Missing snapshot bundle with supports_replay=True -> not_applicable BEFORE auth!
-    missing_snap = _write_json(
-        tmp_path / "no_snap.eval.json",
-        {
-            "bundle_id": "b-nosnap",
-            "trajectories": [
-                _make_minimal_trace("t-1", "T1", supports_replay=True, step_indices=(0,))
-            ],
-        },
-    )
-    res_na = asyncio.run(
-        run_counterfactual_replay(
-            str(missing_snap),
-            "t-1",
-            from_step=1,
-            intervention={"inject_hint": "check status"},
-            policy=ReplayPolicy(allow_live=False),
-        )
-    )
-    assert res_na["status"] == "not_applicable"
-    assert calls == 0
-
-    # Extra intervention key rejected as error (priority 1).
-    res_err = asyncio.run(
-        run_counterfactual_replay(
-            str(missing_snap),
-            "t-1",
-            from_step=0,
-            intervention={"unexpected_key": "nope"},
-            policy=ReplayPolicy(allow_live=True, responder=counting_responder),
-        )
-    )
-    assert res_err["status"] == "error"
-    assert calls == 0
-
-    # SharedBudgetLedger: reserve + conservative settle on unknown spend + zero-dispatch refund.
-    async def _check_ledger() -> None:
-        ledger = SharedBudgetLedger(max_budget_usd=1.0)
-        assert await ledger.reserve(0.75) is True
-        assert await ledger.reserve(0.50) is False  # concurrent over-budget blocked
-        await ledger.settle(0.75, None)  # unknown spend -> conservatively kept!
-        assert ledger.spent_usd == pytest.approx(0.75)
-        assert ledger.reserved_usd == pytest.approx(0.0)
-        assert await ledger.reserve(0.25) is True
-        await ledger.release_unused(0.25)  # zero requests dispatched -> refunded
-        assert ledger.reserved_usd == pytest.approx(0.0)
-        assert ledger.spent_usd == pytest.approx(0.75)
-        assert await ledger.reserve(float("nan")) is False
-
-    asyncio.run(_check_ledger())
-
-
 def test_codex_f01_f09_regressions(tmp_path: Path) -> None:
     # F-01: Non-sk-prefixed secret inside doubly-encoded JSON string wrapper MUST be redacted.
     raw_marker = "ZQX" + "PLAINMARKER" + "998877"
@@ -626,36 +562,6 @@ def test_codex_f01_f09_regressions(tmp_path: Path) -> None:
     )
     cal_res = get_calibration(str(cal_zero))
     assert cal_res["raw_llm_judge"]["rogan_gladen_rate"] == 0.0
-
-    # F-02: corrupt snapshot ValidationError MUST NOT echo raw input_value marker.
-    corrupt_marker = "CORRUPT" + "VALMARKER" + "445566"
-    corrupt_snap = _write_json(
-        tmp_path / "corrupt.eval.json",
-        {
-            "bundle_id": "b-corrupt",
-            "trajectories": [
-                _make_minimal_trace("t-c", "TC", supports_replay=True, step_indices=(0,))
-            ],
-            "snapshots": {
-                "ckpt://t-c/0/initial": {
-                    "checkpoint_ref": "ckpt://t-c/0/initial",
-                    "step_index": corrupt_marker,
-                }
-            },
-        },
-    )
-    c_res = asyncio.run(
-        run_counterfactual_replay(
-            str(corrupt_snap),
-            "t-c",
-            from_step=0,
-            intervention={"inject_hint": "hi"},
-            policy=ReplayPolicy(allow_live=False),
-        )
-    )
-    assert c_res["status"] == "error"
-    assert c_res["error_code"] == "corrupt_snapshot"
-    assert corrupt_marker not in json.dumps(c_res)
 
     # Round 2 F-04: explicit empty trajectories=[] with orphan derived evaluation.
     orphan = _write_json(

@@ -8,9 +8,9 @@ import numpy as np
 from pydantic import Field
 
 from agent_eval_workbench.evaluation import kappa as _k
-from agent_eval_workbench.evaluation.evidence import field_of
 from agent_eval_workbench.schemas.primitives import StrictImmutableModel
 from agent_eval_workbench.schemas.results import CalibrationResult
+from agent_eval_workbench.utils.records import field_of
 
 KappaResult, compute_cohens_kappa = _k.KappaResult, _k.compute_cohens_kappa
 PASS, FAIL, UNGRADABLE = _k.PASS, _k.FAIL, _k.UNGRADABLE

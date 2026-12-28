@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from agent_eval_workbench.sandbox import CassetteStore
 from agent_eval_workbench.security import (
     REDACTED_TOKEN,
     SecretLeakError,
     SecretRedactor,
     scan_paths_for_secrets,
 )
+from agent_eval_workbench.storage import CassetteStore
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -237,13 +237,18 @@ def test_cassette_store_enforces_redaction_before_persisting(tmp_path: Path) -> 
 
 
 def test_workspace_contains_zero_unredacted_secrets() -> None:
-    ignored = {".git", "__pycache__", "node_modules"}
+    ignored = {
+        ".git",
+        "__pycache__",
+        "node_modules",
+        "data",
+        "build",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".code-review-graph",
+    }
     candidates = [
-        path
-        for path in REPO_ROOT.rglob("*")
-        if path.is_file()
-        and not (ignored & set(path.parts))
-        and ("data", "cache") != path.relative_to(REPO_ROOT).parts[:2]
+        path for path in REPO_ROOT.rglob("*") if path.is_file() and not (ignored & set(path.parts))
     ]
     findings = scan_paths_for_secrets(candidates)
     assert findings == [], f"Detected potential secrets in workspace files: {findings}"

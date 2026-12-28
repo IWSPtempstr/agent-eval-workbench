@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 
+from agent_eval_workbench.analysis.bundles import expand_document_for_report
 from agent_eval_workbench.bundle import (
     ReportPayloadBuilder,
     export_report_dir,
     export_report_html,
 )
-from agent_eval_workbench.cli_bundles import expand_document_for_report
 from agent_eval_workbench.schemas import EvalBundle, TrajectoryIR
 from agent_eval_workbench.security import REDACTED_TOKEN
 

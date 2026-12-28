@@ -1,4 +1,4 @@
-"""Stdio MCP diagnostic server exposing 9 read-only tools, replay facade, and 2 skill prompts."""
+"""Stdio MCP diagnostic server exposing 8 pure read-only tools and 2 skill prompts."""
 
 from __future__ import annotations
 
@@ -16,8 +16,6 @@ from pydantic import ValidationError
 
 from agent_eval_workbench.analysis import (
     AnalysisError,
-    ReplayPolicy,
-    SharedBudgetLedger,
     get_calibration,
     get_decision_point_report,
     get_metrics,
@@ -26,11 +24,10 @@ from agent_eval_workbench.analysis import (
     get_violations,
     list_failures,
     redact_deep,
-    run_counterfactual_replay,
     validate_root_dir,
     verify_citations,
 )
-from agent_eval_workbench.cli_skills import ALLOWED_SKILLS, read_skill_markdown
+from agent_eval_workbench.cli.skills_io import ALLOWED_SKILLS, read_skill_markdown
 from agent_eval_workbench.security import SecretRedactor
 
 MCP_INSTRUCTIONS = (
@@ -51,19 +48,14 @@ _TOOL_ALLOWED_KEYS: dict[str, frozenset[str]] = {
     "get_state_diff": frozenset({"bundle_path", "trace_id"}),
     "verify_citations": frozenset({"bundle_path", "citations"}),
     "get_decision_point_report": frozenset({"path"}),
-    "run_counterfactual_replay": frozenset(
-        {"bundle_path", "trace_id", "from_step", "intervention", "trials"}
-    ),
 }
 
 
 @dataclass(frozen=True)
 class ServerContext:
-    """Immutable server-side policy injected via closure (never client-writable)."""
+    """Immutable server-side context injected via closure (never client-writable)."""
 
     root_dir: Path | None
-    replay_policy: ReplayPolicy
-    budget_ledger: SharedBudgetLedger
     redactor: SecretRedactor
 
 
@@ -195,18 +187,13 @@ class _SafeFastMCP(FastMCP):
 def create_mcp_server(
     *,
     root_dir: str | Path | None = None,
-    replay_policy: ReplayPolicy | None = None,
     redactor: SecretRedactor | None = None,
 ) -> FastMCP:
-    """Build a configured FastMCP server with 9 tools and 2 verbatim skill prompts."""
+    """Build a configured FastMCP server with 8 pure read-only tools and 2 skill prompts."""
     active_redactor = redactor or SecretRedactor()
     validated_root = validate_root_dir(root_dir)
-    policy = replay_policy or ReplayPolicy(allow_live=False)
-    ledger = SharedBudgetLedger(policy.max_budget_usd)
     ctx = ServerContext(
         root_dir=validated_root,
-        replay_policy=policy,
-        budget_ledger=ledger,
         redactor=active_redactor,
     )
 
@@ -293,31 +280,6 @@ def create_mcp_server(
         """Strictly verify trace_id, step_index, and optional raw-value quotes."""
         return _run_sync(verify_citations, bundle_path, citations)
 
-    @server.tool(name="run_counterfactual_replay")
-    async def tool_run_counterfactual_replay(
-        bundle_path: str,
-        trace_id: str,
-        from_step: int,
-        intervention: dict[str, Any],
-        trials: int = 1,
-    ) -> dict[str, Any]:
-        """Run a server-policy-gated counterfactual replay using value-only patch keys."""
-        try:
-            res = await run_counterfactual_replay(
-                bundle_path,
-                trace_id,
-                from_step,
-                intervention,
-                trials=trials,
-                policy=ctx.replay_policy,
-                budget_ledger=ctx.budget_ledger,
-                root_dir=ctx.root_dir,
-                redactor=ctx.redactor,
-            )
-        except AnalysisError as exc:
-            return _safe_error(exc.code, exc.message, ctx.redactor)
-        return redact_deep(res, ctx.redactor)
-
     for skill_name in ALLOWED_SKILLS:
 
         def _make_prompt(name: str):
@@ -337,14 +299,12 @@ def create_mcp_server(
 def run_stdio_mcp_server(
     *,
     root_dir: str | Path | None = None,
-    replay_policy: ReplayPolicy | None = None,
 ) -> None:
     """Run the MCP diagnostic server over stdio with redacted stderr logging."""
     redactor = SecretRedactor()
     _configure_stderr_logging(redactor)
     server = create_mcp_server(
         root_dir=root_dir,
-        replay_policy=replay_policy,
         redactor=redactor,
     )
     server.run(transport="stdio")

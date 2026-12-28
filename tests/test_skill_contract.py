@@ -1,4 +1,4 @@
-"""Contract tests for the dual built-in Skills and package-data mirrors (T-023)."""
+"""Contract tests for the dual built-in Skills and package-data mirrors."""
 
 from __future__ import annotations
 
@@ -19,16 +19,16 @@ EXPECTED_RELPATHS = (
     "agenteval-run/SKILL.md",
 )
 EXISTING_CLI_SUBCOMMANDS = (
-    "run",
+    "ingest",
     "diff",
-    "replay",
-    "calibrate",
     "bundle",
     "view",
     "gate",
     "proxy",
     "mine",
     "eval-dp",
+    "label-dp",
+    "mcp",
 )
 
 
@@ -91,7 +91,6 @@ def test_agenteval_run_cli_flags_exist_in_real_cli() -> None:
             opts.update(getattr(param, "secondary_opts", ()))
         flags_by_sub[sub] = opts
 
-    # Verify every concrete `agenteval <sub> ... --flag` example uses real flags.
     joined = re.sub(r"\\\n\s*", " ", text)
     checked = 0
     for line in joined.splitlines():
@@ -112,7 +111,7 @@ def test_agenteval_run_cli_flags_exist_in_real_cli() -> None:
     assert checked >= 20, f"Expected >=20 verified CLI flags, got {checked}"
 
 
-def test_agenteval_analyst_lists_all_nine_tools_and_dual_axis_discipline() -> None:
+def test_agenteval_analyst_lists_all_eight_readonly_tools_and_dual_axis_discipline() -> None:
     text = (ROOT_SKILLS_DIR / "agenteval-analyst" / "SKILL.md").read_text(encoding="utf-8")
     for tool in (
         "get_metrics",
@@ -122,14 +121,10 @@ def test_agenteval_analyst_lists_all_nine_tools_and_dual_axis_discipline() -> No
         "get_violations",
         "get_state_diff",
         "verify_citations",
-        "run_counterfactual_replay",
         "get_decision_point_report",
     ):
         assert f"`{tool}`" in text
-    assert "replay_supported" in text
-    assert "unverified_hypothesis" in text
-    assert "not_applicable" in text
-    assert "live_disabled" in text
+    assert "run_counterfactual_replay" not in text
     for phrase in (
         "violation_present",
         "remediation_quality",
@@ -140,6 +135,7 @@ def test_agenteval_analyst_lists_all_nine_tools_and_dual_axis_discipline() -> No
         assert phrase in text
     run_text = (ROOT_SKILLS_DIR / "agenteval-run" / "SKILL.md").read_text(encoding="utf-8")
     for phrase in (
+        "agenteval ingest",
         "agenteval mine",
         "agenteval eval-dp",
         "--max-violation-rate",
@@ -148,3 +144,5 @@ def test_agenteval_analyst_lists_all_nine_tools_and_dual_axis_discipline() -> No
         "--max-ungradable-rate",
     ):
         assert phrase in run_text
+    for removed in ("agenteval run ", "agenteval replay", "agenteval calibrate"):
+        assert removed not in run_text

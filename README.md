@@ -1,6 +1,8 @@
 # `agent-eval-workbench` (`agenteval`) ⚖️🔬
 
-[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v1.4-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-651_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
+> **Evolution marker (`v1.5-full -> v2.0`)**: single-trunk B-track product — passive proxy/OTel ingestion, closed-AST decision-point mining/eval/labeling, calibrated CI gates, SQLite baseline registry, and an 8-tool pure read-only MCP server.
+
+[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v2.0-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-468_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
 
 🌱 *Framework-agnostic, local-first evaluation, judge calibration, FinOps, failure-attribution, and **trace-to-benchmark** workbench for tool-calling AI agents.*
 
@@ -8,7 +10,7 @@
 
 > **Five concrete engineering questions `agenteval` is built to answer:**
 > 1. **Does this agent actually work?** (`pass@k` vs `pass^k` on stateful DB/env assertions & Milestone DAGs)
-> 2. **Why did it fail?** (Guard-checked Stage 1 invariants, `First Faulty Step` locator, `Who&When` dual-subset benchmark, and counterfactual replay)
+> 2. **Why did it fail?** (Guard-checked Stage 1 invariants, `First Faulty Step` locator, `Who&When` dual-subset benchmark, and citation-verified RCA)
 > 3. **Can we trust the judge?** (Layer 1 deterministic state gate + Layer 2 evidence-anchored judge + Layer 3 Rogan-Gladen debiasing)
 > 4. **How much does a truly solved task cost?** (Versioned mutually-exclusive token billing, `Cost-per-Solved`, wasted spend %, and prefix-cache hit rate)
 > 5. **How do we turn passive deployment/coding logs (with no DB ground truth) into calibrated CI benchmarks?** (Closed-AST sandboxed `agenteval mine` + dual-axis `agenteval eval-dp` + double-blind `agenteval label-dp` + cross-model Rogan-Gladen calibration + `agenteval gate`)
@@ -33,16 +35,20 @@
 
 > Every workflow runs standalone. Already have a live agent? Start with **Proxy Mode**. Have passive logs or local coding sessions? Jump to **Trace-to-Benchmark Mode**. Want deterministic CI gating? Use **CI Gate Mode**. Want Claude Code / Codex to diagnose bundles for you? Connect **MCP + Skills**.
 
-**🔥 Trace-to-Benchmark Mode (v1.2–v1.4)** — turn passive traces (or local Claude Code / Codex logs) with *no DB ground truth* into bounded multi-turn read-only rollouts and double-blind calibrated regression benchmarks:
+**🔥 Trace-to-Benchmark Mode (v1.2–v2.0)** — turn passive traces (or local Claude Code / Codex logs) with *no DB ground truth* into bounded multi-turn read-only rollouts and double-blind calibrated regression benchmarks:
 
 ```bash
+agenteval ingest --adapter passive_otel --input traces.otel.jsonl \
+  --benchmark custom --domain retail --seed 42 --out runs/passive.eval.json
+
 agenteval mine --input examples/ci_baseline.eval.json \
   --behavior-id skipped_check_before_destructive \
-  --out runs/dp_benchmark.json --k-min 5 --k-max 50 --seed 42 --max-budget-usd 0.20
+  --out runs/dp_benchmark.json --k-min 5 --k-max 50 --seed 42 --max-budget-usd 0.20 \
+  --audit-negatives 5
 
 # Single-turn (--max-turns 1, default) or bounded read-only multi-turn (--max-turns 2..5)
 agenteval eval-dp --benchmark runs/dp_benchmark.json \
-  --bundle examples/ci_baseline.eval.json --max-turns 3 \
+  --bundle examples/ci_baseline.eval.json --max-turns 3 --concurrency 4 \
   --model deepseek/deepseek-v4.1-flash --judge-model google/gemini-3.8-flash \
   --simulator-model gpt-6-luna --out runs/dp_eval.json --seed 42 --max-budget-usd 0.25
 
@@ -76,13 +82,9 @@ agenteval proxy --upstream https://api.openai.com/v1 --inject-key-env OPENAI_API
 **🚦 Deterministic CI Regression Gate Mode** — catch regressions on `pass^k`, `Cost-per-Solved`, and guardrail violations with zero live API calls:
 
 ```bash
-agenteval run --benchmark tau2 --adapter reference --model ci-reference \
-  --domain retail --trials 3 --seed 42 --max-steps 30 \
-  --cassette examples/ci_regression_cassette --offline --out runs/ci_candidate.eval.json
-
-agenteval gate runs/ci_candidate.eval.json --baseline examples/ci_baseline.eval.json \
-  --cassette examples/ci_regression_cassette --offline \
-  --k 3 --min-pass-hat-k 0.60 --max-cost-per-solved 0.05 --max-guardrail-violations 0 --markdown
+agenteval gate examples/ci_baseline.eval.json --baseline examples/ci_baseline.eval.json \
+  --offline --k 3 --min-pass-hat-k 0.60 --min-coverage 0.90 --min-gradable-coverage 0.90 \
+  --max-regression-pp 5.0 --max-cost-per-solved 0.05 --max-guardrail-violations 0 --markdown
 ```
 
 **🤖 Agent-Driven Diagnosis Mode (MCP + Skills)** — let Claude Code / Codex / Cursor inspect metrics, verify citations, and run 4-layer RCA without hallucinating step indices or math:
@@ -98,7 +100,8 @@ agenteval mcp --root-dir runs/
 
 ## 2. ✨ What's New
 
-- **v1.4** — Added bounded multi-turn read-only decision-point rollout (`agenteval eval-dp --max-turns 1..5` with `--bundle`, `--simulator-model`, fail-closed static read-only classifier, Pre-Mutation Horizon Tier-1 `$0.0` replay + Tier-2 Trace-Grounded Simulator, online wire `max_tokens` UTF-8 budget guard, and Any-Turn Anti-Wash 3-tier judge precedence), double-blind multi-turn & anti-truncation `label-dp` projection (`c1`/`c2` normalization + per-item HMAC `call_eq_tag`), and MCP `rollout_summary`. Zero hash drift on single-turn artifacts. Test suite: **651 passed**.
+- **v2.0** — Single-trunk B-track release: removed the legacy active-run harness, adapters, replay, and redundant full-trace evaluators; added thin `cli/` + shared `utils/` + `storage/` packages, packaged `_configs/pricing.v2.yaml`, OTel GenAI `v0.1.0` JSON-safe span metadata, `agenteval ingest`, 8 pure read-only MCP tools, lazy CLI loading, per-instance `view` cache, exact Decimal `MiningBudgetLedger` with cancellable reservations and `eval-dp --concurrency 1..16` offline determinism, honest `mine --audit-negatives`, and full test runtime `< 25 s`. Test suite: **468 passed**.
+- **v1.4** — Added bounded multi-turn read-only decision-point rollout (`agenteval eval-dp --max-turns 1..5` with `--bundle`, `--simulator-model`, fail-closed static read-only classifier, Pre-Mutation Horizon Tier-1 `$0.0` replay + Tier-2 Trace-Grounded Simulator, online wire `max_tokens` UTF-8 budget guard, and Any-Turn Anti-Wash 3-tier judge precedence), double-blind multi-turn & anti-truncation `label-dp` projection (`c1`/`c2` normalization + per-item HMAC `call_eq_tag`), and MCP `rollout_summary`. Zero hash drift on single-turn artifacts. Test suite: **651 passed** (v1.4 archive).
 - **v1.3** — Added double-blind decision-point calibration (`agenteval label-dp`) mixing historical cut points and model continuations, HMAC opaque `sample_id` queues with `.prev` atomic crash recovery, cross-model `(evaluated_model, response_sha256)` and ordered `judge_models` fail-closed calibration guards (`--allow-judge-mismatch` / `--allow-legacy-labels`), panel-level atomic budget reservation, and tool-call-only canonical JSON `evidence_quote` matching. Test suite: **613 passed**.
 - **v1.2** — Added passive-trace decision-point mining (`agenteval mine` with 6-family catalog + custom Anchor Synthesis Loop), closed AST + no-network process-group anchor sandbox, dual-axis continuation eval (`agenteval eval-dp`) with polarity-safe Rogan-Gladen calibration, `agenteval gate` dual-axis branch, read-only MCP tool `get_decision_point_report`, and read-only local Claude Code / Codex session exporter (`scripts/export_local_sessions.py`). Test suite: **601 passed**.
 - **v1.1** — Added zero-code-change recording proxy (`agenteval proxy`), read-only `stdio` MCP server (`agenteval mcp`), dual built-in Skills (`agenteval-run`, `agenteval-analyst`), and `agenteval skills path|install`.
@@ -114,7 +117,7 @@ agenteval mcp --root-dir runs/
 # 1. Install editable with dev dependencies (Python 3.12+)
 pip install --no-build-isolation -e ".[dev]"
 
-# 2. Verify CLI and run full offline test suite (651 tests, zero API keys required)
+# 2. Verify CLI and run full offline test suite (468 tests, < 25 s, zero API keys required)
 agenteval --version
 pytest -q
 
@@ -131,7 +134,7 @@ agenteval view examples/ --port 8765 --no-browser
 python scripts/export_local_sessions.py --source all --limit 20 --out-dir data/exports/local_sessions
 
 # 2. Ingest into standard EvalBundle for HTML report, MCP diagnosis, or `agenteval mine`
-agenteval run --benchmark custom --adapter passive_messages \
+agenteval ingest --adapter passive_messages \
   --input data/exports/local_sessions/local_sessions.jsonl \
   --out data/exports/bundles/local_20.eval.json
 ```
@@ -139,14 +142,12 @@ agenteval run --benchmark custom --adapter passive_messages \
 </details>
 
 <details>
-<summary><b>🧪 CLI Subcommands, Exit Codes &amp; <code>pytest</code> Native Plugin</b></summary>
+<summary><b>🧪 CLI Subcommands &amp; Exit Codes</b></summary>
 
-- **Subcommands**: `run` · `diff` · `replay` · `calibrate` · `bundle` · `view` · `gate` · `proxy` · `mine` · `eval-dp` · `label-dp` · `mcp` · `skills`
+- **Subcommands**: `ingest` · `diff` · `bundle` · `view` · `gate` · `mine` · `eval-dp` · `label-dp` · `proxy` · `mcp` · `skills` · `baseline`
 - **Exit codes**: `0` pass/ok · `1` regression / reject / threshold fail / `cassette_mismatch` / budget error · `2` CLI/config/schema/safety error · `3` unreachable gateway with no cache.
-- **`pytest` plugin**:
-  - `pytest` skips `@pytest.mark.agent_eval` and `@pytest.mark.agent_eval_live` by default.
-  - `pytest --agent-eval` runs deterministic offline cassette gates with a non-loopback network guard enabled.
-  - `pytest --agent-eval-live` explicitly opts into live LLM gateway tests.
+- **`eval-dp --concurrency 1..16`**: online runs overlap workers under the shared fail-closed `MiningBudgetLedger`; offline cassette replay auto-serializes to keep output bytes and `evaluation_sha256` identical to `--concurrency 1`.
+- **`mine --audit-negatives N`**: deterministically samples up to `N` anchor-negative complete traces and reports `negative_sample_miss_rate` (with `audited_negative_ungradable_count` excluded from the denominator).
 
 </details>
 
@@ -180,8 +181,8 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 
 ## 5. 🏗️ Architecture
 
-- **Dual-Core Execution & Ingestion**: Pluggable white-box `AgentHarness` (`ContextManager`, `PrefixStabilityGuard`, 3-tier `MemoryManager`, 5-stage `ToolMiddlewarePipeline` + `IdempotencyLedger`, `ConcurrentBudgetGuard`, `CircuitBreaker`, `StepCheckpoint`) + black-box `adapters/` (`reference`, `callable`, `langgraph`, `openai_agents`, `subprocess_stdio`, `subprocess_http`) + passive OTel/Messages JSONL & `agenteval proxy`.
-- **Immutable Data Separation**: Frozen raw facts (`TrajectoryIR v1.2.0`, `EvalBundle`) strictly separated from derived artifacts (`EvaluationResult`, `CostResult`, `AttributionResult`, `CalibrationResult`, `MetricsResult`, `ReplayRun`, `DecisionPointBenchmark`, `DecisionPointEvaluation`).
+- **Single-Trunk Ingestion & Evaluation**: Passive OTel/Messages JSONL (`agenteval ingest`), zero-code-change multi-protocol recording proxy (`agenteval proxy`), and read-only local session export feed immutable `EvalBundle` / `TrajectoryIR v1.2.0` artifacts; decision-point mining, evaluation, calibration, and gates form the B-track workflow.
+- **Immutable Data Separation**: Frozen raw facts (`TrajectoryIR v1.2.0`, `EvalBundle`) strictly separated from derived artifacts (`EvaluationResult`, `CostResult`, `AttributionResult`, `CalibrationResult`, `MetricsResult`, `DecisionPointBenchmark`, `DecisionPointEvaluation`).
 - **Zero-Node Single-File UI**: Vue 3 + TypeScript precompiled via `vite-plugin-singlefile` into `src/agent_eval_workbench/_web_assets/report_template.html` — pure Python export with zero Node.js or CDN dependency.
 - **Local-First & Zero-Bloat**: JSON/SQLite + in-process locks (no Redis, Docker, or message queue required).
 
@@ -191,7 +192,7 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 
 ## 6. 🤖 MCP Server & Built-in Skills
 
-- **`agenteval mcp`** (`stdio` FastMCP server): exposes **8 read-only diagnostic tools** (`get_metrics`, `get_calibration`, `list_failures`, `get_trace_slice`, `get_violations`, `get_state_diff`, `verify_citations`, `get_decision_point_report`) + **1 server-policy-gated counterfactual replay facade** (`run_counterfactual_replay`) + **2 Skill Prompts**. Never exposes dynamic code synthesis or online mining.
+- **`agenteval mcp`** (`stdio` FastMCP server): exposes **8 pure read-only diagnostic tools** (`get_metrics`, `get_calibration`, `list_failures`, `get_trace_slice`, `get_violations`, `get_state_diff`, `verify_citations`, `get_decision_point_report`) + **2 Skill Prompts**. Never exposes dynamic code synthesis, live execution, or online mining.
 - **`agenteval-run`** & **`agenteval-analyst`**: single-source-of-truth Markdown skills in `skills/` mirrored into `_skills/` inside the wheel (`agenteval skills path|install`), driving both CLI execution and citation-verified 4-layer RCA.
 
 ---

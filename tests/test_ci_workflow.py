@@ -1,4 +1,4 @@
-"""T-018 tests: checked-in CI fixtures, workflow contract, and offline regression gates."""
+"""CI fixture, workflow contract, and offline B-track regression gate tests."""
 
 from __future__ import annotations
 
@@ -16,14 +16,8 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-import agent_eval_workbench.cli_run as cli_run
+from agent_eval_workbench.analysis.bundles import extract_bundle_data, summarize_bundle
 from agent_eval_workbench.cli import app
-from agent_eval_workbench.cli_bundles import extract_bundle_data, summarize_bundle
-from agent_eval_workbench.datasets import (
-    BenchmarkRewardEvaluation,
-    BenchmarkRewardPolicy,
-    RewardBasis,
-)
 from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.schemas.results import EvaluationResult, MetricsResult
 from agent_eval_workbench.schemas.trajectory import EvalBundle
@@ -31,7 +25,6 @@ from agent_eval_workbench.security import SecretRedactor
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASELINE = REPO_ROOT / "examples" / "ci_baseline.eval.json"
-CASSETTE_DIR = REPO_ROOT / "examples" / "ci_regression_cassette"
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 runner = CliRunner()
 
@@ -82,39 +75,12 @@ def _run_cli_subprocess(args: list[str], *, timeout: int = 120) -> subprocess.Co
     )
 
 
-def _run_args(out: Path, *, model: str = "ci-reference", seed: str = "42") -> list[str]:
-    return [
-        "run",
-        "--benchmark",
-        "tau2",
-        "--adapter",
-        "reference",
-        "--model",
-        model,
-        "--domain",
-        "retail",
-        "--trials",
-        "3",
-        "--seed",
-        seed,
-        "--max-steps",
-        "30",
-        "--cassette",
-        str(CASSETTE_DIR),
-        "--offline",
-        "--out",
-        str(out),
-    ]
-
-
 def _ci_gate_args(candidate: Path) -> list[str]:
     return [
         "gate",
         str(candidate),
         "--baseline",
         str(BASELINE),
-        "--cassette",
-        str(CASSETTE_DIR),
         "--offline",
         "--k",
         "3",
@@ -156,10 +122,11 @@ def _job_uses(job: dict[str, Any]) -> list[str]:
     return [str(step.get("uses", "")) for step in job.get("steps", []) if step.get("uses")]
 
 
-def test_checked_in_fixtures_are_valid_immutable_bundles() -> None:
+def test_checked_in_baseline_bundle_is_compatible_and_valid() -> None:
     doc = _load_baseline()
     bundle = EvalBundle.model_validate(doc)
     assert doc["bundle_id"] == bundle.bundle_id
+    assert len(bundle.trajectories) == 9
     assert len({traj.task_id for traj in bundle.trajectories}) == 3
     trials_by_task: dict[str, set[int]] = {}
     for traj in bundle.trajectories:
@@ -168,33 +135,12 @@ def test_checked_in_fixtures_are_valid_immutable_bundles() -> None:
         assert traj.domain == "retail"
         trials_by_task.setdefault(traj.task_id, set()).add(traj.trial_index)
     assert all(indices == {0, 1, 2} for indices in trials_by_task.values())
-    assert (CASSETTE_DIR / "README.md").is_file()
-
-    tasks_doc = json.loads((CASSETTE_DIR / "tasks.json").read_text(encoding="utf-8"))
-    responses_doc = json.loads((CASSETTE_DIR / "responses.json").read_text(encoding="utf-8"))
-    task_ids = sorted(task["task_id"] for task in tasks_doc["tasks"])
-    assert len(task_ids) == 3
-    assert all(task["domain"] == "retail" for task in tasks_doc["tasks"])
-    assert responses_doc["schema_version"] == "agent-eval-response-cassette-v1"
-    entries = {
-        (entry["task_id"], entry["trial_index"], entry["step_index"])
-        for entry in responses_doc["responses"]
-    }
-    for task_id in task_ids:
-        for trial_index in range(3):
-            assert (task_id, trial_index, 0) in entries
-            assert (task_id, trial_index, 1) in entries
-    assert responses_doc["metadata"]["model"] == "ci-reference"
-    assert responses_doc["metadata"]["seed"] == 42
-    assert responses_doc["metadata"]["domains"] == ["retail"]
-    assert not list(CASSETTE_DIR.glob("*.eval.json"))
 
     derived = doc["execution_metadata"]["derived"]
     evaluations = [EvaluationResult.model_validate(item) for item in derived["evaluations"]]
     metrics = [MetricsResult.model_validate(item) for item in derived["metrics"]]
     assert len(evaluations) == 9
     assert len(metrics) == 1
-    assert evaluations[0].evaluator_version != "ci-fixture-evaluator-v1"
     assert metrics[0].pass_pow_k == pytest.approx(1.0)
 
     data = extract_bundle_data(BASELINE, doc)
@@ -268,16 +214,19 @@ def test_ci_workflow_yaml_contract_and_no_hardcoded_secrets() -> None:
     eval_job = jobs["eval-regression-gate"]
     assert eval_job["needs"] == "lint-and-test"
     eval_commands = _job_commands(eval_job)
-    assert "agenteval run" in eval_commands
-    assert "--cassette examples/ci_regression_cassette" in eval_commands
-    assert "--offline" in eval_commands
-    assert "--out runs/ci_candidate.eval.json" in eval_commands
-    assert "agenteval gate runs/ci_candidate.eval.json" in eval_commands
+    assert "agenteval run" not in eval_commands
+    assert "agenteval ingest --input ci_btrack_messages.jsonl" in eval_commands
+    assert "agenteval gate examples/ci_baseline.eval.json" in eval_commands
     assert "--baseline examples/ci_baseline.eval.json" in eval_commands
+    assert "agenteval gate examples/benchmarks/v12_dp_eval_gpt6luna.json" in eval_commands
+    assert "--baseline examples/benchmarks/v12_dp_eval_deepseek.json" in eval_commands
+    assert "--offline" in eval_commands
     assert "--markdown" in eval_commands
     assert "GITHUB_STEP_SUMMARY" in eval_commands
+    assert "failing control" in eval_commands.lower()
+    assert "control_code" in eval_commands and "-ne 1" in eval_commands
     assert (
-        "agenteval bundle runs/ci_candidate.eval.json --output dist_report/report.html"
+        "agenteval bundle ci_btrack_candidate.eval.json --output dist_report/report.html"
         in eval_commands
     )
     eval_uses = _job_uses(eval_job)
@@ -290,6 +239,10 @@ def test_ci_workflow_yaml_contract_and_no_hardcoded_secrets() -> None:
     assert "refs/heads/main" in str(pages.get("if", ""))
     assert pages.get("permissions", {}).get("pages") == "write"
     assert pages.get("permissions", {}).get("id-token") == "write"
+    pages_commands = _job_commands(pages)
+    assert "agenteval run" not in pages_commands
+    assert "agenteval ingest --input ci_btrack_messages.jsonl" in pages_commands
+    assert "agenteval bundle ci_btrack_candidate.eval.json --output _site" in pages_commands
     pages_uses = _job_uses(pages)
     assert "actions/upload-pages-artifact@v3" in pages_uses
     assert "actions/deploy-pages@v4" in pages_uses
@@ -299,17 +252,20 @@ def test_ci_workflow_yaml_contract_and_no_hardcoded_secrets() -> None:
     assert SecretRedactor(include_env=False).contains_secret(text) is False
 
 
-def test_offline_run_from_cassette_then_gate_passes_with_markdown(tmp_path: Path) -> None:
-    candidate = tmp_path / "ci_candidate.eval.json"
-    run = _run_cli_subprocess(_run_args(candidate))
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert candidate.is_file()
+def test_baseline_self_gate_with_cassette_passes() -> None:
+    result = _invoke(_ci_gate_args(BASELINE))
+    assert result.exit_code == 0, _output(result)
+    assert "Overall: **PASS**" in _output(result)
+    assert "| Check | Value | Threshold | Status | Detail |" in _output(result)
 
+
+def test_offline_cli_subprocess_gate_passes(tmp_path: Path) -> None:
+    candidate = tmp_path / "ci_candidate.eval.json"
+    candidate.write_bytes(BASELINE.read_bytes())
     gate = _run_cli_subprocess(_ci_gate_args(candidate))
     assert gate.returncode == 0, gate.stdout + gate.stderr
-    assert "| Check | Value | Threshold | Status | Detail |" in gate.stdout
+    assert "Overall: **PASS**" in gate.stdout
     for token in (
-        "cassette_match",
         "pass_hat_k",
         "task_coverage",
         "gradable_coverage",
@@ -318,14 +274,6 @@ def test_offline_run_from_cassette_then_gate_passes_with_markdown(tmp_path: Path
         "baseline_regression_pp",
     ):
         assert token in gate.stdout
-    assert "Overall: **PASS**" in gate.stdout
-
-
-def test_baseline_self_gate_with_cassette_passes() -> None:
-    result = _invoke(_ci_gate_args(BASELINE))
-    assert result.exit_code == 0, _output(result)
-    assert "Overall: **PASS**" in _output(result)
-    assert "| Check | Value | Threshold | Status | Detail |" in _output(result)
 
 
 def test_regressed_candidate_fails_baseline_gate(tmp_path: Path) -> None:
@@ -345,16 +293,20 @@ def test_regressed_candidate_fails_baseline_gate(tmp_path: Path) -> None:
     assert "failed" in output.lower() or "FAIL" in output
 
 
-@pytest.mark.parametrize(
-    ("model", "seed"),
-    [("wrong-model", "42"), ("ci-reference", "999")],
-)
-def test_cassette_mismatch_exits_one(tmp_path: Path, model: str, seed: str) -> None:
-    candidate = tmp_path / f"mismatch-{model}-{seed}.eval.json"
-    result = _invoke(_run_args(candidate, model=model, seed=seed))
+def test_decision_point_failure_control_exits_one() -> None:
+    result = _invoke(
+        [
+            "gate",
+            str(REPO_ROOT / "examples" / "benchmarks" / "v12_dp_eval_deepseek.json"),
+            "--max-violation-rate",
+            "0.20",
+            "--min-pass-rate",
+            "0.60",
+            "--markdown",
+        ]
+    )
     assert result.exit_code == 1, _output(result)
-    assert "cassette_mismatch" in _output(result)
-    assert not candidate.exists()
+    assert "Overall: **FAIL**" in _output(result)
 
 
 def _remove_task(doc: dict[str, Any], task_id: str = "retail-ci-003") -> None:
@@ -410,12 +362,30 @@ def test_offline_cli_performs_zero_network_calls(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
-    candidate = tmp_path / "offline_candidate.eval.json"
-    run = _invoke(_run_args(candidate))
-    assert run.exit_code == 0, _output(run)
-    assert candidate.is_file()
+    messages = tmp_path / "messages.jsonl"
+    messages.write_text(
+        json.dumps({"role": "user", "content": "hello"})
+        + "\n"
+        + json.dumps({"role": "assistant", "content": "hi"})
+        + "\n",
+        encoding="utf-8",
+    )
+    ingest_out = tmp_path / "ingested.eval.json"
+    ingest = _invoke(
+        [
+            "ingest",
+            "--adapter",
+            "passive_messages",
+            "--input",
+            str(messages),
+            "--out",
+            str(ingest_out),
+        ]
+    )
+    assert ingest.exit_code == 0, _output(ingest)
+    assert ingest_out.is_file()
 
-    gate = _invoke(_ci_gate_args(candidate))
+    gate = _invoke(_ci_gate_args(BASELINE))
     assert gate.exit_code == 0, _output(gate)
     assert attempts == []
 
@@ -445,56 +415,18 @@ def test_bundle_export_from_baseline_produces_valid_zero_node_html(tmp_path: Pat
     )
 
 
-def test_candidate_execution_fn_runs_offline_with_zero_network(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    attempts: list[tuple[Any, ...]] = []
-    calls: list[tuple[str, int]] = []
-
-    def blocked(*args: Any, **kwargs: Any) -> Any:
-        attempts.append(args)
-        raise AssertionError("external network call attempted during offline CI")
-
-    monkeypatch.setattr(socket.socket, "connect", blocked)
-    monkeypatch.setattr(socket, "create_connection", blocked)
-    monkeypatch.setattr(httpx.Client, "send", blocked)
-    monkeypatch.setattr(httpx.AsyncClient, "send", blocked)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    original = cli_run._run_reference_trial
-
-    def counting(**kwargs: Any) -> Any:
-        calls.append((str(kwargs["task"]["task_id"]), int(kwargs["trial_index"])))
-        return original(**kwargs)
-
-    monkeypatch.setattr(cli_run, "_run_reference_trial", counting)
-    candidate = tmp_path / "executed.eval.json"
-    result = _invoke(_run_args(candidate))
-    assert result.exit_code == 0, _output(result)
-    assert len(calls) == 9
-    assert attempts == []
-    assert json.loads(candidate.read_text(encoding="utf-8")) == _load_baseline()
-
-
 def test_monkeypatched_candidate_reward_failure_reports_regression_not_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def failing_evaluate(self: Any, task: Any, **kwargs: Any) -> BenchmarkRewardEvaluation:
-        return BenchmarkRewardEvaluation(
-            benchmark_passed=False,
-            reward_basis=(RewardBasis.DB,),
-            component_results={"DB": {"passed": False}},
-        )
+    def regress(doc: dict[str, Any]) -> None:
+        for evaluation in doc["execution_metadata"]["derived"]["evaluations"]:
+            evaluation["verdict"] = "fail"
+            evaluation["benchmark_passed"] = False
 
-    monkeypatch.setattr(BenchmarkRewardPolicy, "evaluate", failing_evaluate)
-    candidate = tmp_path / "failing_candidate.eval.json"
-    run = _invoke(_run_args(candidate))
-    assert run.exit_code == 0, _output(run)
-    gate = _invoke(_ci_gate_args(candidate))
+    failing = _write_mutated_bundle(tmp_path, "failing.eval.json", regress)
+    gate = _invoke(_ci_gate_args(failing))
     assert gate.exit_code == 1, _output(gate)
     output = _output(gate)
     assert "cassette_mismatch" not in output
-    assert "cassette_match" in output
     assert "baseline_regression_pp" in output
     assert "Overall: **FAIL**" in output
-    assert "regression=" in output

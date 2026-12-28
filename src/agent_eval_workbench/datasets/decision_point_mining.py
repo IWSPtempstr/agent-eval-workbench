@@ -23,14 +23,14 @@ from agent_eval_workbench.datasets.decision_point import (
     extract_corpus_traces,
 )
 from agent_eval_workbench.gateway.client import GatewayResponse
-from agent_eval_workbench.sandbox.anchor_sandbox import (
-    AnchorAstValidator,
-    AnchorSubprocessRunner,
-)
 from agent_eval_workbench.schemas.decision_point import (
     BehaviorSpec,
 )
 from agent_eval_workbench.security import SecretRedactor
+from agent_eval_workbench.storage.anchor_sandbox import (
+    AnchorAstValidator,
+    AnchorSubprocessRunner,
+)
 
 _STRONG_SYSTEM = (
     "You are the Strong behavior synthesizer for decision-point mining. "
@@ -301,17 +301,17 @@ def _call_model(
                 )
             estimate_input = int(estimate)
         upper_bound = ledger.estimate_upper_bound_usd(estimate_input, max_out, ip, op)
-    ledger.reserve(upper_bound)
+    token = ledger.reserve(upper_bound)
     try:
         raw = _call_caller(caller, messages)
     except BaseException:
         try:
-            ledger.settle(upper_bound, None)
+            ledger.settle(token, None)
         except BaseException:
             pass
         raise
     content, actual = _extract_content_and_cost(raw, offline=offline, pricing=pricing)
-    settled = ledger.settle(upper_bound, actual)
+    settled = ledger.settle(token, actual)
     if not offline and settled is None:
         raise BudgetExceededError(
             "budget_unknown_cost: response cost missing or non-finite; online flow blocked"

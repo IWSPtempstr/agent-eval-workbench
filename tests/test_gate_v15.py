@@ -9,15 +9,15 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from agent_eval_workbench.cli import app
-from agent_eval_workbench.cli_bundle_model import RunRecord
-from agent_eval_workbench.cli_common import CLIConfigError
-from agent_eval_workbench.cli_gate_v15 import (
+from agent_eval_workbench.analysis.gate_v15 import (
     PR_COMMENT_MARKER,
     compute_p95_latency_ms,
     compute_trial_cohort_diff,
     escape_md_inline,
 )
+from agent_eval_workbench.bundle.model import RunRecord
+from agent_eval_workbench.cli import app
+from agent_eval_workbench.cli.common import CLIConfigError
 from agent_eval_workbench.security import REDACTED_TOKEN
 
 _runner = CliRunner()

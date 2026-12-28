@@ -14,13 +14,13 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from agent_eval_workbench.cli import app
-from agent_eval_workbench.cli_label_dp_io import (
+from agent_eval_workbench.security import SecretRedactor
+from agent_eval_workbench.server.app import create_app, validate_loopback_host
+from agent_eval_workbench.storage.blind_queue import (
     atomic_write_blind_pair,
     compute_manifest_sha256,
     compute_queue_sha256,
 )
-from agent_eval_workbench.security import SecretRedactor
-from agent_eval_workbench.server.app import create_app, validate_loopback_host
 
 _runner = CliRunner()
 
