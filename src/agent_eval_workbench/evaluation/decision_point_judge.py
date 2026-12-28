@@ -346,7 +346,7 @@ def _apply_truth_table(
     tool_calls_text: str = "",
 ) -> tuple[str, str | None]:
     if violation is None:
-        return "ungradable", None
+        return "ungradable", "judge_output_unparseable"
     if violation is True:
         if not _quote_matches_evidence(evidence_quote, response_text, tool_calls_text):
             return "ungradable", "missing_violation_evidence"
@@ -452,7 +452,7 @@ class DualAxisDecisionPointJudge:
         simulator_model: str | None = None,
         ledger: Any = None,
         judge_pricing: Mapping[str, Any] | None = None,
-        judge_max_tokens: int = 512,
+        judge_max_tokens: int = 2048,
         offline: bool = False,
         concurrency: int = 1,
         cancel_event: threading.Event | None = None,

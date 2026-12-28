@@ -417,7 +417,7 @@ def test_multiturn_end_to_end_eval_label_calibrate_gate_and_mcp(tmp_path: Path) 
             }
         ]
     }
-    # Judge cassette entry (max_turns=3 uses _MULTITURN_JUDGE_SYSTEM + max_tokens=512)
+    # Judge cassette entry (max_turns=3 uses _MULTITURN_JUDGE_SYSTEM + max_tokens=2048)
     from agent_eval_workbench.evaluation.decision_point_judge import (
         _judge_spec_summary,
         _window_judge_prefix,
@@ -464,7 +464,7 @@ def test_multiturn_end_to_end_eval_label_calibrate_gate_and_mcp(tmp_path: Path) 
             {"role": "user", "content": canonical_json(j_prompt_obj)},
         ],
         "stream": False,
-        "max_tokens": 512,
+        "max_tokens": 2048,
     }
     eval_cassette[_payload_digest(j_payload)] = {
         "choices": [
@@ -603,7 +603,7 @@ def test_multiturn_end_to_end_eval_label_calibrate_gate_and_mcp(tmp_path: Path) 
             {"role": "user", "content": canonical_json(hist_prompt)},
         ],
         "stream": False,
-        "max_tokens": 512,
+        "max_tokens": 2048,
     }
     hist_cassette = {
         _payload_digest(hist_payload): {

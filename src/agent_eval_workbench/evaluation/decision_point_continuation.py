@@ -463,7 +463,7 @@ class DecisionPointContinuationRunner:
         ledger: Any = None,
         max_budget_usd: float = 10.0,
         pricing: Mapping[str, Any] | None = None,
-        max_tokens: int = 512,
+        max_tokens: int = 2048,
         offline: bool | None = None,
         cassette_store: Any = None,
         gateway_client: Any = None,

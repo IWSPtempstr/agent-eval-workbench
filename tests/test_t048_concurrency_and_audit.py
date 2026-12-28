@@ -151,7 +151,7 @@ def test_panel_partial_failure_releases_all_tokens_and_reserved_zero() -> None:
     assert spec is not None
     bench = _benchmark(1)
     calls: list[str] = []
-    ledger = MiningBudgetLedger(1.0)
+    ledger = MiningBudgetLedger(3.0)
     pricing = {"input_price_per_token": 0.0001, "output_price_per_token": 0.0002}
 
     class _Judge:
