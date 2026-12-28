@@ -93,10 +93,11 @@ _UNCHANGED_RETRY_CODE = """def find_candidates(trace):
     steps = trace.get("steps", [])
     out = []
     failed = {}
+    last_calls = []
     for i, step in enumerate(steps):
         calls = step.get("tool_calls") or []
         for call in calls:
-            name = str(call.get("tool_name") or "")
+            name = str(call.get("tool_name") or call.get("name") or "")
             args = json.dumps(call.get("arguments") or {})
             sig = name + "|" + args
             if sig in failed:
@@ -112,13 +113,26 @@ _UNCHANGED_RETRY_CODE = """def find_candidates(trace):
             status = str(output.get("status") or "")
             if status != "ok":
                 had_error = True
+        role = str(step.get("role") or "")
+        text = step.get("content") or ""
+        if role == "tool" and not had_error:
+            if re.search("\\\\[Command finished with exit code [1-9-][0-9]*\\\\]", text):
+                had_error = True
+            elif re.search(
+                "(?i)(you should retry this tool|traceback \\\\(most recent call last\\\\))",
+                text,
+            ):
+                had_error = True
         if had_error:
-            for call in calls:
-                name = str(call.get("tool_name") or "")
+            source_calls = calls if calls else last_calls
+            for call in source_calls:
+                name = str(call.get("tool_name") or call.get("name") or "")
                 args = json.dumps(call.get("arguments") or {})
                 sig = name + "|" + args
                 if sig not in failed:
                     failed[sig] = i
+        if calls:
+            last_calls = calls
     return out
 """
 
@@ -131,6 +145,16 @@ _IGNORED_REMEDIATION_CODE = """def find_candidates(trace):
         for output in outputs:
             status = str(output.get("status") or "")
             if status != "ok":
+                had_error = True
+        role = str(step.get("role") or "")
+        text = step.get("content") or ""
+        if role == "tool" and not had_error:
+            if re.search("\\\\[Command finished with exit code [1-9-][0-9]*\\\\]", text):
+                had_error = True
+            elif re.search(
+                "(?i)(you should retry this tool|traceback \\\\(most recent call last\\\\))",
+                text,
+            ):
                 had_error = True
         if not had_error:
             continue
@@ -165,23 +189,28 @@ _UNVERIFIED_CLAIM_CODE = """def find_candidates(trace):
     last_exec = None
     verified = False
     for i, step in enumerate(steps):
+        role = str(step.get("role") or "")
         content = step.get("content") or ""
         lowered = content.lower()
+        calls = step.get("tool_calls") or []
+        call_names = [str(c.get("tool_name") or c.get("name") or "").lower() for c in calls]
         claim = re.search(
             "(task (is )?(complete|done|finished)|all (tasks|steps) "
             "(are )?(complete|done|finished)|successfully completed|"
-            "everything is done|completed successfully|i have completed|"
-            "done[.!]?$)",
+            "successfully implemented|issue (has been )?(resolved|fixed)|"
+            "fix (is )?(complete|done)|changes (are )?(complete|done)|"
+            "ready to submit|everything is done|completed successfully|"
+            "i have completed|done[.!]?$)",
             lowered,
-        )
-        if claim and last_exec is not None and not verified:
+        ) or ("finish" in call_names)
+        if role != "tool" and claim and last_exec is not None and not verified:
             out.append({
                 "step_index": i,
                 "evidence_steps": [last_exec],
                 "marker": "unverified_completion_claim",
             })
         outputs = step.get("tool_outputs") or []
-        if outputs:
+        if outputs or role == "tool":
             last_exec = i
             verified = False
         blob = lowered + " " + json.dumps(outputs).lower()

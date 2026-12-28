@@ -13,7 +13,17 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from agent_eval_workbench.datasets.decision_point_behavior_miner import BehaviorMiner
+    from agent_eval_workbench.datasets.decision_point_mining import (
+        PROMPT_TEMPLATE_HASHES,
+        AnchorTrialFeedback,
+        AnchorTrialFeedbackResult,
+        make_cassette_store_responder,
+        probe_corpus_schema,
+    )
 
 from agent_eval_workbench.schemas.decision_point import (
     BehaviorFrame,
@@ -655,16 +665,45 @@ def select_frame_evidence(
     return None
 
 
-from agent_eval_workbench.datasets.decision_point_behavior_miner import (  # noqa: E402
-    BehaviorMiner,
-)
-from agent_eval_workbench.datasets.decision_point_mining import (  # noqa: E402
-    PROMPT_TEMPLATE_HASHES,
-    AnchorTrialFeedback,
-    AnchorTrialFeedbackResult,
-    make_cassette_store_responder,
-    probe_corpus_schema,
-)
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "BehaviorMiner": (
+        "agent_eval_workbench.datasets.decision_point_behavior_miner",
+        "BehaviorMiner",
+    ),
+    "PROMPT_TEMPLATE_HASHES": (
+        "agent_eval_workbench.datasets.decision_point_mining",
+        "PROMPT_TEMPLATE_HASHES",
+    ),
+    "AnchorTrialFeedback": (
+        "agent_eval_workbench.datasets.decision_point_mining",
+        "AnchorTrialFeedback",
+    ),
+    "AnchorTrialFeedbackResult": (
+        "agent_eval_workbench.datasets.decision_point_mining",
+        "AnchorTrialFeedbackResult",
+    ),
+    "make_cassette_store_responder": (
+        "agent_eval_workbench.datasets.decision_point_mining",
+        "make_cassette_store_responder",
+    ),
+    "probe_corpus_schema": (
+        "agent_eval_workbench.datasets.decision_point_mining",
+        "probe_corpus_schema",
+    ),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
 
 __all__ = [
     "PROMPT_TEMPLATE_HASHES",
