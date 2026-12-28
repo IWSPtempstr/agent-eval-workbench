@@ -38,6 +38,7 @@ class GatewayConfig(BaseModel):
     backoff_base_s: float = Field(default=0.5, ge=0)
     backoff_max_s: float = Field(default=8.0, ge=0)
     allow_reasoning_effort: bool = False
+    reasoning_effort: str | None = None
     offline: bool = False
     cassette_responder: Callable[[dict[str, Any]], Any] | None = None
 
@@ -202,6 +203,8 @@ class GatewayLLMClient:
             "stream": bool(stream),
         }
         allow_reasoning = self.config.allow_reasoning_effort
+        if allow_reasoning and self.config.reasoning_effort is not None:
+            payload["reasoning_effort"] = self.config.reasoning_effort
         for key, value in overrides.items():
             if value is None:
                 continue

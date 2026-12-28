@@ -45,7 +45,7 @@ from agent_eval_workbench.schemas.primitives import canonical_json
 from agent_eval_workbench.security import SecretRedactor
 
 MAX_SIM_OBS_CHARS = 24_000
-DEFAULT_CONTINUATION_MAX_TOKENS = 1024
+DEFAULT_CONTINUATION_MAX_TOKENS = 2048
 DEFAULT_SINGLE_TURN_MAX_TOKENS = 2048
 DEFAULT_SIMULATOR_MAX_TOKENS = 1024
 

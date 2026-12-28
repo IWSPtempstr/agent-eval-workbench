@@ -87,6 +87,13 @@ def eval_dp_cmd(
             help="Optional system appendix injected only into continuation requests.",
         ),
     ] = None,
+    reasoning_effort: Annotated[
+        str | None,
+        typer.Option(
+            "--reasoning-effort",
+            help="Optional reasoning_effort sent only on continuation requests (e.g. low).",
+        ),
+    ] = None,
 ) -> None:
     """Evaluate single- or multi-turn decision-point continuations with dual-axis scoring."""
 
@@ -112,6 +119,7 @@ def eval_dp_cmd(
             pricing_path=pricing,
             concurrency=concurrency,
             system_appendix=system_appendix,
+            reasoning_effort=reasoning_effort,
         )
 
     from agent_eval_workbench.cli.common import run_guarded

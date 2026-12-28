@@ -91,7 +91,11 @@ class _MappedCaller:
 
 
 def _build_clients(
-    models: Mapping[str, str], *, offline: bool, cassette: str | Path | None
+    models: Mapping[str, str],
+    *,
+    offline: bool,
+    cassette: str | Path | None,
+    continuation_reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     responder: Any = None
     if offline:
@@ -109,6 +113,7 @@ def _build_clients(
         )
     clients: dict[str, GatewayLLMClient] = {}
     for role, model in models.items():
+        use_effort = continuation_reasoning_effort if role == "continuation" else None
         config = GatewayConfig(
             model=model,
             base_url=os.getenv("OPENAI_BASE_URL"),
@@ -117,6 +122,8 @@ def _build_clients(
             max_retries=0,
             backoff_base_s=0.0,
             backoff_max_s=0.0,
+            allow_reasoning_effort=use_effort is not None,
+            reasoning_effort=use_effort,
             offline=offline,
             cassette_responder=responder if offline else None,
         )
@@ -363,6 +370,7 @@ def execute_eval_dp(
     pricing_path: str | Path | None = None,
     concurrency: int = 1,
     system_appendix: str | Path | None = None,
+    reasoning_effort: str | None = None,
 ) -> int:
     """Evaluate single- or multi-turn decision-point continuations and write artifact."""
 
@@ -475,7 +483,12 @@ def execute_eval_dp(
     ledger = MiningBudgetLedger(budget)
     clients: dict[str, GatewayLLMClient] = {}
     try:
-        clients = _build_clients(role_models, offline=offline, cassette=cassette)
+        clients = _build_clients(
+            role_models,
+            offline=offline,
+            cassette=cassette,
+            continuation_reasoning_effort=reasoning_effort,
+        )
         role_pricing = (
             None if offline else _load_role_pricing_map(role_models, pricing_path=pricing_path)
         )
