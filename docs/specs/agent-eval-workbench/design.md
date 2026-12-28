@@ -1650,19 +1650,20 @@ agenteval label-dp --import-blind data/exports/evals/blind_queue_filled.json \
    ```python
    class RetroPatchOp(StrictImmutableModel):
        op: Literal["add", "replace", "remove", "consolidate"]
-       target_path: str          # 相对仓库根路径，仅限白名单提示词/Skill/指令文本文件
-       anchor_text: str | None   # replace/remove/consolidate 定位锚点（精确匹配防误改）
-       content: str | None       # 新增或替换内容
-       reason: str               # 对应消除的故障签名或淘汰原因
+       target_path: str  # 相对仓库根路径，仅限白名单提示词/Skill/指令文本文件
+       anchor_text: str | None  # replace/remove/consolidate 定位锚点（精确匹配防误改）
+       content: str | None  # 新增或替换内容
+       reason: str  # 对应消除的故障签名或淘汰原因
+
 
    class RetroPatch(StrictImmutableModel):
        schema_version: Literal["1.0.0"] = "1.0.0"
        patch_id: str
-       target_failure_signature: str       # 关联的归因类别 / 行为名称
+       target_failure_signature: str  # 关联的归因类别 / 行为名称
        verified_citations: tuple[dict[str, Any], ...]  # 必经 verify_citations 验证的证据锚点
-       repair_hypothesis: str              # η: 修复假设
-       expected_effect: str                # ε: 预期降低哪类违例率
-       risk_statement: str                 # R: 潜在误拦截或推理税风险
+       repair_hypothesis: str  # η: 修复假设
+       expected_effect: str  # ε: 预期降低哪类违例率
+       risk_statement: str  # R: 潜在误拦截或推理税风险
        operations: tuple[RetroPatchOp, ...]
    ```
 2. **四道 Fail-Closed 确定性校验（`validate_retro_patch`）**：
