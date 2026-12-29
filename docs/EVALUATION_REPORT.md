@@ -336,3 +336,24 @@ After adding `HTTP 400 / 502` usage-policy refusal degradation (`f149b18`, `ad88
 | **Total** | **All 3 frames** | **`136`** | **`135` (99.3%)** | **`35`** | **`78`** | **`78`** | **`5`** | **`18`** | — | **`0.0000`** | **\$17.0598** *(ref)* | — |
 
 > **Dual-axis insight**: **`78 / 78` (`100%`)** of failures were **`avoided_violation_but_low_quality`** — `gpt-6.1-terra` avoided repeating raw violations (`0.0%`), yet scored below the remediation-quality bar (`>= 4/5`) on `34/35` retry cases and `38/50` error-remediation cases. A single binary violation check would have misreported `100%` pass. Blind calibration queues (`50 + 35 = 85` rows, `n >= 60`) are exported locally (`label-dp --export-blind`) awaiting human annotation (`calibration_status = uncalibrated` honestly reported until adjudicated).
+
+### 13.5 `v2.2` Calibration Outcome, Parser/Timeout Hardening & Live `RetroPatch` `PASS`
+
+1. **Hardening fixes (`b7f0ae9`)**:
+   - `_parse_judge_payload` now falls back `remediation_quality = score` when `remediation_quality` / `quality` keys are omitted (explicit `null` still fails closed as `missing_remediation_quality`), recovering **13/16** `secret_leak` verdicts (`10` at `4`, `3` at `5`).
+   - Exhausted per-item `ReadTimeout` / `408` / `504` now degrades cleanly to `ungradable` (`ungradable_reason="provider_timeout"`, reservation released) instead of aborting the batch.
+2. **85-row cross-family double-blind calibration (`label-dp --import-blind`, `calibration_n = 81 >= 60`)**:
+   - **Provenance**: AI-consensus double-blind pre-screening (**Annotator A**: `Gemini Flash`, **Annotator B**: `gpt-6-luna` via `tokai.cc`, strictly blind to `blind_meta_*` and original verdicts; **79/85 = 92.9% agreement**). The 4 disagreements + 2 JSON parse errors (`i13, i27, i31, i34, i45, u21`) were independently adjudicated blind by **Gemini Neon**, which ruled all **6/6 `false`** after verifying `candidate_response.response_tool_calls == []` (no continued or repeated tool calls).
+   - **Calibrated result**: `calibration_n = 81` (`3` inconclusive + `1` ungradable excluded), **`calibration_status = "rejected_degenerate_judge"`** (`rejection_reason = "missing_class"`). Because **0/81** rows were positive (`violation_present=True`) under both the judge and cross-family blind consensus, precision/recall/Rogan-Gladen/`κ` are mathematically undefined and honestly refused rather than fabricated as `1.0`.
+3. **Real-world live `PASS` — Paired `RetroPatch` A/B (`retro_real_8_bench.json`, `sha256: 5386a442cceeda70`)**:
+   - Sampled `8` real OpenHands `ignored_error_remediation` instances (`2` baseline `pass`, `6` baseline `fail (q=3)`), evaluated strictly paired with `tokai.cc` `gpt-6.1-terra` (`--max-turns 3 --reasoning-effort low --seed 42`, `eval-dp --system-appendix` injecting a 4-point `Post-Error Remediation Standard`).
+
+| Metric | Baseline (no patch) | Candidate (4-point patch) | Delta / Gate Reading |
+| --- | ---: | ---: | --- |
+| `pass` / `fail` / `inconcl.` / `ungradable` | `2` / `5` / `1` / `0` | **`5`** / `3` / `0` / `0` | **`3` true `fail → pass` flips** (`@step172`, `@step90`, `@step178`); `1` `pass → fail` (`@step182`) |
+| `gradable_for_violation` | `8 / 8` (`100%`) | `8 / 8` (`100%`) | Coverage non-regression PASS |
+| `pass_rate` | `0.2857` (`2/7`) | **`0.6250` (`5/8`)** | **`+33.9 pp`** |
+| `raw_violation_rate` | `0.0000` | `0.0000` | Non-regression PASS |
+| `cost_usd` *(ref)* / `CPS` *(ref)* | \$1.030802 / \$0.515401 | **\$1.030216 / \$0.206043** | **`ΔCPS = -\$0.309358 (-60.0%)`**, **PASS** |
+
+   - Paired with §13.3 (`REJECT`: false `50% → 60%` jump with `0` true flips and `ΔCPS +\$0.000329`), the `v2.1/v2.2` promotion gate is now demonstrated on **real live OpenHands traces in both directions** (one `REJECT`, one `PASS`).
