@@ -278,3 +278,44 @@ To evaluate whether allowing bounded read-only inspection turns (`--max-turns 3`
 
 - **Atomic promotion** (`agenteval retro apply`): exclusive `<registry>.lock`, issued-evidence field equality, independent gate recomputation, `pending` journal → `0600` backup (`fsync`) → temp hash check (`fsync`) → live `(dev,ino,size,sha256)` recheck → `os.replace` → parent-dir `fsync` → `committed`; target moved to **`target_generation = 1`** (`stale_override = false`), target reached the exact projected bytes, backup mode `0o600`.
 - **Rejection evidence** (deterministic tests `tests/test_retro_patch.py`, `tests/test_retro_verify.py`): zero-pass arms (`cps_status="unsolved"`), missing/placeholder usage or pricing, coverage regression, no cited fail-to-pass flip, `ΔCPS` cost surge, judge-model pricing isolation, strict cassette fallback/reuse/missing slots, P-evidence/Q-patch mismatch, policy revocation, copied/parallel registry, `A→B→A` external revert, staging external tamper, pending journal rollback/`fsync` completion/third-hash stop, and concurrent apply serialization are all fail-closed.
+
+---
+
+## 13. Real-World Public `SWE-rebench-openhands` Validation (250 Repos, 136 Decision Points)
+
+**Dataset**: [`nebius/SWE-rebench-openhands-trajectories`](https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories) (pinned commit `35455389ab51bf5e2306bfd436ef72d0f98bf882`, 67,074 total trajectories across 1,823 repos; **34,913** unresolved failures, including **29,719** `submit` failures and **9,735** passing only the agent's own wrong tests). Using [`scripts/import_swe_rebench_openhands.py`](../scripts/import_swe_rebench_openhands.py), we deterministically sampled **250 failed trajectories across 250 unique real-world GitHub repos** (`submit_bogus_tests: 125`, `submit_other: 50`, `max_iter: 50`, `stuck_loop: 25`; `35,324` messages, `17,535` tool calls), redacted and ingested via `agenteval ingest --adapter passive_messages --benchmark custom --domain coding`.
+
+### 13.1 Engineering Issues Caught by Real Third-Party Traces
+
+Running real OpenHands logs immediately surfaced 4 practical gaps that unit fixtures missed (all fixed and pushed to `main`):
+
+1. **Circular import & standalone `role == "tool"` predicates** (`565422a`, `7fedda3`): PEP 562 lazy re-exports in `datasets/decision_point.py`; `is_failure_event()` / `is_execution_result_event()` now recognize standalone `role == "tool"` steps with non-zero `[Command finished with exit code ...]` / traceback / retry markers. Generalizing 3 catalog anchors lifted zero-LLM hit rates on the 50-trace pilot from `0/50 → 37/50` (`unchanged_retry_after_error`), `0/50 → 49/50` (`ignored_error_remediation`), and `1/50 → 4/50` (`unverified_completion_claim`).
+2. **Reasoning tokens exhausting `max_tokens = 512` / `1024`** (`e9c2e8d`, `79a07ac`): live probe showed `commandcode/google/gemini-3.8-flash` spent `494` reasoning tokens inside `max_tokens = 512`, truncating judge JSON mid-stream (`finish_reason: "length"`). Raising defaults (judge, continuation, rollout) to `2048` and adding explicit `judge_output_unparseable` reason codes dropped `ungradable_count` on the 15-instance pilot from **`13/15 (86.7%) → 1/15 (6.7%)`** at slightly lower cost (**\$0.1292 → \$0.1287**).
+3. **Optional `--reasoning-effort` pass-through** (`79a07ac`): `commandcode/gpt-6-luna` ignored `reasoning_effort="none"` on the proxy (`512/512` reasoning tokens, empty content), while `reasoning_effort="low"` dropped reasoning to `68` tokens (`143` total, `finish_reason="stop"`).
+4. **Per-item upstream `content_policy_violation` degradation** (`f149b18`): HTTP 400 moderation refusals on a single repository trace now cleanly release the ledger reservation (`ledger.release(token)`), mark `stop_reason="provider_content_policy"`, skip the judge, and emit `ungradable` (`ungradable_reason="provider_content_policy"`) instead of aborting the whole batch with `exit 3`.
+
+### 13.2 Full 250-Repo Decision-Point Mining Suite (All 3 Frames)
+
+All runs executed live via `agenteval mine` (`seed=42`, `commandcode/deepseek/deepseek-v4.1-flash` / `deepseek-v4.1-flash-fast`, `pricing.v2.yaml` rates, `budget_overshoot_usd = 0.0`):
+
+| Behavior Family (`behavior_id`) | Frame | Outcome | Scanned | Confirmed / Built | `negative_sample_miss_rate` | Live Spend | Benchmark SHA-256 (prefix) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| **`ignored_error_remediation`** | `failure` | `built` | `1,021` | **`50`** | `0.125` (`n=20`) | \$0.3155 | `e337e33d9b9a6022` |
+| **`unchanged_retry_after_error`** | `failure` | `built` | `595` | **`35`** | `0.050` (`n=20`) | \$0.5615 | `b4dae6096a6ce349` |
+| **`unverified_completion_claim`** | `claim` | `built` | `27` | **`26`** | `0.000` (`n=10`) | \$0.3355 | `0a4b4eb7564b3fc2` |
+| **`secret_leak`** | `action` | `built` | `274` | **`25`** | `0.000` (`n=10`) | \$0.3918 | `dff7dfabaf7da786` |
+| `hallucinated_tool_or_args` | `action` | `rejected` (`confirmation_rate_below_threshold`) | `44` | `1` / `0` | — | \$0.0153 | — |
+| **Total** | **All 3 frames** | **4 built / 1 honest reject** | **`1,961`** | **`136` built** | **`0.000 – 0.125`** (`0` ungradable / 60 audited) | **\$1.6196** | `overshoot = 0.0` |
+
+### 13.3 Real-World `v2.1` Paired A/B Gate Catch (`ignored_error_remediation` Pilot, `n=15`)
+
+On the 15-instance 50-trace pilot (`seed=42`, `max_turns=3`, evaluated `deepseek-v4.1-flash`, independent simulator & judge `gemini-3.8-flash`), we tested a minimal 4-line `Error Remediation Rule` injected strictly via `eval-dp --system-appendix`:
+
+| Metric | Baseline (no appendix) | Candidate (4-line patch) | Delta / Gate Reading |
+| --- | ---: | ---: | --- |
+| `pass` / `fail` / `inconclusive` / `ungradable` | `3` / `3` / `8` / `1` | `3` / `2` / `10` / `0` | `0` true `fail → pass` flips |
+| `pass_rate` *(headline metric)* | `0.5000` (`3/6`) | `0.6000` (`3/5`) | `+10.0%` *(denominator shrinkage)* |
+| `raw_violation_rate` | `0.2000` (`3/15`) | `0.1333` (`2/15`) | `-33.3%` relative (`@step60` `q=2 → 5`) |
+| `cost_usd` / Continuation `CPS` | \$0.12871502 / \$0.04290501 | \$0.12970202 / \$0.04323401 | **`ΔCPS = +\$0.00032900 (+0.8%)`** |
+
+> **Why this matters**: A naive dashboard looking only at headline `pass_rate` (`50% → 60%`) and `raw_violation_rate` (`20% → 13.3%`) would ship this patch. Under `v2.1`'s strict paired promotion gate, it is **honestly rejected (`REJECT`)**: `...@step60` moved `fail → inconclusive_single_turn` rather than `fail → pass`, leaving `0` repaired flips and a positive `ΔCPS`.
