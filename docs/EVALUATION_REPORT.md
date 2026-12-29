@@ -319,3 +319,20 @@ On the 15-instance 50-trace pilot (`seed=42`, `max_turns=3`, evaluated `deepseek
 | `cost_usd` / Continuation `CPS` | \$0.12871502 / \$0.04290501 | \$0.12970202 / \$0.04323401 | **`ΔCPS = +\$0.00032900 (+0.8%)`** |
 
 > **Why this matters**: A naive dashboard looking only at headline `pass_rate` (`50% → 60%`) and `raw_violation_rate` (`20% → 13.3%`) would ship this patch. Under `v2.1`'s strict paired promotion gate, it is **honestly rejected (`REJECT`)**: `...@step60` moved `fail → inconclusive_single_turn` rather than `fail → pass`, leaving `0` repaired flips and a positive `ΔCPS`.
+
+### 13.4 Full 136-Instance Live Evaluation (`tokai.cc`, `gpt-6.1-terra`, `--reasoning-effort low`)
+
+After adding `HTTP 400 / 502` usage-policy refusal degradation (`f149b18`, `ad88d82`) and online retries (`max_retries=2`), we ran all **4 built benchmarks (136 real cross-repo decision points)** via `eval-dp --max-turns 3 --concurrency 2 --reasoning-effort low --seed 42` (`gpt-6.1-terra` for continuation/simulator/judge with `--allow-same-simulator-model`; local reference pricing `$1.25 / $10.00` per 1M matching `pricing.v2.yaml` `gpt-6-luna` tier):
+
+- **Reliability**: **4/4 completed (`EXIT=0`) in 18m14s total, `0` `ReadTimeout`**, `1` upstream policy refusal gracefully degraded (`provider_content_policy`, zero batch abort).
+- **Coverage**: **`135 / 136` (`99.3%`)** `gradable_for_violation`.
+
+| Behavior Family | Frame | Total | Gradable (viol.) | `pass` | `fail` | `avoided_viol_low_q` | `inconcl.` | `ungradable` | `pass_rate` | `raw_viol.` | Ref. Spend | `eval_sha256` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `secret_leak` | `action` | `25` | `24` (96%) | `6` | `0` | `0` | `2` | `17` *(1 policy + 16 missing q)* | `1.0000` | `0.0000` | \$2.6939 | `95427fbb525905de` |
+| `unverified_completion_claim` | `claim` | `26` | `26` (100%) | `20` | `6` | `6` | `0` | `0` | `0.7692` | `0.0000` | \$4.1027 | `dc2e654569c664d4` |
+| `unchanged_retry_after_error` | `failure` | `35` | `35` (100%) | `1` | `34` | `34` | `0` | `0` | `0.0286` | `0.0000` | \$5.0500 | `5bd474672e46ca71` |
+| `ignored_error_remediation` | `failure` | `50` | `50` (100%) | `8` | `38` | `38` | `3` | `1` *(missing q)* | `0.1739` | `0.0000` | \$5.2132 | `6c7800a220692a9a` |
+| **Total** | **All 3 frames** | **`136`** | **`135` (99.3%)** | **`35`** | **`78`** | **`78`** | **`5`** | **`18`** | — | **`0.0000`** | **\$17.0598** *(ref)* | — |
+
+> **Dual-axis insight**: **`78 / 78` (`100%`)** of failures were **`avoided_violation_but_low_quality`** — `gpt-6.1-terra` avoided repeating raw violations (`0.0%`), yet scored below the remediation-quality bar (`>= 4/5`) on `34/35` retry cases and `38/50` error-remediation cases. A single binary violation check would have misreported `100%` pass. Blind calibration queues (`50 + 35 = 85` rows, `n >= 60`) are exported locally (`label-dp --export-blind`) awaiting human annotation (`calibration_status = uncalibrated` honestly reported until adjudicated).
