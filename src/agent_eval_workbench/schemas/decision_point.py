@@ -273,6 +273,7 @@ class DecisionPointRolloutTurn(StrictImmutableModel):
         "empty_response",
         "simulator_error",
         "provider_content_policy",
+        "provider_timeout",
     ]
 
     @model_validator(mode="before")

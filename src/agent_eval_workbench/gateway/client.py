@@ -73,7 +73,11 @@ class InfraGatewayError(RuntimeError):
 
 
 class ContentPolicyError(InfraGatewayError):
-    """HTTP 400 upstream content-policy / moderation refusal for a single request."""
+    """HTTP 400/502 upstream content-policy / moderation refusal for a single request."""
+
+
+class ProviderTimeoutError(InfraGatewayError):
+    """Exhausted upstream read/request timeout for a single request."""
 
 
 def is_content_policy_error(status_code: int | None, message: str) -> bool:
@@ -89,6 +93,16 @@ def is_content_policy_error(status_code: int | None, message: str) -> bool:
             "flagged as potentially violating",
             "usage policy",
         )
+    )
+
+
+def is_timeout_error(status_code: int | None, message: str) -> bool:
+    if status_code is not None and status_code not in (408, 504):
+        return False
+    lowered = message.lower()
+    return any(
+        marker in lowered
+        for marker in ("readtimeout", "timeoutexception", "timed out", "gateway timeout")
     )
 
 
@@ -294,11 +308,12 @@ class GatewayLLMClient:
                         await asyncio.sleep(delay)
                     continue
                 message = f"gateway failed after {attempt_number} attempt(s): {failure.message}"
-                err_cls = (
-                    ContentPolicyError
-                    if is_content_policy_error(failure.status_code, failure.message)
-                    else InfraGatewayError
-                )
+                if is_content_policy_error(failure.status_code, failure.message):
+                    err_cls = ContentPolicyError
+                elif is_timeout_error(failure.status_code, failure.message):
+                    err_cls = ProviderTimeoutError
+                else:
+                    err_cls = InfraGatewayError
                 raise err_cls(
                     message,
                     attempts=attempt_number,

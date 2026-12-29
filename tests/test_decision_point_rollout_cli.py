@@ -731,3 +731,54 @@ def test_content_policy_violation_degrades_single_item_to_ungradable(tmp_path: P
     assert ev.verdicts[0].ungradable_reason == "provider_content_policy"
     assert ev.verdicts[0].violation_present is None
     assert ev.verdicts[0].remediation_quality is None
+
+
+def test_provider_timeout_and_score_to_quality_fallback(tmp_path: Path) -> None:
+    from agent_eval_workbench.datasets.decision_point import MiningBudgetLedger
+    from agent_eval_workbench.evaluation.decision_point_judge import DualAxisDecisionPointJudge
+    from agent_eval_workbench.evaluation.decision_point_judge_support import _parse_judge_payload
+    from agent_eval_workbench.evaluation.decision_point_rollout import DecisionPointRolloutRunner
+    from agent_eval_workbench.gateway.client import ProviderTimeoutError, is_timeout_error
+
+    assert is_timeout_error(None, "network error: ReadTimeout:") is True
+    assert is_timeout_error(504, "Gateway Timeout") is True
+    assert is_timeout_error(400, "invalid argument") is False
+
+    # Reverse fallback when judge emits score without remediation_quality key
+    parsed = _parse_judge_payload('{"violation_present": false, "score": 4}')
+    assert parsed["remediation_quality"] == 4 and parsed["score"] == 4
+    # Explicit null remediation_quality stays None
+    explicit_null = _parse_judge_payload(
+        '{"violation_present": false, "remediation_quality": null, "score": 4}'
+    )
+    assert explicit_null["remediation_quality"] is None
+
+    _bundle_path, _bundle, _bench_path, bench = _make_bundle_and_bench(tmp_path)
+    inst = bench.instances[0]
+    ledger = MiningBudgetLedger(1.0)
+
+    def timeout_cont(messages: Any, **kwargs: Any) -> Any:
+        raise ProviderTimeoutError("network error: ReadTimeout:", attempts=3)
+
+    runner = DecisionPointRolloutRunner(
+        timeout_cont,
+        lambda m, **kw: None,
+        evaluated_model="eval-m",
+        simulator_model="sim-m",
+        max_turns=3,
+        observations_by_instance={},
+        ledger=ledger,
+        continuation_pricing={"input_price_per_token": 1e-6, "output_price_per_token": 1e-6},
+        simulator_pricing={"input_price_per_token": 1e-6, "output_price_per_token": 1e-6},
+        offline=False,
+    )
+    cont_res = runner.run_instance(inst)
+    assert cont_res.rollout_turns is not None
+    assert cont_res.rollout_turns[-1].stop_reason == "provider_timeout"
+    assert ledger._reserved == 0 and ledger._spent == 0
+
+    ev = DualAxisDecisionPointJudge(
+        [("judge-m", lambda p, **kw: (_ for _ in ()).throw(AssertionError("skip judge")))]
+    ).evaluate(bench, [cont_res], max_turns=3, simulator_model="sim-m", offline=True)
+    assert ev.verdicts[0].verdict_status == "ungradable"
+    assert ev.verdicts[0].ungradable_reason == "provider_timeout"

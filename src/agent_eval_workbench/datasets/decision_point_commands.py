@@ -42,6 +42,7 @@ from agent_eval_workbench.gateway.client import (
     GatewayConfig,
     GatewayLLMClient,
     InfraGatewayError,
+    ProviderTimeoutError,
 )
 from agent_eval_workbench.metrics.pricing import ModelPricing, PricingTable
 from agent_eval_workbench.schemas.decision_point import DecisionPointBenchmark
@@ -83,7 +84,7 @@ class _MappedCaller:
             return result
         except CassetteMismatchError as exc:
             raise CassetteMismatchCliError(str(exc)) from None
-        except ContentPolicyError:
+        except (ContentPolicyError, ProviderTimeoutError):
             raise
         except InfraGatewayError as exc:
             raise GatewayUnavailableCliError(str(exc)) from None
@@ -339,7 +340,7 @@ def execute_mine(
             return EXIT_FAIL
         except CassetteMismatchError as exc:
             raise CassetteMismatchCliError(str(exc)) from None
-        except ContentPolicyError:
+        except (ContentPolicyError, ProviderTimeoutError):
             raise
         except InfraGatewayError as exc:
             raise GatewayUnavailableCliError(str(exc)) from None

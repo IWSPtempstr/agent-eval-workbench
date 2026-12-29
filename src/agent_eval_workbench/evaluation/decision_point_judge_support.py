@@ -65,6 +65,13 @@ def _parse_judge_payload(raw: Any) -> dict[str, Any]:
     score = _valid_quality(payload.get("judge_score", payload.get("score")))
     if score is None and "judge_score" not in payload and "score" not in payload:
         score = quality
+    if (
+        quality is None
+        and score is not None
+        and "remediation_quality" not in payload
+        and "quality" not in payload
+    ):
+        quality = score
     return {
         "violation_present": violation,
         "evidence_quote": quote,

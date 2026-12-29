@@ -398,21 +398,29 @@ class DecisionPointRolloutRunner:
                 instance_id=instance.instance_id,
                 turn_index=turn_index,
             )
-            from agent_eval_workbench.gateway.client import ContentPolicyError
+            from agent_eval_workbench.gateway.client import (
+                ContentPolicyError,
+                ProviderTimeoutError,
+            )
 
             try:
                 raw = _call_with_wire_max_tokens(
                     self._cont_caller, wire_msgs, max_tokens=self._cont_max_tokens
                 )
-            except ContentPolicyError:
+            except (ContentPolicyError, ProviderTimeoutError) as exc:
                 self._ledger.release(token)
+                reason = (
+                    "provider_content_policy"
+                    if isinstance(exc, ContentPolicyError)
+                    else "provider_timeout"
+                )
                 turns.append(
                     DecisionPointRolloutTurn(
                         turn_index=turn_index,
                         response_content=None,
                         response_tool_calls=(),
                         tool_outputs=(),
-                        stop_reason="provider_content_policy",
+                        stop_reason=reason,
                     )
                 )
                 break

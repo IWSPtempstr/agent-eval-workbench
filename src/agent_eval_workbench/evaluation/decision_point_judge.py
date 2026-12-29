@@ -516,9 +516,11 @@ class DualAxisDecisionPointJudge:
             else:
                 response_text = redacted_content or ""
                 tool_calls_text = _canonical_tool_calls_text(redacted_calls)
-            if rollout_turns is not None and rollout_turns[-1].stop_reason == (
-                "provider_content_policy"
+            if rollout_turns is not None and rollout_turns[-1].stop_reason in (
+                "provider_content_policy",
+                "provider_timeout",
             ):
+                skip_reason = rollout_turns[-1].stop_reason
                 blocked_model = (
                     coerced.get("evaluated_model") or self._evaluated_model or "evaluated-model"
                 )
@@ -532,7 +534,7 @@ class DualAxisDecisionPointJudge:
                     "remediation_quality": None,
                     "is_exploratory_only": False,
                     "verdict_status": "ungradable",
-                    "ungradable_reason": "provider_content_policy",
+                    "ungradable_reason": skip_reason,
                     "judge_models": tuple(name for name, _ in self._panel),
                     "judge_scores": tuple(None for _ in self._panel),
                     "rollout_turns": rollout_turns,
