@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import statistics
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
@@ -96,9 +97,13 @@ def _records_from_indexed(
         prog = ev.get("progress_score") if _finite(ev.get("progress_score")) else None
         eff = ev.get("efficiency_score") if _finite(ev.get("efficiency_score")) else None
         cache_hit = (
-            traj.get("prefix_cache_hit_rate")
-            if _finite(traj.get("prefix_cache_hit_rate"))
-            else None
+            cost.get("prefix_cache_hit_rate")
+            if _finite(cost.get("prefix_cache_hit_rate"))
+            else (
+                traj.get("prefix_cache_hit_rate")
+                if _finite(traj.get("prefix_cache_hit_rate"))
+                else None
+            )
         )
         root_cat = attr.get("root_cause_category")
         if not isinstance(root_cat, str) or not root_cat.strip():
@@ -278,6 +283,126 @@ def _compare_bundle_data(
     }
 
 
+def _step_total_tokens(step: Mapping[str, Any]) -> int | None:
+    tokens = step.get("tokens")
+    if not isinstance(tokens, Mapping):
+        return None
+    total = tokens.get("total_tokens")
+    if _finite(total) and total >= 0:
+        return int(total)
+    parts = [tokens.get(k) for k in ("input_tokens", "output_tokens", "reasoning_tokens")]
+    finite_parts = [int(p) for p in parts if _finite(p) and p >= 0]
+    return sum(finite_parts) if finite_parts else None
+
+
+def _trace_latency_ms(traj: Mapping[str, Any]) -> tuple[float | None, dict[str, Any] | None]:
+    steps = traj.get("steps") if isinstance(traj.get("steps"), list) else []
+    slowest: dict[str, Any] | None = None
+    step_sum = 0.0
+    has_step_lat = False
+    for idx, step in enumerate(steps):
+        if not isinstance(step, Mapping):
+            continue
+        lat = step.get("latency_ms")
+        if _finite(lat) and lat >= 0:
+            has_step_lat = True
+            step_sum += float(lat)
+            if slowest is None or float(lat) > float(slowest["latency_ms"]):
+                step_idx = step.get("step_index")
+                slowest = {
+                    "step_index": step_idx if type(step_idx) is int else idx,
+                    "latency_ms": float(lat),
+                }
+    for key in ("wall_time_ms", "latency_ms", "duration_ms"):
+        val = traj.get(key)
+        if _finite(val) and val > 0:
+            return float(val), slowest
+    return (step_sum if has_step_lat and step_sum > 0 else None), slowest
+
+
+def _heaviest_token_step(traj: Mapping[str, Any]) -> dict[str, Any] | None:
+    steps = traj.get("steps") if isinstance(traj.get("steps"), list) else []
+    heaviest: dict[str, Any] | None = None
+    for idx, step in enumerate(steps):
+        if not isinstance(step, Mapping):
+            continue
+        tok = _step_total_tokens(step)
+        if tok is not None and (heaviest is None or tok > int(heaviest["total_tokens"])):
+            step_idx = step.get("step_index")
+            heaviest = {
+                "step_index": step_idx if type(step_idx) is int else idx,
+                "total_tokens": tok,
+            }
+    return heaviest
+
+
+def _soft_anomalies(data: BundleData, *, top_k: int = 5) -> dict[str, Any]:
+    """Surface passing or failing traces with cost spikes, latency spikes, or low cache hit."""
+    cost_rows: list[tuple[float, RunRecord]] = []
+    lat_rows: list[tuple[float, dict[str, Any] | None, RunRecord]] = []
+    low_cache: list[dict[str, Any]] = []
+    for r in data.records:
+        cost = r.cost_per_run if _finite(r.cost_per_run) else r.execution_cost_usd
+        if _finite(cost) and float(cost) > 0:
+            cost_rows.append((float(cost), r))
+        traj = r.trajectory if isinstance(r.trajectory, Mapping) else {}
+        lat_ms, slowest = _trace_latency_ms(traj)
+        if lat_ms is not None:
+            lat_rows.append((lat_ms, slowest, r))
+        if _finite(r.prefix_cache_hit_rate) and float(r.prefix_cache_hit_rate) < 0.20:
+            low_cache.append(
+                {
+                    "trace_id": r.trace_id,
+                    "task_id": r.task_id,
+                    "passed": r.passed,
+                    "prefix_cache_hit_rate": round(float(r.prefix_cache_hit_rate), 6),
+                }
+            )
+    med_cost = statistics.median([c for c, _ in cost_rows]) if cost_rows else None
+    med_lat = statistics.median([lat for lat, _, _ in lat_rows]) if lat_rows else None
+    high_cost: list[dict[str, Any]] = []
+    if med_cost is not None and med_cost > 0 and len(cost_rows) >= 3:
+        for cost, r in sorted(cost_rows, key=lambda x: x[0], reverse=True):
+            if cost >= 2.0 * med_cost:
+                traj = r.trajectory if isinstance(r.trajectory, Mapping) else {}
+                high_cost.append(
+                    {
+                        "trace_id": r.trace_id,
+                        "task_id": r.task_id,
+                        "passed": r.passed,
+                        "cost_usd": round(cost, 8),
+                        "ratio_vs_median": round(cost / med_cost, 3),
+                        "heaviest_step": _heaviest_token_step(traj),
+                    }
+                )
+                if len(high_cost) >= top_k:
+                    break
+    high_lat: list[dict[str, Any]] = []
+    if med_lat is not None and med_lat > 0 and len(lat_rows) >= 3:
+        for lat_ms, slowest, r in sorted(lat_rows, key=lambda x: x[0], reverse=True):
+            if lat_ms >= 2.0 * med_lat:
+                high_lat.append(
+                    {
+                        "trace_id": r.trace_id,
+                        "task_id": r.task_id,
+                        "passed": r.passed,
+                        "latency_ms": round(lat_ms, 2),
+                        "ratio_vs_median": round(lat_ms / med_lat, 3),
+                        "slowest_step": slowest,
+                    }
+                )
+                if len(high_lat) >= top_k:
+                    break
+    low_cache.sort(key=lambda item: item["prefix_cache_hit_rate"])
+    return {
+        "median_cost_usd": round(med_cost, 8) if med_cost is not None else None,
+        "median_latency_ms": round(med_lat, 2) if med_lat is not None else None,
+        "high_cost_traces": high_cost,
+        "high_latency_traces": high_lat,
+        "low_cache_hit_traces": low_cache[:top_k],
+    }
+
+
 def get_metrics(
     bundle_path: str,
     baseline_path: str | None = None,
@@ -334,6 +459,7 @@ def get_metrics(
         return redact_deep(cand_err, active)
     full = _summary(cand, k)
     trace_count, sample_traces = _sample_traces(cand)
+    anomalies = _soft_anomalies(cand)
     result = {
         "status": "ok",
         "source_format": "eval_bundle",
@@ -341,6 +467,7 @@ def get_metrics(
         "full_bundle_summary": full,
         "trace_count": trace_count,
         "sample_traces": sample_traces,
+        "anomalies": anomalies,
         "warnings": list(cand_warnings),
     }
     if baseline_path is None or base_doc is None or base_resolved is None:
@@ -371,6 +498,7 @@ def get_metrics(
     )
     compared["trace_count"] = trace_count
     compared["sample_traces"] = sample_traces
+    compared["anomalies"] = anomalies
     return redact_deep(compared, active)
 
 

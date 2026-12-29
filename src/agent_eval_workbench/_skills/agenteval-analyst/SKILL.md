@@ -11,8 +11,9 @@ Use this skill when inspecting `.eval.json` bundles or decision-point artifacts 
 
 Follow this order on every analysis:
 
-1. **Check Comparability & Coverage First** (`get_metrics`)
+1. **Check Comparability, Coverage & Soft Anomalies First** (`get_metrics`)
    - Inspect `source_format`, `task_coverage_k`, `gradable_rate`, `only_in_baseline`, `only_in_candidate`, and `comparability_warnings`.
+   - Inspect `anomalies` (`high_cost_traces` with `heaviest_step`, `high_latency_traces` with `slowest_step`, `low_cache_hit_traces`) to catch cost spikes, latency outliers, and low cache-hit traces even when `total_failures == 0`, then drill in with `get_trace_slice`.
    - Never compare runs on mismatched task cohorts. Strict diffs must come from `common_cohort_task_ids` only.
    - If `source_format` is `track_a_summary`, report per-framework numbers; do not invent a single overall score.
 2. **Open Coding → Axial Coding → Pareto** (`list_failures`)

@@ -701,3 +701,55 @@ def test_decision_point_report_benchmark_eval_redaction_and_errors(tmp_path: Pat
     link.symlink_to(bench_path)
     with pytest.raises(AnalysisError):
         get_decision_point_report(str(link))
+
+
+def test_get_metrics_soft_anomalies_surfaces_cost_latency_cache(tmp_path: Path) -> None:
+    def _trace(tid: str, task_id: str, wall_ms: float, step_tokens: list[int], lats: list[float]):
+        tr = _make_minimal_trace(tid, task_id, status="completed")
+        tr["wall_time_ms"] = wall_ms
+        tr["steps"] = [
+            {
+                "step_index": i,
+                "role": "assistant",
+                "content": f"step {i}",
+                "latency_ms": lat,
+                "tokens": {"total_tokens": tok},
+            }
+            for i, (tok, lat) in enumerate(zip(step_tokens, lats, strict=True))
+        ]
+        return tr
+
+    bundle = {
+        "trajectories": [
+            _trace("t-ok-1", "T1", 1000.0, [100, 200], [400.0, 600.0]),
+            _trace("t-ok-2", "T2", 1100.0, [120, 180], [500.0, 600.0]),
+            _trace("t-spike", "T3", 4000.0, [150, 5000], [500.0, 3500.0]),
+        ],
+        "evaluations": [
+            _make_eval("t-ok-1", "T1", benchmark_passed=True, workbench_passed=True),
+            _make_eval("t-ok-2", "T2", benchmark_passed=True, workbench_passed=True),
+            _make_eval("t-spike", "T3", benchmark_passed=True, workbench_passed=True),
+        ],
+        "costs": [
+            {"trace_id": "t-ok-1", "execution_cost_usd": 0.01, "prefix_cache_hit_rate": 0.8},
+            {"trace_id": "t-ok-2", "execution_cost_usd": 0.012, "prefix_cache_hit_rate": 0.75},
+            {"trace_id": "t-spike", "execution_cost_usd": 0.05, "prefix_cache_hit_rate": 0.05},
+        ],
+    }
+    path = _write_json(tmp_path / "anomalies.eval.json", bundle)
+    res = get_metrics(str(path))
+    assert res["status"] == "ok"
+    an = res["anomalies"]
+    assert an["median_cost_usd"] == pytest.approx(0.012)
+    assert an["median_latency_ms"] == pytest.approx(1100.0)
+    assert len(an["high_cost_traces"]) == 1
+    assert an["high_cost_traces"][0]["trace_id"] == "t-spike"
+    assert an["high_cost_traces"][0]["passed"] is True
+    assert an["high_cost_traces"][0]["heaviest_step"] == {"step_index": 1, "total_tokens": 5000}
+    assert len(an["high_latency_traces"]) == 1
+    assert an["high_latency_traces"][0]["trace_id"] == "t-spike"
+    assert an["high_latency_traces"][0]["slowest_step"] == {
+        "step_index": 1,
+        "latency_ms": 3500.0,
+    }
+    assert [row["trace_id"] for row in an["low_cache_hit_traces"]] == ["t-spike"]
