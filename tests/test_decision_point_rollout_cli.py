@@ -685,7 +685,9 @@ def test_content_policy_violation_degrades_single_item_to_ungradable(tmp_path: P
 
     assert is_content_policy_error(400, "code: content_policy_violation") is True
     assert is_content_policy_error(400, "safety filter: moderation") is True
+    assert is_content_policy_error(502, "flagged as potentially violating our usage policy") is True
     assert is_content_policy_error(400, "invalid model name") is False
+    assert is_content_policy_error(502, "bad gateway") is False
     assert is_content_policy_error(500, "content_policy_violation") is False
 
     _bundle_path, _bundle, _bench_path, bench = _make_bundle_and_bench(tmp_path)

@@ -77,12 +77,18 @@ class ContentPolicyError(InfraGatewayError):
 
 
 def is_content_policy_error(status_code: int | None, message: str) -> bool:
-    if status_code != 400:
+    if status_code not in (400, 502):
         return False
     lowered = message.lower()
     return any(
         marker in lowered
-        for marker in ("content_policy_violation", "safety filter: moderation", "moderation")
+        for marker in (
+            "content_policy_violation",
+            "safety filter: moderation",
+            "moderation",
+            "flagged as potentially violating",
+            "usage policy",
+        )
     )
 
 
