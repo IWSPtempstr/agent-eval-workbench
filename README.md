@@ -1,19 +1,24 @@
 # `agent-eval-workbench` (`agenteval`) ⚖️🔬
 
-> **Evolution marker (`v1.5-full -> v2.0 -> v2.1`)**: single-trunk B-track product — passive proxy/OTel ingestion, closed-AST decision-point mining/eval/labeling, calibrated CI gates, SQLite baseline registry, an **9-tool** pure read-only MCP server, and a gated controlled retrospective patch loop (`agenteval retro preview|validate|verify|apply`).
+> **Product layering (`v2.1`)**:
+> - **Core (default)** — Observe and evaluate **any external Agent** (OpenHands, Claude Code, Codex, LangGraph, OpenAI-compatible apps): capture real runs (`proxy` / `ingest`), detect errors, and measure runtime metrics, cost (`CPS`), and CI regressions (`bundle` / `view` / `gate`).
+> - **Optional Add-ons (in workflow order)**:
+>   1. **Failure Attribution & Read-Only Diagnosis** (`agenteval mcp` + `agenteval-analyst`) — localize faulty steps (`L1–L4`) with verified quotes.
+>   2. **Fix Verification / Patch Gate** (`agenteval retro preview|validate|verify|apply`) — prove an external agent's instruction patch fixes real failures without raising `CPS`.
+>   3. **Trace-to-Benchmark Re-Testing** (`agenteval mine` → `agenteval eval-dp` → `agenteval label-dp`) — turn confirmed real failures into calibrated regression exams for future model/prompt comparisons.
 
-[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v2.1-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-468_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
+[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v2.1-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-488+_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
 
-🌱 *Framework-agnostic, local-first evaluation, judge calibration, FinOps, failure-attribution, and **trace-to-benchmark** workbench for tool-calling AI agents.*
+🌱 *Framework-agnostic, local-first observability, error detection, runtime/FinOps metrics, and CI regression gating for external AI agents — with optional failure attribution, gated patch verification, and trace-to-benchmark re-testing.*
 
-💡 *Works with any OpenAI-compatible agent (zero code changes via `agenteval proxy`), LangGraph, OpenAI Agents SDK, subprocess CLI agents, passive OTel/Messages JSONL, or local **Claude Code / Codex** sessions — no Redis, no Docker, no Node.js runtime required.*
+💡 *Works with any OpenAI-compatible agent (zero code changes via `agenteval proxy`), OpenHands, passive OTel/Messages JSONL, or local **Claude Code / Codex** sessions — no Redis, no Docker, no Node.js runtime required.*
 
 > **Five concrete engineering questions `agenteval` is built to answer:**
-> 1. **Does this agent actually work?** (`pass@k` vs `pass^k` on stateful DB/env assertions & Milestone DAGs)
-> 2. **Why did it fail?** (Guard-checked Stage 1 invariants, `First Faulty Step` locator, `Who&When` dual-subset benchmark, and citation-verified RCA)
-> 3. **Can we trust the judge?** (Layer 1 deterministic state gate + Layer 2 evidence-anchored judge + Layer 3 Rogan-Gladen debiasing)
-> 4. **How much does a truly solved task cost?** (Versioned mutually-exclusive token billing, `Cost-per-Solved`, wasted spend %, and prefix-cache hit rate)
-> 5. **How do we turn passive deployment/coding logs (with no DB ground truth) into calibrated CI benchmarks?** (Closed-AST sandboxed `agenteval mine` + dual-axis `agenteval eval-dp` + double-blind `agenteval label-dp` + cross-model Rogan-Gladen calibration + `agenteval gate`)
+> 1. **Did the external agent run cleanly, and what are its metrics?** (Errors, tool failures, loops, latency, prefix-cache hit rate, token billing, and `Cost-per-Solved` via `proxy` / `ingest` / `bundle` / `gate`)
+> 2. **Why did it fail?** *(Optional)* (`First Faulty Step` locator, `L1–L4` attribution, and citation-verified read-only MCP diagnosis)
+> 3. **Does a proposed fix actually help without costing more?** *(Optional)* (Paired `agenteval retro verify|apply` gate with Law 1–5 guards)
+> 4. **Can we turn confirmed failures into repeatable exams?** *(Optional)* (Closed-AST `agenteval mine` + dual-axis `agenteval eval-dp` + double-blind `agenteval label-dp`)
+> 5. **Can we trust the judge?** (Layer 1 deterministic state gate + Layer 2 evidence-anchored judge + Layer 3 Rogan-Gladen debiasing)
 
 ---
 
