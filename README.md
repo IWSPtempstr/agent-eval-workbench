@@ -1,14 +1,32 @@
 # `agent-eval-workbench` (`agenteval`) ⚖️🔬
 
-> **End-to-End 4-Stage Workflow (`v2.1`)**:
+[![Release](https://img.shields.io/badge/release-v2.2.0-1a4a8c?style=flat)](https://github.com/IWSPtempstr/agent-eval-workbench/releases/tag/v2.2.0) · [![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_commands-2E7D32?style=flat)](#quick-start) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v2.2.0-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-491_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
+
+🌱 *Framework-agnostic, local-first evaluation workbench for external AI agents: zero-code recording & metrics → failure & soft-anomaly attribution → gated patch verification → trace-to-benchmark re-testing.*
+
+![agent-eval-workbench overview dashboard](docs/assets/view_1_overview.png)
+
+> **Try it locally in 3 commands (zero API key, zero Node.js):**
+> ```bash
+> pip install -e .
+> agenteval gate --candidate examples/ci_baseline.eval.json --baseline examples/ci_baseline.eval.json --min-pass-rate 0.0
+> agenteval bundle examples/ci_baseline.eval.json --output _site --title "Agent Eval Report" && agenteval view --bundle examples/ci_baseline.eval.json
+> ```
+
+```mermaid
+flowchart LR
+  A["External Agent<br/>(OpenHands / Claude Code / Codex / OpenAI-compatible)"] --> B["1. Observe, Detect & Measure<br/>proxy / ingest -> bundle / view / gate"]
+  B --> C["2. Failure & Anomaly Attribution<br/>9-tool read-only MCP + anomalies Top-K"]
+  C --> D["3. Fix Verification (Patch Gate)<br/>retro preview | validate | verify | apply"]
+  D --> E["4. Trace-to-Benchmark Re-Test<br/>mine -> eval-dp -> label-dp"]
+  E --> B
+```
+
+> **End-to-End 4-Stage Workflow (`v2.2.0`)**:
 > 1. **Observe, Detect & Measure** (`proxy` / `ingest` → `bundle` / `view` / `gate`) — Zero-code-change recording of **any external Agent** (OpenHands, Claude Code, Codex, LangGraph, OpenAI-compatible apps), error detection, runtime & FinOps metrics (`CPS`, latency, cache hit rate), and CI regression gating.
-> 2. **Failure & Anomaly Attribution + Read-Only Diagnosis** (`agenteval mcp` + `agenteval-analyst`) — Diagnose not only hard failures, but also **low metrics, cost spikes, loops, and abnormal behavior** (`L1–L4` localization + verified evidence quotes).
+> 2. **Failure & Anomaly Attribution + Read-Only Diagnosis** (`agenteval mcp` + `agenteval-analyst`) — Diagnose not only hard failures, but also **low metrics, cost spikes, latency outliers, loops, and abnormal behavior** (`L1–L4` localization + `get_metrics.anomalies` + verified evidence quotes).
 > 3. **Fix Verification / Patch Gate** (`agenteval retro preview|validate|verify|apply`) — Verify an external agent's instruction patch under Law 1–5 guards so only real fixes with non-regressing coverage and bounded `ΔCPS` are promoted atomically.
 > 4. **Trace-to-Benchmark Re-Testing** (`agenteval mine` → `agenteval eval-dp` → `agenteval label-dp`) — Distill confirmed real failures and anomalies into calibrated regression exams for ongoing model/prompt re-testing.
-
-[![Quick Start](https://img.shields.io/badge/🚀_Quick_Start-3_steps-2E7D32?style=flat)](#quick-start) · [![How to Run](https://img.shields.io/badge/🎯_How_to_Run-4_modes-orange?style=flat)](#how-to-run) · [![Live Results](https://img.shields.io/badge/📊_Live_Results-v1.0--v2.1-1a4a8c?style=flat)](#live-results) · [![Interactive Report](https://img.shields.io/badge/HTML_Report-zero--Node-4B2E83?style=flat)](docs/report.html) · [![Eval Report](https://img.shields.io/badge/📄_Eval_Report-Markdown-b31b1b?style=flat)](docs/EVALUATION_REPORT.md) · [![Tests](https://img.shields.io/badge/tests-488+_passed-2E7D32?style=flat)](#quick-start) · [![Python](https://img.shields.io/badge/python-3.12+-3776AB?style=flat&logo=python&logoColor=white)](#quick-start) · [![GitHub stars](https://img.shields.io/github/stars/IWSPtempstr/agent-eval-workbench?style=flat&logo=github&logoColor=white&color=gold&label=Stars)](https://github.com/IWSPtempstr/agent-eval-workbench/stargazers)
-
-🌱 *Framework-agnostic, local-first evaluation workbench for external AI agents: zero-code recording & metrics → failure/anomaly attribution & read-only diagnosis → gated patch verification → trace-to-benchmark re-testing.*
 
 💡 *Works with any OpenAI-compatible agent (zero code changes via `agenteval proxy`), OpenHands, passive OTel/Messages JSONL, or local **Claude Code / Codex** sessions — no Redis, no Docker, no Node.js runtime required.*
 
@@ -178,9 +196,11 @@ Full report: **[`docs/EVALUATION_REPORT.md`](docs/EVALUATION_REPORT.md)** · Int
 | **v2.1 Public Family Retro Patch Loop (`unverified_completion_claim`, `T-052`)** | Deterministic offline strict-cassette replay: baseline `1/2` pass (`50.0%`, raw violation `0.5`) → patched `2/2` pass (`100.0%`, violation `0.0`), repaired `trace-retro-0001@step1`, **`CPS 0.00007280 → 0.00003640` (`ΔCPS -0.00003640 <= 0.001`)**, promotion gate **PASS**, atomic `target_generation 1` apply | \$0.00 *(offline fixture/cassette; 0 live tokens)* |
 | **Real-World `SWE-rebench-openhands` (250 unique repos, 3 frames, `v2.2`)** | Mined **`136` decision points** (`50` + `35` + `26` + `25`; `hallucinated_tool_or_args` rejected `1/44`, `miss_rate = 0.000–0.125`); live **`gpt-6.1-terra`** eval (`135/136` gradable, **`0` `ReadTimeout`**, `78/78` fails were `avoided_violation_but_low_quality`); **85-row cross-family blind calibration** (`Gemini Flash` + `gpt-6-luna` `79/85=92.9%` + `Neon` 6/6 adjudication → `n=81`, honest `rejected_degenerate_judge / missing_class`); **live `RetroPatch` both directions**: §13.3 **`REJECT`** (`50%→60%` false jump, `0` flips, `ΔCPS +\$0.000329`) & §13.5 **`PASS`** (`8` real items: `pass 2→5`, **`3` true `fail→pass` flips**, **`CPS -60.0%`**) | \$1.62 *(mining)* + \$19.12 *(ref evals)* |
 
-| Overview (Light — OKLCH `seed-188`) | Judge Calibration (Raw vs Hybrid) |
+| Judge Calibration (Raw vs Hybrid) | Failure Attribution (`L1–L4`) |
 |---|---|
-| ![Overview](docs/assets/view_1_overview.png) | ![Calibration](docs/assets/view_2_calibration.png) |
+| ![Calibration](docs/assets/view_2_calibration.png) | ![Attribution](docs/assets/view_3_attribution.png) |
+| **Trajectory Dissector** | **Overview (Dark Mode)** |
+| ![Trajectory](docs/assets/view_4_trajectory.png) | ![Overview Dark](docs/assets/view_1_overview_dark.png) |
 
 ---
 
