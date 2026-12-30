@@ -184,7 +184,7 @@ def _otel_input(path: Path) -> Path:
 def test_version_option_works() -> None:
     result = _invoke(["--version"])
     assert result.exit_code == 0
-    assert "agenteval 0.1.0" in result.output
+    assert "agenteval 2.2.0" in result.output
 
 
 def test_ingest_passive_otel_and_messages_emit_redacted_bundles(tmp_path: Path) -> None:

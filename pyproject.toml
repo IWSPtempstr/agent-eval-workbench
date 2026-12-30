@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-eval-workbench"
-version = "0.1.0"
+version = "2.2.0"
 description = "Framework-Agnostic Agent Eval & Attribution Workbench with calibrated adjudication, Milestone DAG scoring, and counterfactual replay."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -22,10 +22,10 @@ runner = CliRunner()
 
 
 def test_package_version_and_cli_version() -> None:
-    assert agent_eval_workbench.__version__ == "0.1.0"
+    assert agent_eval_workbench.__version__ == "2.2.0"
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    assert "agenteval 0.1.0" in result.stdout
+    assert "agenteval 2.2.0" in result.stdout
 
 
 def test_cli_exposes_b_track_subcommands() -> None:
